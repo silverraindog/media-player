@@ -1,6 +1,7 @@
   private normalizeKey(mediaPath: string): string {
-    return mediaPath.trim().replace(/^(\\/\\\\/|[\\\\\\\\/])+/, '').replace(/\\\\\\\\/g, '/');
+    return mediaPath.trim().replace(/^(\/\\\\//[\/\\/])+/, '').replace(/\\\\\\\\\\/g, '/');
   }
+
 import { ThumbnailMetadata, ThumbnailCacheStats, SambaShareNode, MediaMetadata } from '../types';
 import { CURATED_MEDIA_DATABASE } from '../data/curatedMedia';
 import { parseTitleAndYear, detectMediaType, getFileCategory } from './mediaExtractor';
@@ -227,7 +228,7 @@ class ThumbnailStorageService {
 
   // Normalize path for consistent cache keys
   private normalizeKey(mediaPath: string): string {
-    return mediaPath.trim().replace(/^(\\/\\/|[\\\\/])+/, '').replace(/\\\\/g, '/');
+    return mediaPath.trim().replace(/^(\\/\\\\//|[/\\\\\\\/])+/, '').replace(/\\\\\\\\\\/g, '/');
   }
 
   // Instant synchronous lookup from memory / local cache - purely non-reactive to avoid render storms
@@ -527,5 +528,5 @@ class ThumbnailStorageService {
     this.persistToLocalStorage();
     this.notifyListeners();
   }
-
 }
+

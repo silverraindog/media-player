@@ -33,6 +33,7 @@ interface ProfilerGlobalHandle {
 
 declare global {
   interface Window {
+  export class MainThreadPerformanceProfiler;
     __SAMBAVAULT_PERF_PROFILER__?: ProfilerGlobalHandle;
   }
 }

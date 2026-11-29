@@ -443,3 +443,4 @@ class GlobalSearchIndexerService {
 
     return result;
   }
+}

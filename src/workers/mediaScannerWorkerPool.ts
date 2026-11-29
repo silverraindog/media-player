@@ -103,9 +103,12 @@ class MediaScannerWorkerPool {
 
     if (this.workers.length < this.maxWorkers) {
       try {
-        const worker = new Worker(new URL('./mediaScanner.worker.ts', import.meta.url), {
-          type: 'module',
-        });
+        const worker = new Worker(
+          './mediaScanner.worker.ts',
+          {
+            type: 'module',
+          }
+        );
         const slot: PooledWorker = {
           id: this.workers.length + 1,
           worker,

@@ -1255,6 +1255,28 @@ export default function App() {
       setSyncProgress({
         isActive: true,
         phase: 'scanning',
+  const handleScanSambaVolume = async (
+    customPath?: string,
+    customDepthLimit?: number
+  ) => {
+    if (isSyncingRef.current) return;
+
+    try {
+      // Check if worker pool is supported and use it for offloading heavy scanning tasks
+      if (mediaScannerWorkerPool.isSupported() && performFastScan.onProgress) {
+        await mediaScannerWorkerPool.extractMediaFromTreeWithPool(
+          [],
+          DEFAULT_MEDIA_SCAN_CONFIG,
+          performFastScan.onProgress
+        );
+      } else {
+        // Fallback to synchronous scan for now
+        await performFastScan(customPath || '/Volumes/media', customDepthLimit);
+      }
+    } catch (error) {
+      console.error('[SambaVault] Error during scan:', error);
+    }
+  };
         currentStep: 1,
         totalSteps: 3,
         currentPath: rootTarget,

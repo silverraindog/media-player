@@ -654,3 +654,13 @@ export interface SyncProgressState {
 
 
 
+
+
+export interface FfmpegSidecarReport {
+  available: boolean;
+  isBundled?: boolean;
+  ffmpegPath?: string;
+  ffprobePath?: string;
+  version?: string;
+  error?: string | null;
+}

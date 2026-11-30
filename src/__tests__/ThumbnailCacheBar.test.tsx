@@ -1,7 +1,7 @@
 import React from 'react';
 import { render, screen, waitFor } from '@testing-library/react';
 import { describe, it, expect, vi } from 'vitest';
-import ThumbnailCacheBar from '../components/ThumbnailCacheBar';
+import { ThumbnailCacheBar } from '../components/ThumbnailCacheBar';
 
 describe('ThumbnailCacheBar', () => {
   it('renders thumbnail metadata storage UI', () => {

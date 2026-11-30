@@ -87,6 +87,11 @@ import { mediaLibraryReducer } from './reducers/mediaLibraryReducer';
 import { createMediaLibrarySelectors } from './selectors/mediaLibrarySelectors';
 import { mediaScannerWorkerPool } from './workers/mediaScannerWorkerPool';
 import { backgroundSyncService } from './services/backgroundSyncService';
+import {
+  buildVaultStatePatch,
+  compactVaultSnapshot,
+  VaultStateSections,
+} from './utils/vaultStateDiff';
 import { APP_VERSION, APP_RELEASE_TAG } from './version';
 import { AlertTriangle, RotateCw } from 'lucide-react';
 
@@ -365,6 +370,8 @@ export default function App() {
   const lastPersistedSectionsRef = useRef<Record<string, any> | null>(null);
   const lastSavedLocalMediaRef = useRef<MediaMetadata[] | null>(null);
   const vaultPersistTimerRef = useRef<number | null>(null);
+  const inFlightVaultFlushRef = useRef<Promise<void> | null>(null);
+  const pendingVaultFlushPayloadRef = useRef<VaultStateSections | null>(null);
   const createdBlobUrlsRef = useRef<Set<string>>(new Set());
 
   const showToast = useCallback((msg: string) => {
@@ -732,40 +739,11 @@ export default function App() {
     } catch {}
   }, [transcodeConfig]);
 
-  const buildChangedVaultDiff = useCallback((payload: any) => {
-    if (!payload) return null;
-    const prev = lastPersistedSectionsRef.current;
-    if (!prev) {
-      return payload;
-    }
-    const diff: Record<string, any> = {};
-    const keys = [
-      'mediaLibrary',
-      'sambaTree',
-      'syncLogs',
-      'sambaConfig',
-      'classifierSettings',
-      'mediaExtensionConfig',
-      'transcodeConfig',
-      'customCollections',
-    ];
-    for (const key of keys) {
-      if (payload[key] !== prev[key]) {
-        diff[key] = payload[key];
-      }
-    }
-    const nextRemoved: string[] = Array.isArray(payload.removedMediaIds) ? payload.removedMediaIds : [];
-    const prevRemoved: string[] = Array.isArray(prev.removedMediaIds) ? prev.removedMediaIds : [];
-    const removedChanged =
-      nextRemoved.length !== prevRemoved.length ||
-      nextRemoved.some((id, idx) => id !== prevRemoved[idx]);
-    if (removedChanged) {
-      diff.removedMediaIds = [...nextRemoved];
-    }
-    return Object.keys(diff).length > 0 ? diff : null;
+  const buildChangedVaultDiff = useCallback((payload: VaultStateSections | null | undefined) => {
+    return buildVaultStatePatch(payload, lastPersistedSectionsRef.current);
   }, []);
 
-  const recordPersistedVaultSnapshot = useCallback((payload: any) => {
+  const recordPersistedVaultSnapshot = useCallback((payload: VaultStateSections | null | undefined) => {
     if (!payload) return;
     lastPersistedSectionsRef.current = {
       ...payload,
@@ -773,28 +751,58 @@ export default function App() {
     };
   }, []);
 
-  const flushVaultPayloadToDisk = useCallback(async (payload: any) => {
-    if (!payload) return;
-    const diff = buildChangedVaultDiff(payload);
-    if (!diff) return;
+  const flushVaultPayloadToDisk = useCallback(
+    async (payload: VaultStateSections | null | undefined) => {
+      if (!payload) return;
 
-    const ok = await apiCall('/api/vault/state', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(diff),
-    })
-      .then(() => true)
-      .catch(() => false);
+      if (inFlightVaultFlushRef.current) {
+        pendingVaultFlushPayloadRef.current = payload;
+        await inFlightVaultFlushRef.current;
+        return;
+      }
 
-    if (ok) {
-      recordPersistedVaultSnapshot(payload);
-    }
+      const runFlush = async (initialPayload: VaultStateSections) => {
+        let nextPayload: VaultStateSections | null = initialPayload;
+        while (nextPayload) {
+          const targetPayload = nextPayload;
+          pendingVaultFlushPayloadRef.current = null;
 
-    if (isTauriEnvironment()) {
-      saveState(payload).catch(() => null);
-      saveAppPersistenceState(payload).catch(() => null);
-    }
-  }, [buildChangedVaultDiff, recordPersistedVaultSnapshot]);
+          const patch = buildChangedVaultDiff(targetPayload);
+          if (patch) {
+            const ok = await apiCall('/api/vault/state', {
+              method: 'PATCH',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(patch),
+            })
+              .then(() => true)
+              .catch(() => false);
+
+            if (ok) {
+              recordPersistedVaultSnapshot(targetPayload);
+            }
+
+            if (isTauriEnvironment()) {
+              const compacted = compactVaultSnapshot(targetPayload);
+              saveState(compacted).catch(() => null);
+              saveAppPersistenceState(compacted).catch(() => null);
+            }
+          }
+
+          nextPayload = pendingVaultFlushPayloadRef.current;
+        }
+      };
+
+      const flushPromise = runFlush(payload).finally(() => {
+        if (inFlightVaultFlushRef.current === flushPromise) {
+          inFlightVaultFlushRef.current = null;
+        }
+      });
+
+      inFlightVaultFlushRef.current = flushPromise;
+      await flushPromise;
+    },
+    [buildChangedVaultDiff, recordPersistedVaultSnapshot]
+  );
 
   const vaultPayload = useMemo(
     () => ({
@@ -858,13 +866,17 @@ export default function App() {
           lastSavedLocalMediaRef.current = payload.mediaLibrary;
         } catch {}
       }
-      const diff = buildChangedVaultDiff(payload);
-      if (!diff) return;
+      if (vaultPersistTimerRef.current) {
+        window.clearTimeout(vaultPersistTimerRef.current);
+        vaultPersistTimerRef.current = null;
+      }
+      const patch = buildChangedVaultDiff(payload);
+      if (!patch) return;
       if (isTauriEnvironment()) {
         flushVaultPayloadToDisk(payload).catch(() => null);
       } else if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
         try {
-          const blob = new Blob([JSON.stringify(diff)], { type: 'application/json' });
+          const blob = new Blob([JSON.stringify(patch)], { type: 'application/json' });
           if (navigator.sendBeacon('/api/vault/state', blob)) {
             recordPersistedVaultSnapshot(payload);
           }
@@ -1255,28 +1267,6 @@ export default function App() {
       setSyncProgress({
         isActive: true,
         phase: 'scanning',
-  const handleScanSambaVolume = async (
-    customPath?: string,
-    customDepthLimit?: number
-  ) => {
-    if (isSyncingRef.current) return;
-
-    try {
-      // Check if worker pool is supported and use it for offloading heavy scanning tasks
-      if (mediaScannerWorkerPool.isSupported() && performFastScan.onProgress) {
-        await mediaScannerWorkerPool.extractMediaFromTreeWithPool(
-          [],
-          DEFAULT_MEDIA_SCAN_CONFIG,
-          performFastScan.onProgress
-        );
-      } else {
-        // Fallback to synchronous scan for now
-        await performFastScan(customPath || '/Volumes/media', customDepthLimit);
-      }
-    } catch (error) {
-      console.error('[SambaVault] Error during scan:', error);
-    }
-  };
         currentStep: 1,
         totalSteps: 3,
         currentPath: rootTarget,

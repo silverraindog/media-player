@@ -444,3 +444,7 @@ class GlobalSearchIndexerService {
     return result;
   }
 }
+
+export { GlobalSearchIndexerService };
+export const globalSearchIndexer = new GlobalSearchIndexerService();
+

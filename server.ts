@@ -10,6 +10,7 @@ import net from 'net';
 import zlib from 'zlib';
 import { GoogleGenAI } from '@google/genai';
 import { createServer as createViteServer } from 'vite';
+import { isVaultStatePatch } from './src/utils/vaultStateDiff';
 import {
   getAllMediaFromDb,
   getMoviesFromDb,
@@ -1053,6 +1054,24 @@ Ensure high factual accuracy.`;
   }
 });
 
+const CATEGORIZE_CACHE_TTL_MS = 15 * 60 * 1000;
+const CATEGORIZE_MAX_CACHE_ENTRIES = 200;
+const serverCategorizeCache = new Map<
+  string,
+  { payload: { success: boolean; source: string; data: any }; expiresAt: number }
+>();
+const serverCategorizeInFlight = new Map<string, Promise<{ success: boolean; source: string; data: any }>>();
+
+function setServerCategorizeCache(key: string, payload: { success: boolean; source: string; data: any }) {
+  if (serverCategorizeCache.has(key)) {
+    serverCategorizeCache.delete(key);
+  } else if (serverCategorizeCache.size >= CATEGORIZE_MAX_CACHE_ENTRIES) {
+    const oldest = serverCategorizeCache.keys().next().value;
+    if (oldest !== undefined) serverCategorizeCache.delete(oldest);
+  }
+  serverCategorizeCache.set(key, { payload, expiresAt: Date.now() + CATEGORIZE_CACHE_TTL_MS });
+}
+
 // Dedicated Web Search & AI Categorizer for Movie / Series / Media by Name
 app.post('/api/metadata/categorize', async (req: Request, res: Response) => {
   try {
@@ -1065,8 +1084,27 @@ app.post('/api/metadata/categorize', async (req: Request, res: Response) => {
 
     const { type = 'all', year } = req.body || {};
     const parsedYear = year ? parseInt(String(year), 10) : undefined;
+    const validYear = parsedYear && !isNaN(parsedYear) ? parsedYear : undefined;
+    const cacheKey = `${cleanTitle.toLowerCase()}|${String(type).toLowerCase()}|${validYear ?? ''}`;
 
-    let fallbackData: any = {};
+    const cached = serverCategorizeCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      serverCategorizeCache.delete(cacheKey);
+      serverCategorizeCache.set(cacheKey, cached);
+      res.setHeader('x-categorize-cache', 'HIT');
+      return res.json(cached.payload);
+    }
+    if (cached) serverCategorizeCache.delete(cacheKey);
+
+    const pending = serverCategorizeInFlight.get(cacheKey);
+    if (pending) {
+      const result = await pending;
+      res.setHeader('x-categorize-cache', 'DEDUP');
+      return res.json(result);
+    }
+
+    const resolveTask = (async () => {
+      let fallbackData: any = {};
     try {
       fallbackData = resolveMediaKnowledge(cleanTitle, type, !isNaN(parsedYear as number) ? parsedYear : undefined) || {};
     } catch (knowErr) {
@@ -1198,22 +1236,35 @@ Return a single JSON object with EXACT structure:
         if (liveArt?.fanartUrl) parsed.fanartUrl = liveArt.fanartUrl;
         if (liveArt?.cast && (!parsed.cast || parsed.cast.length === 0)) parsed.cast = liveArt.cast;
 
-        return res.json({
+        const payload = {
           success: true,
           source: 'gemini-web-search',
           data: { ...fallbackData, ...parsed },
-        });
+        };
+        setServerCategorizeCache(cacheKey, payload);
+        return payload;
       }
     }
 
-    return res.json({
+    const fallbackPayload = {
       success: true,
       source: liveArt?.posterUrl ? 'omdb-web-resolver' : 'encyclopedic-web-resolver',
       data: {
         id: `${fallbackData.type || 'media'}-${Date.now()}`,
         ...fallbackData,
       },
-    });
+    };
+    setServerCategorizeCache(cacheKey, fallbackPayload);
+    return fallbackPayload;
+    })();
+
+    serverCategorizeInFlight.set(cacheKey, resolveTask);
+    try {
+      const responsePayload = await resolveTask;
+      return res.json(responsePayload);
+    } finally {
+      serverCategorizeInFlight.delete(cacheKey);
+    }
   } catch (error: any) {
     console.error('Categorize endpoint fallback:', error);
     const rawName = req.body?.name || req.body?.title || req.body?.query || 'Unknown Media';
@@ -4594,20 +4645,27 @@ app.get('/api/vault/state', (req: Request, res: Response) => {
   }
 });
 
-// Save persistent vault state to disk
-app.post('/api/vault/state', (req: Request, res: Response) => {
+// Save persistent vault state (full snapshot or incremental patch) to disk
+const handleSaveVaultState = (req: Request, res: Response) => {
   try {
     const payload = req.body;
     if (!payload || typeof payload !== 'object') {
       return res.status(400).json({ error: 'Invalid vault state payload' });
     }
     const saved = saveVaultStateToDisk(payload);
-    res.json({ success: true, savedAt: saved.lastSavedAt, version: saved.version });
+    res.json({
+      success: true,
+      savedAt: saved.lastSavedAt,
+      version: saved.version,
+      incremental: isVaultStatePatch(payload),
+    });
   } catch (err: any) {
     console.error('Error saving vault state:', err);
     res.status(500).json({ error: 'Failed to save vault state', message: err?.message });
   }
-});
+};
+app.post('/api/vault/state', handleSaveVaultState);
+app.patch('/api/vault/state', handleSaveVaultState);
 
 // Download a full backup JSON snapshot of the persistent vault
 app.get('/api/vault/backup/export', (req: Request, res: Response) => {
@@ -4786,6 +4844,34 @@ app.delete('/api/db/watchlist/:mediaId', async (req: Request, res: Response) => 
   }
 });
 
+// Strip duplicated column fields and transient/heavy blobs before storing raw_data in SQLite
+function compactMediaForRawData(media: any): string {
+  if (!media || typeof media !== 'object') return '{}';
+  const {
+    overview: _overview,
+    synopsis: _synopsis,
+    posterUrl: _posterUrl,
+    poster_url: _poster_url,
+    fanartUrl: _fanartUrl,
+    fanart_url: _fanart_url,
+    genres: _genres,
+    cast: _cast,
+    nfoContent: _nfoContent,
+    localBlobUrl: _localBlobUrl,
+    ...rest
+  } = media;
+
+  if (Array.isArray(rest.seasons) && rest.seasons.length > 0) {
+    rest.seasons = rest.seasons.map((s: any) => ({
+      seasonNumber: s.seasonNumber,
+      name: s.name,
+      episodeCount: s.episodeCount ?? (Array.isArray(s.episodes) ? s.episodes.length : 0),
+    }));
+  }
+
+  return JSON.stringify(rest);
+}
+
 // Save or update media title & synopsis in SQLite DB
 app.post('/api/db/media', async (req: Request, res: Response) => {
   try {
@@ -4809,7 +4895,7 @@ app.post('/api/db/media', async (req: Request, res: Response) => {
       genres: Array.isArray(media.genres) ? JSON.stringify(media.genres) : media.genres,
       recommended_folder: media.recommendedFolderStructure || media.recommended_folder,
       file_path: media.path || media.file_path,
-      raw_data: JSON.stringify(media),
+      raw_data: compactMediaForRawData(media),
     });
 
     res.json({ success: true, message: `Saved "${media.title}" to SQLite database successfully` });
@@ -4840,7 +4926,7 @@ app.post('/api/db/media/batch', async (req: Request, res: Response) => {
       genres: Array.isArray(media.genres) ? JSON.stringify(media.genres) : media.genres,
       recommended_folder: media.recommendedFolderStructure || media.recommended_folder,
       file_path: media.path || media.file_path,
-      raw_data: JSON.stringify(media),
+      raw_data: compactMediaForRawData(media),
     }));
 
     const count = await batchSaveMediaToDb(dbItems);

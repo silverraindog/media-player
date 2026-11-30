@@ -2,6 +2,7 @@ import initSqlJs, { Database } from 'sql.js';
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
+import { applyVaultStatePatch, VaultStatePatch } from '../utils/vaultStateDiff';
 
 let dbInstance: Database | null = null;
 
@@ -118,6 +119,8 @@ export interface WatchHistoryLogDb {
 }
 
 let persistTimer: NodeJS.Timeout | null = null;
+let isDbWriteInFlight = false;
+let hasPendingDbWrite = false;
 
 export function persistDbToDiskSync() {
   if (!dbInstance) return;
@@ -125,15 +128,42 @@ export function persistDbToDiskSync() {
     clearTimeout(persistTimer);
     persistTimer = null;
   }
+  hasPendingDbWrite = false;
   try {
     if (!fs.existsSync(DATA_DIR)) {
       fs.mkdirSync(DATA_DIR, { recursive: true });
     }
     const binaryArray = dbInstance.export();
-    const buffer = Buffer.from(binaryArray);
-    fs.writeFileSync(DB_PATH, buffer);
+    const buffer = Buffer.from(binaryArray.buffer, binaryArray.byteOffset, binaryArray.byteLength);
+    const tempPath = `${DB_PATH}.tmp`;
+    fs.writeFileSync(tempPath, buffer);
+    fs.renameSync(tempPath, DB_PATH);
   } catch (err) {
     console.error('Error synchronously persisting SQLite database to disk:', err);
+  }
+}
+
+async function persistDbToDiskAsync(): Promise<void> {
+  if (!dbInstance) return;
+  if (isDbWriteInFlight) {
+    hasPendingDbWrite = true;
+    return;
+  }
+  isDbWriteInFlight = true;
+  try {
+    do {
+      hasPendingDbWrite = false;
+      await fs.promises.mkdir(DATA_DIR, { recursive: true });
+      const binaryArray = dbInstance.export();
+      const buffer = Buffer.from(binaryArray.buffer, binaryArray.byteOffset, binaryArray.byteLength);
+      const tempPath = `${DB_PATH}.tmp`;
+      await fs.promises.writeFile(tempPath, buffer);
+      await fs.promises.rename(tempPath, DB_PATH);
+    } while (hasPendingDbWrite && dbInstance);
+  } catch (err) {
+    console.error('Error asynchronously persisting SQLite database to disk:', err);
+  } finally {
+    isDbWriteInFlight = false;
   }
 }
 
@@ -141,8 +171,9 @@ function persistDbToDisk() {
   if (!dbInstance) return;
   if (persistTimer) clearTimeout(persistTimer);
   persistTimer = setTimeout(() => {
-    persistDbToDiskSync();
-  }, 1000);
+    persistTimer = null;
+    void persistDbToDiskAsync();
+  }, 2500);
 }
 
 export async function getDatabase(): Promise<Database> {
@@ -2365,15 +2396,17 @@ export function getVaultStateFromDisk(): PersistentVaultState | null {
   return null;
 }
 
-export function saveVaultStateToDiskSync(state: Partial<PersistentVaultState>): PersistentVaultState {
+export function saveVaultStateToDiskSync(
+  state: Partial<PersistentVaultState> | VaultStatePatch
+): PersistentVaultState {
   const existing = getVaultStateFromDisk() || {
     version: 1,
     lastSavedAt: new Date().toISOString(),
   };
 
+  const merged = applyVaultStatePatch<PersistentVaultState>(existing, state);
   const updated: PersistentVaultState = {
-    ...existing,
-    ...state,
+    ...merged,
     version: 1,
     lastSavedAt: new Date().toISOString(),
   };
@@ -2399,15 +2432,17 @@ export function saveVaultStateToDiskSync(state: Partial<PersistentVaultState>): 
   return updated;
 }
 
-export function saveVaultStateToDisk(state: Partial<PersistentVaultState>): PersistentVaultState {
+export function saveVaultStateToDisk(
+  state: Partial<PersistentVaultState> | VaultStatePatch
+): PersistentVaultState {
   const existing = getVaultStateFromDisk() || {
     version: 1,
     lastSavedAt: new Date().toISOString(),
   };
 
+  const merged = applyVaultStatePatch<PersistentVaultState>(existing, state);
   const updated: PersistentVaultState = {
-    ...existing,
-    ...state,
+    ...merged,
     version: 1,
     lastSavedAt: new Date().toISOString(),
   };

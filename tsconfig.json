@@ -19,5 +19,6 @@
       "@/*": ["src/*"]
     }
   },
-  "include": ["src", "server.ts"]
+  "include": ["src", "server.ts"],
+  "exclude": ["src/__tests__"]
 }

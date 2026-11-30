@@ -475,6 +475,7 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
 
   const [apiLogs, setApiLogs] = useState<ApiLogItemEntry[]>([]);
   const [showLogsPanel, setShowLogsPanel] = useState(false);
+  const activeTaskAbortRef = useRef<AbortController | null>(null);
 
   const appendApiLog = useCallback((entry: CategorizerDiagnosticLog) => {
     const newEntry: ApiLogItemEntry = {
@@ -482,7 +483,7 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
       timestamp: new Date().toISOString(),
       ...entry,
     };
-    setApiLogs((prev) => [newEntry, ...prev.slice(0, 149)]);
+    setApiLogs((prev) => [newEntry, ...prev.slice(0, 49)]);
   }, []);
 
   // Synchronize when initialQuery or initialType changes
@@ -591,12 +592,18 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
 
   const sourceUncatList = showAllLibraryInUncat ? mediaLibrary : incompleteItems;
 
-  // Non-blocking chunked scan of sambaTree so large trees never freeze modal open
+  // Non-blocking chunked scan of sambaTree so large trees never freeze modal open.
+  // Skips re-scanning mid-batch and clears retained node references when modal closes.
   useEffect(() => {
     if (!isOpen || !Array.isArray(sambaTree) || sambaTree.length === 0) {
-      setUnimportedUnsorted({ folderPaths: [], fileNodes: [] });
+      setUnimportedUnsorted((prev) =>
+        prev.folderPaths.length === 0 && prev.fileNodes.length === 0
+          ? prev
+          : { folderPaths: [], fileNodes: [] }
+      );
       return;
     }
+    if (batchProcessing) return;
 
     const controller = new AbortController();
     const timer = window.setTimeout(() => {
@@ -607,13 +614,21 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
           }
         })
         .catch(() => null);
-    }, 16);
+    }, 250);
 
     return () => {
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [isOpen, sambaTree, mediaLibrary]);
+  }, [isOpen, sambaTree, mediaLibrary, batchProcessing]);
+
+  // Abort any in-flight search or batch categorization when modal closes
+  useEffect(() => {
+    if (!isOpen && activeTaskAbortRef.current) {
+      activeTaskAbortRef.current.abort();
+      activeTaskAbortRef.current = null;
+    }
+  }, [isOpen]);
 
   const handleImportUnsortedFromTree = () => {
     if (unimportedUnsorted.fileNodes.length === 0) return;
@@ -846,8 +861,14 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
   const handleBatchCategorizeAll = async () => {
     if (batchTargetItems.length === 0 || batchProcessing) return;
     const scopeLabel = uncatCategoryLabel;
+    const targetSnapshot = [...batchTargetItems];
+
+    activeTaskAbortRef.current?.abort();
+    const batchAbort = new AbortController();
+    activeTaskAbortRef.current = batchAbort;
+
     setBatchProcessing(true);
-    setBatchProgress({ current: 0, total: batchTargetItems.length });
+    setBatchProgress({ current: 0, total: targetSnapshot.length });
     setBatchMessage(null);
 
     appendApiLog({
@@ -856,28 +877,45 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
       requestBody: {
         categoryScope: uncatCategoryFilter,
         categoryLabel: scopeLabel,
-        totalItems: batchTargetItems.length,
+        totalItems: targetSnapshot.length,
       },
       status: 200,
       statusText: `Started (${scopeLabel})`,
       headers: {},
     });
 
+    let completedCount = 0;
     let successCount = 0;
     let failedCount = 0;
-    for (let i = 0; i < batchTargetItems.length; i++) {
-      const item = batchTargetItems[i];
-      setBatchProgress({ current: i + 1, total: batchTargetItems.length });
+    const pendingSaves: MediaMetadata[] = [];
+    const FLUSH_CHUNK_SIZE = 10;
+    const CONCURRENCY = 3;
+
+    const flushPendingSaves = () => {
+      if (pendingSaves.length === 0) return;
+      const chunk = pendingSaves.splice(0, pendingSaves.length);
+      if (onImportMediaBatch) {
+        onImportMediaBatch(chunk);
+      } else {
+        chunk.forEach((m) => onSaveCategorizedMedia(m));
+      }
+    };
+
+    const processItem = async (item: MediaMetadata) => {
+      if (batchAbort.signal.aborted) return;
       try {
-        let itemData = await categorizeMediaWithRetry(
-          item.title,
-          item.type,
-          item.year,
-          { maxRetries: 2, timeoutMs: 7000, onDiagnosticLog: appendApiLog }
-        );
+        let itemData = await categorizeMediaWithRetry(item.title, item.type, item.year, {
+          maxRetries: 1,
+          timeoutMs: 6500,
+          signal: batchAbort.signal,
+          onDiagnosticLog: appendApiLog,
+        });
+
+        if (batchAbort.signal.aborted) return;
 
         if (!itemData) {
           const fallbackResolved = await resolveMediaWithFallback(item.title, item.type, item.year);
+          if (batchAbort.signal.aborted) return;
           appendApiLog({
             method: 'CLIENT_RESOLVER',
             url: `fallback://${item.type}/${encodeURIComponent(item.title)}`,
@@ -899,7 +937,7 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
         }
 
         if (itemData) {
-          onSaveCategorizedMedia({
+          pendingSaves.push({
             ...item,
             ...itemData,
             id: item.id,
@@ -911,10 +949,14 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
             status: 'categorized',
           });
           successCount++;
+          if (pendingSaves.length >= FLUSH_CHUNK_SIZE) {
+            flushPendingSaves();
+          }
         } else {
           failedCount++;
         }
       } catch (e: any) {
+        if (batchAbort.signal.aborted) return;
         failedCount++;
         console.warn(`Failed to auto-categorize ${item.title}:`, e);
         appendApiLog({
@@ -926,29 +968,56 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
           headers: {},
           error: e?.message || String(e),
         });
+      } finally {
+        completedCount++;
+        if (!batchAbort.signal.aborted) {
+          setBatchProgress({ current: completedCount, total: targetSnapshot.length });
+        }
       }
+    };
+
+    let nextIndex = 0;
+    const workerCount = Math.min(CONCURRENCY, targetSnapshot.length);
+    await Promise.all(
+      Array.from({ length: workerCount }, async () => {
+        while (!batchAbort.signal.aborted) {
+          const idx = nextIndex++;
+          if (idx >= targetSnapshot.length) break;
+          await processItem(targetSnapshot[idx]);
+        }
+      })
+    );
+
+    flushPendingSaves();
+
+    if (activeTaskAbortRef.current === batchAbort) {
+      activeTaskAbortRef.current = null;
     }
 
-    appendApiLog({
-      method: 'BATCH_COMPLETE',
-      url: `categorize://${uncatCategoryFilter}`,
-      requestBody: { categoryScope: uncatCategoryFilter, categoryLabel: scopeLabel },
-      status: successCount > 0 || failedCount === 0 ? 200 : 207,
-      statusText: `Finished (${successCount}/${batchTargetItems.length} updated)`,
-      headers: {},
-      responseBody: {
-        categoryScope: scopeLabel,
-        updatedCount: successCount,
-        failedCount,
-        totalItems: batchTargetItems.length,
-      },
-    });
+    if (!batchAbort.signal.aborted) {
+      appendApiLog({
+        method: 'BATCH_COMPLETE',
+        url: `categorize://${uncatCategoryFilter}`,
+        requestBody: { categoryScope: uncatCategoryFilter, categoryLabel: scopeLabel },
+        status: successCount > 0 || failedCount === 0 ? 200 : 207,
+        statusText: `Finished (${successCount}/${targetSnapshot.length} updated)`,
+        headers: {},
+        responseBody: {
+          categoryScope: scopeLabel,
+          updatedCount: successCount,
+          failedCount,
+          totalItems: targetSnapshot.length,
+        },
+      });
 
-    setBatchProcessing(false);
-    setBatchMessage(
-      `Batch categorization (${scopeLabel}) complete! Updated ${successCount} of ${batchTargetItems.length} item(s).`
-    );
-    setTimeout(() => setBatchMessage(null), 5000);
+      setBatchProcessing(false);
+      setBatchMessage(
+        `Batch categorization (${scopeLabel}) complete! Updated ${successCount} of ${targetSnapshot.length} item(s).`
+      );
+      setTimeout(() => setBatchMessage(null), 5000);
+    } else {
+      setBatchProcessing(false);
+    }
   };
 
   const handleSearchRef = useRef<(targetQuery?: string, targetType?: MediaType | 'all') => Promise<void>>(async () => {});
@@ -959,6 +1028,10 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
       setErrorMsg('Please enter a movie or series title to categorize.');
       return;
     }
+
+    activeTaskAbortRef.current?.abort();
+    const searchAbort = new AbortController();
+    activeTaskAbortRef.current = searchAbort;
 
     setIsSearching(true);
     setErrorMsg(null);
@@ -972,8 +1045,9 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
         q,
         effectiveType,
         parsedYear,
-        { maxRetries: 3, timeoutMs: 9000, onDiagnosticLog: appendApiLog }
+        { maxRetries: 2, timeoutMs: 8000, signal: searchAbort.signal, onDiagnosticLog: appendApiLog }
       );
+      if (searchAbort.signal.aborted) return;
 
       if (!media) {
         // Safe and resilient fallback: Primary API failed, returned 404/500, or HTML SPA redirect
@@ -1174,67 +1248,24 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
     };
   };
 
-  const handleSave = async () => {
+  const handleSave = () => {
     if (!resultData) return;
 
-    // Build finalized media metadata with assigned categories
+    // Build finalized media metadata and route through the unified library/SQLite batch pipeline
+    // (avoids redundant double writes to /api/db/media + /api/db/media/batch)
     const updatedMedia = buildUpdatedMediaRecord(resultData);
-    const dbPayload = {
-      id: updatedMedia.id,
-      media_type: updatedMedia.type,
-      title: updatedMedia.title,
-      original_title: updatedMedia.originalTitle || updatedMedia.title,
-      synopsis: updatedMedia.overview,
-      year: updatedMedia.year,
-      rating: updatedMedia.rating,
-      poster_url: updatedMedia.posterUrl,
-      fanart_url: updatedMedia.fanartUrl,
-      genres: JSON.stringify(updatedMedia.genres),
-      cast: updatedMedia.cast ? JSON.stringify(updatedMedia.cast) : null,
-      recommended_folder: updatedMedia.recommendedFolderStructure,
-      raw_data: updatedMedia.source || 'web-categorizer',
-    };
-
-    try {
-      const dbRes = await fetch('/api/db/media', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(dbPayload),
-      });
-      const dbHeaders: Record<string, string> = {};
-      dbRes.headers.forEach((v, k) => {
-        dbHeaders[k] = v;
-      });
-      let dbBody: any = null;
-      try {
-        dbBody = await dbRes.json();
-      } catch {
-        dbBody = await dbRes.text().catch(() => null);
-      }
-      appendApiLog({
-        method: 'POST',
-        url: '/api/db/media',
-        requestBody: { id: dbPayload.id, title: dbPayload.title, media_type: dbPayload.media_type },
-        status: dbRes.status,
-        statusText: dbRes.ok ? 'Saved to SQLite Vault' : dbRes.statusText || 'Save Error',
-        headers: dbHeaders,
-        responseBody: dbBody,
-        error: dbRes.ok ? undefined : `SQLite save failed (${dbRes.status})`,
-      });
-    } catch (e: any) {
-      console.error('Failed to save media asset to SQLite vault:', e);
-      appendApiLog({
-        method: 'POST',
-        url: '/api/db/media',
-        requestBody: { id: dbPayload.id, title: dbPayload.title, media_type: dbPayload.media_type },
-        status: 500,
-        statusText: 'SQLite Save Error',
-        headers: {},
-        error: e?.message || String(e),
-      });
-    }
 
     onSaveCategorizedMedia(updatedMedia);
+    appendApiLog({
+      method: 'POST',
+      url: '/api/db/media/batch',
+      requestBody: { id: updatedMedia.id, title: updatedMedia.title, media_type: updatedMedia.type },
+      status: 200,
+      statusText: 'Queued to SQLite & Vault State',
+      headers: { 'x-persistence': 'unified-upsert' },
+      responseBody: { success: true, id: updatedMedia.id, genres: updatedMedia.genres },
+    });
+
     setActiveSourceItem(null);
     setIsSaved(true);
     setTimeout(() => {

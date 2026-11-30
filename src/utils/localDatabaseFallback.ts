@@ -7,6 +7,7 @@
  * this service intercepts /api/db/* requests and responds instantly with cached data,
  * preventing network error crashes, 500s, and unhandled connection timeouts.
  */
+import { applyVaultStatePatch } from './vaultStateDiff';
 
 const STORAGE_KEYS = {
   WATCH_HISTORY: 'media_vault_watch_history_cache',
@@ -396,9 +397,13 @@ class LocalDatabaseFallbackService {
       }
 
       if (path === '/api/vault/state') {
-        if (method === 'POST' && bodyObj) {
+        if ((method === 'POST' || method === 'PATCH') && bodyObj) {
           try {
-            localStorage.setItem('sambavault_persistent_vault_state', JSON.stringify(bodyObj));
+            let existingState: any = null;
+            const raw = localStorage.getItem('sambavault_persistent_vault_state');
+            if (raw) existingState = JSON.parse(raw);
+            const merged = applyVaultStatePatch(existingState, bodyObj);
+            localStorage.setItem('sambavault_persistent_vault_state', JSON.stringify(merged));
           } catch {}
           return new Response(
             JSON.stringify({ success: true, savedAt: new Date().toISOString() }),

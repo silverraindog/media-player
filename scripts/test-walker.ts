@@ -1,7 +1,7 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { walkDirectoryRecursiveAsync } from '../server';
+import { resolveHlsSegmentFilePath, walkDirectoryRecursiveAsync } from '../server';
 import { getDirectPlaybackUrl, nodeToMediaMetadata } from '../src/utils/mediaExtractor';
 
 // Simple minimal testing harness
@@ -49,6 +49,22 @@ async function runTests() {
     const duration = performance.now() - startTime;
     console.log(`✅ Walker completed in ${duration.toFixed(2)}ms and returned ${items.length} total items.`);
 
+    const limitedScan = await walkDirectoryRecursiveAsync(testRoot, testRoot, 0, 30, new Set(), { maxItems: 2 });
+    if (limitedScan.items.length !== 2 || !limitedScan.stats.truncatedByLimit) {
+      throw new Error('Assertion failed: Walker did not honor its maxItems limit.');
+    }
+
+    const sessionDir = path.join(testRoot, 'hls-session');
+    fs.mkdirSync(sessionDir);
+    if (resolveHlsSegmentFilePath(sessionDir, 'seg_0001.ts') !== path.join(sessionDir, 'seg_0001.ts')) {
+      throw new Error('Assertion failed: Safe HLS segment path was rejected.');
+    }
+    for (const unsafeSegment of ['../outside.ts', 'nested/seg.ts', '..\\outside.ts', '/outside.ts']) {
+      if (resolveHlsSegmentFilePath(sessionDir, unsafeSegment) !== null) {
+        throw new Error(`Assertion failed: Unsafe HLS segment path was accepted: "${unsafeSegment}"`);
+      }
+    }
+
     // 4. Assertions
     console.log('🧪 Running assertions on results...');
     
@@ -91,15 +107,13 @@ async function runTests() {
       }
     }
     const playbackUrl = getDirectPlaybackUrl(spacedFile.path);
-    const playbackPath = new URL(playbackUrl!, 'http://localhost').searchParams.get('path');
-    if (playbackPath !== spacedFilePath) {
-      throw new Error(`Assertion failed: Playback URL changed the source path to "${playbackPath}"`);
+    if (playbackUrl !== spacedFilePath) {
+      throw new Error(`Assertion failed: Playback URL changed the source path to "${playbackUrl}"`);
     }
     const windowsPath = 'D:\\Media Library\\Films\\Movie Title [1080p].mkv';
     const windowsPlaybackUrl = getDirectPlaybackUrl(windowsPath);
-    const decodedWindowsPath = new URL(windowsPlaybackUrl!, 'http://localhost').searchParams.get('path');
-    if (decodedWindowsPath !== windowsPath) {
-      throw new Error(`Assertion failed: Playback URL changed the Windows source path to "${decodedWindowsPath}"`);
+    if (windowsPlaybackUrl !== windowsPath) {
+      throw new Error(`Assertion failed: Playback URL changed the Windows source path to "${windowsPlaybackUrl}"`);
     }
     const extractedMedia = nodeToMediaMetadata({
       id: 'scanned-episode',

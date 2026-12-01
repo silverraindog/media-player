@@ -3262,6 +3262,8 @@ export interface WalkDirectoryOptions {
   followSymlinks?: boolean;
 }
 
+export const MAX_SCAN_ITEMS = 500_000;
+
 export interface WalkDirectoryStats {
   dirsVisited: number;
   filesFound: number;
@@ -3306,7 +3308,11 @@ export async function walkDirectoryRecursiveAsync(
 ): Promise<{ items: any[]; errors: string[]; stats: WalkDirectoryStats }> {
   const startedAt = Date.now();
   const debugWalk = process.env.DEBUG_WALK === '1' || process.env.DEBUG_WALK === 'true';
-  const maxItems = Math.max(1, options.maxItems ?? 500_000);
+  const requestedMaxItems = options.maxItems ?? MAX_SCAN_ITEMS;
+  const maxItems = Math.min(
+    MAX_SCAN_ITEMS,
+    Math.max(1, Number.isFinite(requestedMaxItems) ? Math.floor(requestedMaxItems) : MAX_SCAN_ITEMS)
+  );
   const workerCount = Math.max(1, Math.min(32, options.concurrency ?? 12));
   const includeHidden = Boolean(options.includeHidden);
   const followSymlinks = options.followSymlinks !== false;
@@ -3874,7 +3880,11 @@ app.all('/api/samba/scan-volume', async (req: Request, res: Response) => {
     const safeScan = Boolean(req.body?.safeScan ?? req.body?.safe_scan ?? false);
     const maxDepth = Number(req.body?.max_depth || req.body?.maxDepth || req.query?.max_depth || req.query?.maxDepth) || (safeScan ? 12 : 30);
     const extensions = Array.isArray(req.body?.extensions) ? req.body.extensions : undefined;
-    const maxItems = Number(req.body?.maxItems) || (safeScan ? 50_000 : 500_000);
+    const requestedMaxItems = Number(req.body?.maxItems);
+    const defaultMaxItems = safeScan ? 50_000 : MAX_SCAN_ITEMS;
+    const maxItems = Number.isFinite(requestedMaxItems) && requestedMaxItems !== 0
+      ? Math.min(MAX_SCAN_ITEMS, Math.max(1, Math.floor(requestedMaxItems)))
+      : defaultMaxItems;
     const concurrency = Number(req.body?.concurrency) || 12;
 
     let targetRoot = resolveSambaFullPath(customSharePath || '', customMountPath);
@@ -7385,6 +7395,38 @@ interface HlsSessionRecord {
 }
 
 const activeHlsStreamSessions = new Map<string, HlsSessionRecord>();
+const hlsSessionStartups = new Map<string, Promise<void>>();
+
+function getHlsSessionKey(mediaId: string, resolvedPath: string, queryParams: any): string {
+  const preset = (queryParams.preset as string) || '';
+  const hwaccel = (queryParams.hwaccel as string || '').toLowerCase();
+  const codec = (queryParams.codec as string || 'h264').toLowerCase();
+  const forceTranscode = queryParams.forceTranscode === 'true';
+  const audioTrack = parseInt((queryParams.audioTrack as string) || '0', 10);
+  const fingerprint = resolvedPath + preset + hwaccel + codec + forceTranscode + audioTrack;
+  return `${mediaId}_${crypto.createHash('md5').update(fingerprint).digest('hex').slice(0, 10)}`;
+}
+
+export function resolveHlsSegmentFilePath(sessionDir: string, segment: string): string | null {
+  if (
+    !segment ||
+    segment === '.' ||
+    segment === '..' ||
+    path.isAbsolute(segment) ||
+    segment.includes('/') ||
+    segment.includes('\\')
+  ) {
+    return null;
+  }
+
+  const sessionRoot = path.resolve(sessionDir);
+  const filePath = path.resolve(sessionRoot, segment);
+  const relativePath = path.relative(sessionRoot, filePath);
+  if (!relativePath || relativePath === '..' || relativePath.startsWith(`..${path.sep}`) || path.isAbsolute(relativePath)) {
+    return null;
+  }
+  return filePath;
+}
 
 // Periodic session garbage collector (idle > 15 minutes)
 const hlsGcInterval = setInterval(() => {
@@ -7484,9 +7526,22 @@ app.post('/api/media/stream/:id/stop', (req: Request, res: Response) => {
 
   try {
     const id = req.params.id;
+    let targetSessionKey: string | null = null;
+    if (typeof req.query.path === 'string' || typeof req.query.file === 'string') {
+      const rawPath = String(req.query.path || req.query.file || '').trim();
+      const resolvedPath = resolveStreamSourceFile(rawPath, req.query);
+      if (!resolvedPath) {
+        return res.status(400).json({ error: 'Could not resolve the HLS session path to stop' });
+      }
+      targetSessionKey = getHlsSessionKey(id, resolvedPath, req.query);
+    }
+
     let stoppedCount = 0;
     for (const [key, session] of activeHlsStreamSessions.entries()) {
-      if (session.mediaId === id || key.startsWith(id)) {
+      const matchesSession = targetSessionKey
+        ? key === targetSessionKey
+        : session.mediaId === id || key.startsWith(id);
+      if (matchesSession) {
         if (session.process && !session.process.killed) {
           session.process.kill('SIGTERM');
         }
@@ -7533,7 +7588,10 @@ app.get('/api/media/stream/:id/:segment', async (req: Request, res: Response) =>
   }
 
   matchedSession.lastAccessed = Date.now();
-  const filePath = path.join(matchedSession.sessionDir, segment);
+  const filePath = resolveHlsSegmentFilePath(matchedSession.sessionDir, segment);
+  if (!filePath) {
+    return res.status(400).send('Invalid HLS segment name');
+  }
 
   // If segment file is still being created/written by FFmpeg, poll for up to 12000ms
   const startWait = Date.now();
@@ -7576,6 +7634,10 @@ const handleHlsMasterStream = async (req: Request, res: Response) => {
   res.setHeader('Access-Control-Allow-Headers', 'Range, Content-Type');
   res.setHeader('Access-Control-Expose-Headers', 'Content-Range, Content-Length');
   res.setHeader('Accept-Ranges', 'bytes');
+
+  let startupLockKey: string | null = null;
+  let startupLock: Promise<void> | null = null;
+  let releaseStartupLock: (() => void) | null = null;
 
   console.log(`[handleHlsMasterStream] Called for media: ${req.params.id}, query: ${JSON.stringify(req.query)}`);
   try {
@@ -7626,24 +7688,43 @@ const handleHlsMasterStream = async (req: Request, res: Response) => {
       });
     }
 
-    const sessionKey = `${mediaId}_${crypto.createHash('md5').update(resolvedPath + preset + hwaccel + codec + forceTranscode + audioTrack).digest('hex').slice(0, 10)}`;
+    const sessionKey = getHlsSessionKey(mediaId, resolvedPath, req.query);
     let session = activeHlsStreamSessions.get(sessionKey);
 
-    // If session exists, verify playlist exists and has content
-    if (session && fs.existsSync(session.playlistPath)) {
+    const playlistIsReady = (candidate: HlsSessionRecord): boolean => {
+      if (!fs.existsSync(candidate.playlistPath)) return false;
       try {
-        const existingContent = fs.readFileSync(session.playlistPath, 'utf8');
-        if (existingContent.includes('.ts') || existingContent.includes('#EXT-X-ENDLIST')) {
-          session.lastAccessed = Date.now();
-          res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
-          res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-          res.setHeader('Access-Control-Allow-Origin', '*');
-          res.setHeader('Access-Control-Allow-Headers', 'Range, Content-Type');
-          res.setHeader('Access-Control-Expose-Headers', 'Content-Range, Content-Length');
-          return res.sendFile(session.playlistPath);
-        }
+        const content = fs.readFileSync(candidate.playlistPath, 'utf8');
+        return content.includes('.ts') || content.includes('#EXT-X-ENDLIST');
       } catch {}
+      return false;
+    };
+    const sendExistingPlaylist = (candidate: HlsSessionRecord) => {
+      candidate.lastAccessed = Date.now();
+      res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      res.setHeader('Access-Control-Allow-Headers', 'Range, Content-Type');
+      res.setHeader('Access-Control-Expose-Headers', 'Content-Range, Content-Length');
+      res.sendFile(candidate.playlistPath);
+    };
+
+    const pendingStartup = hlsSessionStartups.get(sessionKey);
+    if (pendingStartup) {
+      await pendingStartup;
+      session = activeHlsStreamSessions.get(sessionKey);
+      if (session && playlistIsReady(session)) {
+        return sendExistingPlaylist(session);
+      }
+    } else if (session && playlistIsReady(session)) {
+      return sendExistingPlaylist(session);
     }
+
+    startupLock = new Promise<void>((resolve) => {
+      releaseStartupLock = resolve;
+    });
+    startupLockKey = sessionKey;
+    hlsSessionStartups.set(sessionKey, startupLock);
 
     // Otherwise, create a new FFmpeg HLS transcode session
     const probeResult = await probeMediaFile(resolvedPath);
@@ -7878,6 +7959,13 @@ const handleHlsMasterStream = async (req: Request, res: Response) => {
     console.error('[FFmpeg Master Stream Error]:', err);
     if (!res.headersSent) {
       res.status(500).json({ error: 'Failed to start HLS stream', details: err?.message });
+    }
+  } finally {
+    if (startupLockKey && startupLock) {
+      if (hlsSessionStartups.get(startupLockKey) === startupLock) {
+        hlsSessionStartups.delete(startupLockKey);
+      }
+      releaseStartupLock?.();
     }
   }
 };

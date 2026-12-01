@@ -170,14 +170,30 @@ export const HLSPlayer: React.FC<HLSPlayerProps> = ({
   const [restartNonce, setRestartNonce] = useState<number>(0);
   const lastKnownTimeRef = useRef<number>(0);
   const initialSeekPendingRef = useRef<number | null>(null);
+  const settingsLoadedRef = useRef(false);
   const lastFailureTimestampRef = useRef<number>(0);
   const mediaRecoveryAttemptsRef = useRef<number>(0);
   const controlsTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+  const subtitleOffsetRef = useRef(subtitleOffset);
   const activeCodecRef = useRef(activeCodec);
   const streamSrcRef = useRef('');
   const titleRef = useRef(title);
+  subtitleOffsetRef.current = subtitleOffset;
   activeCodecRef.current = activeCodec;
   titleRef.current = title;
+
+  const savePlaybackSettings = useCallback((keepalive = false) => {
+    if (!mediaId || !settingsLoadedRef.current) return;
+    fetch(resolveBackendUrl(`/api/media/settings/${encodeURIComponent(mediaId)}`), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      keepalive,
+      body: JSON.stringify({
+        subtitleOffsetMs: subtitleOffsetRef.current,
+        lastWatchedSeconds: Math.floor(lastKnownTimeRef.current),
+      }),
+    }).catch((e) => console.warn('Failed to save media settings', e));
+  }, [mediaId]);
 
   // 1. Fetch backend ffprobe metadata for this file
   const fetchProbeData = useCallback(async () => {
@@ -241,33 +257,45 @@ export const HLSPlayer: React.FC<HLSPlayerProps> = ({
 
   // Fetch settings on mount (stores initial timestamp in pending ref without crashing video element)
   useEffect(() => {
+    settingsLoadedRef.current = false;
+    lastKnownTimeRef.current = 0;
+    initialSeekPendingRef.current = null;
+    let cancelled = false;
     fetch(resolveBackendUrl(`/api/media/settings/${encodeURIComponent(mediaId)}`))
       .then(r => r.json())
       .then(d => {
+        if (cancelled) return;
         if (d.success && d.settings) {
           setSubtitleOffset(d.settings.subtitle_offset_ms || 0);
           if (d.settings.last_watched_seconds > 0) {
             initialSeekPendingRef.current = d.settings.last_watched_seconds;
+            lastKnownTimeRef.current = d.settings.last_watched_seconds;
           }
         }
       })
-      .catch(e => console.warn('Failed to fetch media settings', e));
+      .catch(e => console.warn('Failed to fetch media settings', e))
+      .finally(() => {
+        if (!cancelled) settingsLoadedRef.current = true;
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [mediaId]);
 
-  // Save settings (debounce)
+  // Persist subtitle changes independently of the frequently-updated playback clock.
   useEffect(() => {
+    if (!settingsLoadedRef.current) return;
     const timer = setTimeout(() => {
-      fetch(resolveBackendUrl(`/api/media/settings/${encodeURIComponent(mediaId)}`), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          subtitleOffsetMs: subtitleOffset,
-          lastWatchedSeconds: Math.floor(currentTime)
-        })
-      }).catch(e => console.warn('Failed to save media settings', e));
+      savePlaybackSettings();
     }, 1000);
     return () => clearTimeout(timer);
-  }, [subtitleOffset, currentTime, mediaId]);
+  }, [subtitleOffset, mediaId, savePlaybackSettings]);
+
+  useEffect(() => {
+    if (!isPlaying) return;
+    const timer = setInterval(() => savePlaybackSettings(), 5000);
+    return () => clearInterval(timer);
+  }, [isPlaying, savePlaybackSettings]);
 
   // Playback stabilization monitor: resets retryCount after 4 seconds of uninterrupted playing
   useEffect(() => {
@@ -654,17 +682,24 @@ export const HLSPlayer: React.FC<HLSPlayerProps> = ({
     };
   }, [streamSrc, handleStreamFailure, safeSeek, forceRemount]);
 
-  // 4. Send stop command to backend on unmount to release FFmpeg child process
+  // Stop the specific server session when its source changes or the player closes.
   useEffect(() => {
     return () => {
       if (mediaId) {
-        fetch(resolveBackendUrl(`/api/media/stream/${encodeURIComponent(mediaId)}/stop`), {
+        if (settingsLoadedRef.current) {
+          savePlaybackSettings(true);
+        }
+        const query = streamSrc
+          ? new URL(streamSrc, window.location.origin).searchParams.toString()
+          : '';
+        const stopUrl = `/api/media/stream/${encodeURIComponent(mediaId)}/stop${query ? `?${query}` : ''}`;
+        fetch(resolveBackendUrl(stopUrl), {
           method: 'POST',
           keepalive: true,
         }).catch(() => {});
       }
     };
-  }, [mediaId]);
+  }, [mediaId, streamSrc, savePlaybackSettings]);
 
   // Update subtitle tracks visibility & offset
   useEffect(() => {
@@ -695,7 +730,9 @@ export const HLSPlayer: React.FC<HLSPlayerProps> = ({
   // Video event handlers
   const handleTimeUpdate = () => {
     if (!videoRef.current) return;
-    setCurrentTime(videoRef.current.currentTime);
+    const currentPlaybackTime = videoRef.current.currentTime;
+    lastKnownTimeRef.current = currentPlaybackTime;
+    setCurrentTime(currentPlaybackTime);
     if (videoRef.current.buffered.length > 0) {
       setBufferedEnd(videoRef.current.buffered.end(videoRef.current.buffered.length - 1));
     }
@@ -1240,7 +1277,10 @@ export const HLSPlayer: React.FC<HLSPlayerProps> = ({
           className={`w-full h-full object-contain ${isAudio ? 'hidden' : 'block'}`}
           preload="auto"
           onPlay={() => setIsPlaying(true)}
-          onPause={() => setIsPlaying(false)}
+          onPause={() => {
+            setIsPlaying(false);
+            savePlaybackSettings();
+          }}
           onTimeUpdate={handleTimeUpdate}
           onLoadedMetadata={handleLoadedMetadata}
           onCanPlay={() => setHlsStatus('streaming')}

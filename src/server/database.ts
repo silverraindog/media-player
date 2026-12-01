@@ -5,6 +5,7 @@ import os from 'os';
 import { applyVaultStatePatch, VaultStatePatch } from '../utils/vaultStateDiff';
 
 let dbInstance: Database | null = null;
+let dbInitialization: Promise<Database> | null = null;
 
 // Determine persistent data directory across app re-installs / zip extractions
 function resolveDataDirectory(): string {
@@ -176,9 +177,19 @@ function persistDbToDisk() {
   }, 2500);
 }
 
-export async function getDatabase(): Promise<Database> {
-  if (dbInstance) return dbInstance;
+export function getDatabase(): Promise<Database> {
+  if (dbInitialization) return dbInitialization;
+  if (dbInstance) return Promise.resolve(dbInstance);
 
+  dbInitialization = initializeDatabase().catch((err) => {
+    dbInstance = null;
+    dbInitialization = null;
+    throw err;
+  });
+  return dbInitialization;
+}
+
+async function initializeDatabase(): Promise<Database> {
   const SQL = await initSqlJs();
 
   if (fs.existsSync(DB_PATH)) {

@@ -7,10 +7,26 @@
 
 const WORKER_CODE = `
 const CACHE_NAME = 'sambavault-hls-prefetch-v1';
+const MAX_CACHED_SEGMENTS = 250;
+let cacheTrimQueue = Promise.resolve();
 
 // Rolling latency history (last 10 segment fetches)
 const latencyHistory = [];
 const MAX_HISTORY = 10;
+
+function trimCache(cache) {
+  const trim = cacheTrimQueue.then(async () => {
+    const keys = await cache.keys();
+    const excess = keys.length - MAX_CACHED_SEGMENTS;
+    if (excess > 0) {
+      await Promise.all(keys.slice(0, excess).map((key) => cache.delete(key)));
+    }
+  });
+  cacheTrimQueue = trim.catch((err) => {
+    console.warn('[HlsPrefetchWorker] Failed to trim segment cache:', err);
+  });
+  return trim;
+}
 
 function calculateNetworkJitter() {
   if (latencyHistory.length < 2) {
@@ -97,10 +113,11 @@ self.onmessage = async (e) => {
 
           if (response.ok) {
             await cache.put(url, response.clone());
+            const contentLength = Number(response.headers.get('content-length'));
             return {
               url,
               status: 'cached',
-              bytes: (await response.clone().arrayBuffer()).byteLength,
+              bytes: Number.isFinite(contentLength) && contentLength > 0 ? contentLength : undefined,
               latencyMs: elapsedMs,
             };
           }
@@ -115,6 +132,7 @@ self.onmessage = async (e) => {
       });
 
       const results = await Promise.all(prefetchPromises);
+      await trimCache(cache);
       const updatedNetStats = calculateNetworkJitter();
 
       self.postMessage({

@@ -157,8 +157,9 @@ class MediaScannerWorkerPool {
 
         this.workers.push(slot);
         return slot;
-      } catch {
-        return null;
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        throw new Error(`Failed to create media scanner worker: ${message}`);
       }
     }
 
@@ -167,7 +168,14 @@ class MediaScannerWorkerPool {
 
   private pumpQueue(): void {
     while (this.taskQueue.length > 0) {
-      const slot = this.spawnWorkerIfNeeded();
+      let slot: PooledWorker | null;
+      try {
+        slot = this.spawnWorkerIfNeeded();
+      } catch (err) {
+        const error = err instanceof Error ? err : new Error(String(err));
+        this.terminateAll(error);
+        return;
+      }
       if (!slot) break;
 
       const task = this.taskQueue.shift()!;
@@ -178,7 +186,13 @@ class MediaScannerWorkerPool {
         resolve: task.resolve,
         reject: task.reject,
       });
-      slot.worker.postMessage(task.request);
+      try {
+        slot.worker.postMessage(task.request);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        this.terminateAll(new Error(`Failed to send media scanner task to worker: ${message}`));
+        return;
+      }
     }
 
     this.scheduleIdleShutdown();
@@ -192,7 +206,7 @@ class MediaScannerWorkerPool {
     });
   }
 
-  public terminateAll(): void {
+  public terminateAll(error: Error = new Error('Worker pool terminated')): void {
     this.clearIdleTimer();
     for (const slot of this.workers) {
       try {
@@ -201,12 +215,12 @@ class MediaScannerWorkerPool {
     }
     this.workers = [];
     for (const pending of this.pendingResolvers.values()) {
-      pending.reject(new Error('Worker pool terminated'));
+      pending.reject(error);
     }
     this.pendingResolvers.clear();
     while (this.taskQueue.length > 0) {
       const t = this.taskQueue.shift();
-      t?.reject(new Error('Worker pool terminated'));
+      t?.reject(error);
     }
   }
 

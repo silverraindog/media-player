@@ -89,17 +89,18 @@ async function runTests() {
       if (!backslashFile || backslashFile.rel_path !== 'Movies/Movie\\Cut.mkv') {
         throw new Error(`Assertion failed: The scanner changed a literal backslash in the filename: "${backslashFile?.rel_path}"`);
       }
+      if (getDirectPlaybackUrl(backslashFile.path) !== backslashFilePath) {
+        throw new Error('Assertion failed: Playback path changed a literal backslash in the filename.');
+      }
     }
     const playbackUrl = getDirectPlaybackUrl(spacedFile.path);
-    const playbackPath = new URL(playbackUrl!, 'http://localhost').searchParams.get('path');
-    if (playbackPath !== spacedFilePath) {
-      throw new Error(`Assertion failed: Playback URL changed the source path to "${playbackPath}"`);
+    if (playbackUrl !== spacedFilePath) {
+      throw new Error(`Assertion failed: Playback path changed the source path to "${playbackUrl}"`);
     }
     const windowsPath = 'D:\\Media Library\\Films\\Movie Title [1080p].mkv';
     const windowsPlaybackUrl = getDirectPlaybackUrl(windowsPath);
-    const decodedWindowsPath = new URL(windowsPlaybackUrl!, 'http://localhost').searchParams.get('path');
-    if (decodedWindowsPath !== windowsPath) {
-      throw new Error(`Assertion failed: Playback URL changed the Windows source path to "${decodedWindowsPath}"`);
+    if (windowsPlaybackUrl !== windowsPath) {
+      throw new Error(`Assertion failed: Playback path changed the Windows source path to "${windowsPlaybackUrl}"`);
     }
     const extractedMedia = nodeToMediaMetadata({
       id: 'scanned-episode',

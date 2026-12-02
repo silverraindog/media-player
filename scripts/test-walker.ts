@@ -1,7 +1,7 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { walkDirectoryRecursiveAsync } from '../server';
+import { resolveHlsSegmentFilePath, walkDirectoryRecursiveAsync } from '../server';
 import { getDirectPlaybackUrl, nodeToMediaMetadata } from '../src/utils/mediaExtractor';
 
 // Simple minimal testing harness
@@ -48,6 +48,22 @@ async function runTests() {
     const { items, errors } = await walkDirectoryRecursiveAsync(testRoot, testRoot, 0, 30);
     const duration = performance.now() - startTime;
     console.log(`✅ Walker completed in ${duration.toFixed(2)}ms and returned ${items.length} total items.`);
+
+    const limitedScan = await walkDirectoryRecursiveAsync(testRoot, testRoot, 0, 30, new Set(), { maxItems: 2 });
+    if (limitedScan.items.length !== 2 || !limitedScan.stats.truncatedByLimit) {
+      throw new Error('Assertion failed: Walker did not honor its maxItems limit.');
+    }
+
+    const sessionDir = path.join(testRoot, 'hls-session');
+    fs.mkdirSync(sessionDir);
+    if (resolveHlsSegmentFilePath(sessionDir, 'seg_0001.ts') !== path.join(sessionDir, 'seg_0001.ts')) {
+      throw new Error('Assertion failed: Safe HLS segment path was rejected.');
+    }
+    for (const unsafeSegment of ['../outside.ts', 'nested/seg.ts', '..\\outside.ts', '/outside.ts']) {
+      if (resolveHlsSegmentFilePath(sessionDir, unsafeSegment) !== null) {
+        throw new Error(`Assertion failed: Unsafe HLS segment path was accepted: "${unsafeSegment}"`);
+      }
+    }
 
     // 4. Assertions
     console.log('🧪 Running assertions on results...');

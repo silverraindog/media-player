@@ -7,10 +7,26 @@
 
 const WORKER_CODE = `
 const CACHE_NAME = 'sambavault-hls-prefetch-v1';
+const MAX_CACHED_SEGMENTS = 250;
+let cacheTrimQueue = Promise.resolve();
 
 // Rolling latency history (last 10 segment fetches)
 const latencyHistory = [];
 const MAX_HISTORY = 10;
+
+function trimCache(cache) {
+  const trim = cacheTrimQueue.then(async () => {
+    const keys = await cache.keys();
+    const excess = keys.length - MAX_CACHED_SEGMENTS;
+    if (excess > 0) {
+      await Promise.all(keys.slice(0, excess).map((key) => cache.delete(key)));
+    }
+  });
+  cacheTrimQueue = trim.catch((err) => {
+    console.warn('[HlsPrefetchWorker] Failed to trim segment cache:', err);
+  });
+  return trim;
+}
 
 function calculateNetworkJitter() {
   if (latencyHistory.length < 2) {
@@ -97,10 +113,11 @@ self.onmessage = async (e) => {
 
           if (response.ok) {
             await cache.put(url, response.clone());
+            const contentLength = Number(response.headers.get('content-length'));
             return {
               url,
               status: 'cached',
-              bytes: (await response.clone().arrayBuffer()).byteLength,
+              bytes: Number.isFinite(contentLength) && contentLength > 0 ? contentLength : undefined,
               latencyMs: elapsedMs,
             };
           }
@@ -115,6 +132,7 @@ self.onmessage = async (e) => {
       });
 
       const results = await Promise.all(prefetchPromises);
+      await trimCache(cache);
       const updatedNetStats = calculateNetworkJitter();
 
       self.postMessage({
@@ -148,6 +166,7 @@ export interface NetworkJitterStats {
 }
 
 export class HlsPrefetchWorkerService {
+  private static readonly MAX_TRACKED_URLS = 250;
   private worker: Worker | null = null;
   private isSupported = false;
   private activePrefetchedUrls = new Set<string>();
@@ -168,10 +187,13 @@ export class HlsPrefetchWorkerService {
       return;
     }
 
+    let workerUrl: string | null = null;
     try {
       const blob = new Blob([WORKER_CODE], { type: 'application/javascript' });
-      const workerUrl = URL.createObjectURL(blob);
+      workerUrl = URL.createObjectURL(blob);
       this.worker = new Worker(workerUrl);
+      URL.revokeObjectURL(workerUrl);
+      workerUrl = null;
       this.isSupported = true;
 
       this.worker.onmessage = (e) => {
@@ -194,6 +216,14 @@ export class HlsPrefetchWorkerService {
             results.forEach((r: PrefetchResult) => {
               if (r.status === 'cached' || r.status === 'hit') {
                 this.activePrefetchedUrls.add(r.url);
+                while (this.activePrefetchedUrls.size > HlsPrefetchWorkerService.MAX_TRACKED_URLS) {
+                  const oldest = this.activePrefetchedUrls.values().next().value;
+                  if (oldest !== undefined) {
+                    this.activePrefetchedUrls.delete(oldest);
+                  } else {
+                    break;
+                  }
+                }
               }
             });
           }
@@ -208,6 +238,9 @@ export class HlsPrefetchWorkerService {
 
       console.log('[HlsPrefetchWorker] Web Worker pre-fetch service initialized with dynamic jitter scaling (3-8 segments).');
     } catch (err) {
+      if (workerUrl) {
+        URL.revokeObjectURL(workerUrl);
+      }
       console.warn('[HlsPrefetchWorker] Failed to create worker:', err);
     }
   }
@@ -266,6 +299,7 @@ export class HlsPrefetchWorkerService {
       this.worker.terminate();
       this.worker = null;
     }
+    this.clearPrefetchCache();
   }
 }
 

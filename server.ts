@@ -7,14 +7,18 @@ import { pipeline, Transform } from 'stream';
 import crypto, { randomUUID } from 'crypto';
 import dotenv from 'dotenv';
 import net from 'net';
+import zlib from 'zlib';
 import { GoogleGenAI } from '@google/genai';
 import { createServer as createViteServer } from 'vite';
+import { isVaultStatePatch } from './src/utils/vaultStateDiff';
 import {
   getAllMediaFromDb,
   getMoviesFromDb,
   getSeriesFromDb,
   getAlbumsFromDb,
   getMediaByTypeFromDb,
+  ensureMediaLibraryIndexes,
+  searchMediaInDb,
   getRecentlyAddedMediaFromDb,
   getAllWatchlistFromDb,
   toggleWatchlistInDb,
@@ -59,6 +63,8 @@ import {
   globalSanitizeVaultPaths,
   resetDatabaseInDb,
   hardResetAndDeleteDatabaseFiles,
+  runVaultIntegrityCheck,
+  cleanVaultIntegrityIssues,
 } from './src/server/database';
 import { APP_VERSION, APP_RELEASE_TAG } from './src/version';
 
@@ -115,9 +121,54 @@ export function resolveFfprobeBinary(): string {
 }
 
 const app = express();
-const PORT = parseInt(process.env.PORT || '3000', 10);
+
+function resolveServerPort(): number {
+  const portFlagIdx = process.argv.findIndex((arg) => arg === '--port');
+  if (portFlagIdx !== -1 && process.argv[portFlagIdx + 1]) {
+    const parsed = parseInt(process.argv[portFlagIdx + 1], 10);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  const eqFlag = process.argv.find((arg) => arg.startsWith('--port='));
+  if (eqFlag) {
+    const parsed = parseInt(eqFlag.split('=')[1], 10);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  if (process.env.PORT && process.env.PORT !== process.env.NGINX_PORT) {
+    const parsed = parseInt(process.env.PORT, 10);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  return parseInt(process.env.DEFAULT_APP_PORT || '3000', 10);
+}
+
+const PORT = resolveServerPort();
 
 app.use(express.json({ limit: '10mb' }));
+
+// Lightweight gzip compression for JSON API payloads > 2KB
+app.use('/api', (req: Request, res: Response, next) => {
+  const acceptEncoding = req.headers['accept-encoding'] || '';
+  if (typeof acceptEncoding !== 'string' || !acceptEncoding.includes('gzip')) {
+    return next();
+  }
+  const origJson = res.json.bind(res);
+  res.json = ((body: any) => {
+    const jsonStr = JSON.stringify(body);
+    if (jsonStr.length < 2048 || res.headersSent) {
+      return origJson(body);
+    }
+    zlib.gzip(jsonStr, { level: 4 }, (err, compressed) => {
+      if (err || res.headersSent) {
+        return origJson(body);
+      }
+      res.setHeader('Content-Encoding', 'gzip');
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('Vary', 'Accept-Encoding');
+      res.send(compressed);
+    });
+    return res;
+  }) as any;
+  next();
+});
 
 // Lazy Google GenAI Client
 let genAIClient: GoogleGenAI | null = null;
@@ -1003,6 +1054,24 @@ Ensure high factual accuracy.`;
   }
 });
 
+const CATEGORIZE_CACHE_TTL_MS = 15 * 60 * 1000;
+const CATEGORIZE_MAX_CACHE_ENTRIES = 200;
+const serverCategorizeCache = new Map<
+  string,
+  { payload: { success: boolean; source: string; data: any }; expiresAt: number }
+>();
+const serverCategorizeInFlight = new Map<string, Promise<{ success: boolean; source: string; data: any }>>();
+
+function setServerCategorizeCache(key: string, payload: { success: boolean; source: string; data: any }) {
+  if (serverCategorizeCache.has(key)) {
+    serverCategorizeCache.delete(key);
+  } else if (serverCategorizeCache.size >= CATEGORIZE_MAX_CACHE_ENTRIES) {
+    const oldest = serverCategorizeCache.keys().next().value;
+    if (oldest !== undefined) serverCategorizeCache.delete(oldest);
+  }
+  serverCategorizeCache.set(key, { payload, expiresAt: Date.now() + CATEGORIZE_CACHE_TTL_MS });
+}
+
 // Dedicated Web Search & AI Categorizer for Movie / Series / Media by Name
 app.post('/api/metadata/categorize', async (req: Request, res: Response) => {
   try {
@@ -1015,8 +1084,27 @@ app.post('/api/metadata/categorize', async (req: Request, res: Response) => {
 
     const { type = 'all', year } = req.body || {};
     const parsedYear = year ? parseInt(String(year), 10) : undefined;
+    const validYear = parsedYear && !isNaN(parsedYear) ? parsedYear : undefined;
+    const cacheKey = `${cleanTitle.toLowerCase()}|${String(type).toLowerCase()}|${validYear ?? ''}`;
 
-    let fallbackData: any = {};
+    const cached = serverCategorizeCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      serverCategorizeCache.delete(cacheKey);
+      serverCategorizeCache.set(cacheKey, cached);
+      res.setHeader('x-categorize-cache', 'HIT');
+      return res.json(cached.payload);
+    }
+    if (cached) serverCategorizeCache.delete(cacheKey);
+
+    const pending = serverCategorizeInFlight.get(cacheKey);
+    if (pending) {
+      const result = await pending;
+      res.setHeader('x-categorize-cache', 'DEDUP');
+      return res.json(result);
+    }
+
+    const resolveTask = (async () => {
+      let fallbackData: any = {};
     try {
       fallbackData = resolveMediaKnowledge(cleanTitle, type, !isNaN(parsedYear as number) ? parsedYear : undefined) || {};
     } catch (knowErr) {
@@ -1148,22 +1236,35 @@ Return a single JSON object with EXACT structure:
         if (liveArt?.fanartUrl) parsed.fanartUrl = liveArt.fanartUrl;
         if (liveArt?.cast && (!parsed.cast || parsed.cast.length === 0)) parsed.cast = liveArt.cast;
 
-        return res.json({
+        const payload = {
           success: true,
           source: 'gemini-web-search',
           data: { ...fallbackData, ...parsed },
-        });
+        };
+        setServerCategorizeCache(cacheKey, payload);
+        return payload;
       }
     }
 
-    return res.json({
+    const fallbackPayload = {
       success: true,
       source: liveArt?.posterUrl ? 'omdb-web-resolver' : 'encyclopedic-web-resolver',
       data: {
         id: `${fallbackData.type || 'media'}-${Date.now()}`,
         ...fallbackData,
       },
-    });
+    };
+    setServerCategorizeCache(cacheKey, fallbackPayload);
+    return fallbackPayload;
+    })();
+
+    serverCategorizeInFlight.set(cacheKey, resolveTask);
+    try {
+      const responsePayload = await resolveTask;
+      return res.json(responsePayload);
+    } finally {
+      serverCategorizeInFlight.delete(cacheKey);
+    }
   } catch (error: any) {
     console.error('Categorize endpoint fallback:', error);
     const rawName = req.body?.name || req.body?.title || req.body?.query || 'Unknown Media';
@@ -3161,6 +3262,8 @@ export interface WalkDirectoryOptions {
   followSymlinks?: boolean;
 }
 
+export const MAX_SCAN_ITEMS = 500_000;
+
 export interface WalkDirectoryStats {
   dirsVisited: number;
   filesFound: number;
@@ -3205,7 +3308,11 @@ export async function walkDirectoryRecursiveAsync(
 ): Promise<{ items: any[]; errors: string[]; stats: WalkDirectoryStats }> {
   const startedAt = Date.now();
   const debugWalk = process.env.DEBUG_WALK === '1' || process.env.DEBUG_WALK === 'true';
-  const maxItems = Math.max(1, options.maxItems ?? 500_000);
+  const requestedMaxItems = options.maxItems ?? MAX_SCAN_ITEMS;
+  const maxItems = Math.min(
+    MAX_SCAN_ITEMS,
+    Math.max(1, Number.isFinite(requestedMaxItems) ? Math.floor(requestedMaxItems) : MAX_SCAN_ITEMS)
+  );
   const workerCount = Math.max(1, Math.min(32, options.concurrency ?? 12));
   const includeHidden = Boolean(options.includeHidden);
   const followSymlinks = options.followSymlinks !== false;
@@ -3773,7 +3880,11 @@ app.all('/api/samba/scan-volume', async (req: Request, res: Response) => {
     const safeScan = Boolean(req.body?.safeScan ?? req.body?.safe_scan ?? false);
     const maxDepth = Number(req.body?.max_depth || req.body?.maxDepth || req.query?.max_depth || req.query?.maxDepth) || (safeScan ? 12 : 30);
     const extensions = Array.isArray(req.body?.extensions) ? req.body.extensions : undefined;
-    const maxItems = Number(req.body?.maxItems) || (safeScan ? 50_000 : 500_000);
+    const requestedMaxItems = Number(req.body?.maxItems);
+    const defaultMaxItems = safeScan ? 50_000 : MAX_SCAN_ITEMS;
+    const maxItems = Number.isFinite(requestedMaxItems) && requestedMaxItems !== 0
+      ? Math.min(MAX_SCAN_ITEMS, Math.max(1, Math.floor(requestedMaxItems)))
+      : defaultMaxItems;
     const concurrency = Number(req.body?.concurrency) || 12;
 
     let targetRoot = resolveSambaFullPath(customSharePath || '', customMountPath);
@@ -4544,20 +4655,27 @@ app.get('/api/vault/state', (req: Request, res: Response) => {
   }
 });
 
-// Save persistent vault state to disk
-app.post('/api/vault/state', (req: Request, res: Response) => {
+// Save persistent vault state (full snapshot or incremental patch) to disk
+const handleSaveVaultState = (req: Request, res: Response) => {
   try {
     const payload = req.body;
     if (!payload || typeof payload !== 'object') {
       return res.status(400).json({ error: 'Invalid vault state payload' });
     }
-    const saved = saveVaultStateToDiskSync(payload);
-    res.json({ success: true, savedAt: saved.lastSavedAt, version: saved.version });
+    const saved = saveVaultStateToDisk(payload);
+    res.json({
+      success: true,
+      savedAt: saved.lastSavedAt,
+      version: saved.version,
+      incremental: isVaultStatePatch(payload),
+    });
   } catch (err: any) {
     console.error('Error saving vault state:', err);
     res.status(500).json({ error: 'Failed to save vault state', message: err?.message });
   }
-});
+};
+app.post('/api/vault/state', handleSaveVaultState);
+app.patch('/api/vault/state', handleSaveVaultState);
 
 // Download a full backup JSON snapshot of the persistent vault
 app.get('/api/vault/backup/export', (req: Request, res: Response) => {
@@ -4606,12 +4724,44 @@ app.post('/api/vault/backup/restore', (req: Request, res: Response) => {
 // Get all media items (titles & synopses) stored in SQLite DB
 app.get(['/api/db/media', '/api/media', '/api/media/all', '/api/db/media/all'], async (req: Request, res: Response) => {
   try {
-    const typeParam = req.query.type as string;
-    const items = typeParam ? await getMediaByTypeFromDb(typeParam) : await getAllMediaFromDb();
-    res.json({ success: true, count: items.length, items });
+    const typeParam = typeof req.query.type === 'string' ? req.query.type : undefined;
+    const searchParam = typeof req.query.search === 'string' ? req.query.search : undefined;
+    const limitParam = req.query.limit !== undefined ? parseInt(String(req.query.limit), 10) : undefined;
+    const offsetParam = req.query.offset !== undefined ? parseInt(String(req.query.offset), 10) : undefined;
+    const ensureIndexes = req.query.ensureIndexes === '1' || req.query.ensureIndexes === 'true';
+
+    let indexes: string[] | undefined;
+    if (ensureIndexes) {
+      const idxResult = await ensureMediaLibraryIndexes();
+      indexes = idxResult.indexes;
+    }
+
+    const items =
+      searchParam || limitParam !== undefined || offsetParam !== undefined
+        ? await searchMediaInDb({
+            mediaType: typeParam,
+            search: searchParam,
+            limit: Number.isFinite(limitParam) ? limitParam : undefined,
+            offset: Number.isFinite(offsetParam) ? offsetParam : undefined,
+          })
+        : typeParam
+        ? await getMediaByTypeFromDb(typeParam)
+        : await getAllMediaFromDb();
+
+    res.json({ success: true, count: items.length, items, ...(indexes ? { indexes } : {}) });
   } catch (error: any) {
     console.error('Error fetching media from SQLite:', error);
     res.status(500).json({ error: 'Failed to fetch media from SQLite', message: error?.message });
+  }
+});
+
+app.post('/api/db/schema/ensure-indexes', async (_req: Request, res: Response) => {
+  try {
+    const result = await ensureMediaLibraryIndexes();
+    res.json(result);
+  } catch (error: any) {
+    console.error('Error ensuring SQLite media_items indexes:', error);
+    res.status(500).json({ success: false, error: 'Failed to ensure indexes', message: error?.message });
   }
 });
 
@@ -4704,6 +4854,34 @@ app.delete('/api/db/watchlist/:mediaId', async (req: Request, res: Response) => 
   }
 });
 
+// Strip duplicated column fields and transient/heavy blobs before storing raw_data in SQLite
+function compactMediaForRawData(media: any): string {
+  if (!media || typeof media !== 'object') return '{}';
+  const {
+    overview: _overview,
+    synopsis: _synopsis,
+    posterUrl: _posterUrl,
+    poster_url: _poster_url,
+    fanartUrl: _fanartUrl,
+    fanart_url: _fanart_url,
+    genres: _genres,
+    cast: _cast,
+    nfoContent: _nfoContent,
+    localBlobUrl: _localBlobUrl,
+    ...rest
+  } = media;
+
+  if (Array.isArray(rest.seasons) && rest.seasons.length > 0) {
+    rest.seasons = rest.seasons.map((s: any) => ({
+      seasonNumber: s.seasonNumber,
+      name: s.name,
+      episodeCount: s.episodeCount ?? (Array.isArray(s.episodes) ? s.episodes.length : 0),
+    }));
+  }
+
+  return JSON.stringify(rest);
+}
+
 // Save or update media title & synopsis in SQLite DB
 app.post('/api/db/media', async (req: Request, res: Response) => {
   try {
@@ -4727,7 +4905,7 @@ app.post('/api/db/media', async (req: Request, res: Response) => {
       genres: Array.isArray(media.genres) ? JSON.stringify(media.genres) : media.genres,
       recommended_folder: media.recommendedFolderStructure || media.recommended_folder,
       file_path: media.path || media.file_path,
-      raw_data: JSON.stringify(media),
+      raw_data: compactMediaForRawData(media),
     });
 
     res.json({ success: true, message: `Saved "${media.title}" to SQLite database successfully` });
@@ -4758,7 +4936,7 @@ app.post('/api/db/media/batch', async (req: Request, res: Response) => {
       genres: Array.isArray(media.genres) ? JSON.stringify(media.genres) : media.genres,
       recommended_folder: media.recommendedFolderStructure || media.recommended_folder,
       file_path: media.path || media.file_path,
-      raw_data: JSON.stringify(media),
+      raw_data: compactMediaForRawData(media),
     }));
 
     const count = await batchSaveMediaToDb(dbItems);
@@ -5059,6 +5237,36 @@ app.post('/api/vault/sanitize-paths', async (req: Request, res: Response) => {
   } catch (error: any) {
     console.error('Error in global path sanitization:', error);
     res.status(500).json({ error: 'Failed to sanitize paths', message: error?.message });
+  }
+});
+
+// Library Integrity Check endpoint: scans SQLite vault for broken paths & orphaned metadata
+app.post('/api/vault/integrity-check', async (req: Request, res: Response) => {
+  try {
+    const { mountPath } = req.body || {};
+    const report = await runVaultIntegrityCheck({
+      mountPath: typeof mountPath === 'string' ? mountPath : undefined,
+    });
+    res.json({ success: true, report });
+  } catch (error: any) {
+    console.error('Error running SQLite vault integrity check:', error);
+    res.status(500).json({ error: 'Failed to run library integrity check', message: error?.message });
+  }
+});
+
+// Library Integrity Cleanup endpoint: purges orphaned metadata, prunes dangling refs, removes broken media records
+app.post('/api/vault/integrity-cleanup', async (req: Request, res: Response) => {
+  try {
+    const { removeAllOrphans, removeBrokenMediaIds, clearStaleBlobUrls } = req.body || {};
+    const result = await cleanVaultIntegrityIssues({
+      removeAllOrphans: Boolean(removeAllOrphans),
+      removeBrokenMediaIds: Array.isArray(removeBrokenMediaIds) ? removeBrokenMediaIds : undefined,
+      clearStaleBlobUrls: Boolean(clearStaleBlobUrls),
+    });
+    res.json(result);
+  } catch (error: any) {
+    console.error('Error cleaning SQLite vault integrity issues:', error);
+    res.status(500).json({ error: 'Failed to clean integrity issues', message: error?.message });
   }
 });
 
@@ -5927,29 +6135,92 @@ app.get('/api/samba/stream', async (req: Request, res: Response) => {
       ];
 
       const ffmpegProc = spawn(ffmpegBin, transcodeArgs, { stdio: ['ignore', 'pipe', 'pipe'] });
-      res.writeHead(200, {
-        'Content-Type': 'video/mp4',
-        'Access-Control-Allow-Origin': '*',
-        'Access-Control-Allow-Headers': 'Range, Content-Type',
-        'Access-Control-Expose-Headers': 'Content-Range, Content-Length',
-        'Accept-Ranges': 'bytes',
-        'Cache-Control': 'no-cache, no-store',
+      let stderrBuf = '';
+      let streamStarted = false;
+      let clientClosed = false;
+
+      const killTranscodeProc = () => {
+        if (!ffmpegProc.killed) {
+          ffmpegProc.kill('SIGTERM');
+          const forceKill = setTimeout(() => {
+            try {
+              if (!ffmpegProc.killed) ffmpegProc.kill('SIGKILL');
+            } catch {}
+          }, 2000);
+          forceKill.unref();
+        }
+      };
+
+      const onDrain = () => {
+        ffmpegProc.stdout.resume();
+      };
+      res.on('drain', onDrain);
+
+      ffmpegProc.stdout.on('data', (chunk: Buffer) => {
+        if (clientClosed || res.writableEnded) return;
+        if (!streamStarted) {
+          streamStarted = true;
+          res.writeHead(200, {
+            'Content-Type': 'video/mp4',
+            'Access-Control-Allow-Origin': '*',
+            'Access-Control-Allow-Headers': 'Range, Content-Type',
+            'Access-Control-Expose-Headers': 'Content-Range, Content-Length',
+            'Cache-Control': 'no-cache, no-store',
+          });
+        }
+        if (!res.write(chunk)) {
+          ffmpegProc.stdout.pause();
+        }
       });
 
-      ffmpegProc.stdout.pipe(res);
+      ffmpegProc.stdout.on('end', () => {
+        res.off('drain', onDrain);
+        if (streamStarted && !res.writableEnded) {
+          res.end();
+        }
+      });
 
       ffmpegProc.stderr.on('data', (d) => {
         const msg = d.toString();
+        stderrBuf = (stderrBuf + msg).slice(-4000);
         if (msg.includes('error') || msg.includes('Error')) {
           console.warn('[Samba Stream FFmpeg Transcode Stderr]:', msg.trim());
         }
       });
 
-      req.on('close', () => {
-        if (!res.writableEnded) {
-          ffmpegProc.kill('SIGTERM');
+      ffmpegProc.on('error', (error: any) => {
+        res.off('drain', onDrain);
+        if (!res.headersSent) {
+          const msg = error?.code === 'ENOENT'
+            ? 'FFmpeg binary not found for Samba stream transcoding.'
+            : `Failed to start FFmpeg: ${error?.message || 'Unknown error'}`;
+          res.status(503).json({ error: msg });
+        } else if (!res.writableEnded) {
+          res.end();
         }
       });
+
+      ffmpegProc.on('close', (code) => {
+        res.off('drain', onDrain);
+        if (!streamStarted && !res.headersSent) {
+          res.status(422).json({
+            error: stderrBuf.trim() || `FFmpeg exited with code ${code} before producing stream data.`,
+          });
+        } else if (!res.writableEnded) {
+          res.end();
+        }
+      });
+
+      const handleDisconnect = () => {
+        clientClosed = true;
+        res.off('drain', onDrain);
+        ffmpegProc.stdout.destroy();
+        if (!res.writableEnded) {
+          killTranscodeProc();
+        }
+      };
+      req.on('close', handleDisconnect);
+      res.on('close', handleDisconnect);
       return;
     }
 
@@ -5963,7 +6234,7 @@ app.get('/api/samba/stream', async (req: Request, res: Response) => {
       const start = parseInt(parts[0], 10);
       const end = parts[1] ? parseInt(parts[1], 10) : fileSize - 1;
 
-      if (start >= fileSize || end >= fileSize) {
+      if (Number.isNaN(start) || Number.isNaN(end) || start < 0 || start >= fileSize || end >= fileSize || start > end) {
         res.status(416).setHeader('Content-Range', `bytes */${fileSize}`);
         res.setHeader('Access-Control-Allow-Origin', '*');
         res.setHeader('Access-Control-Allow-Headers', 'Range, Content-Type');
@@ -5983,6 +6254,15 @@ app.get('/api/samba/stream', async (req: Request, res: Response) => {
         'Access-Control-Expose-Headers': 'Content-Range, Content-Length',
       };
       res.writeHead(206, head);
+      file.on('error', (streamErr) => {
+        console.warn('[Samba Stream Proxy] Range read stream error:', streamErr?.message);
+        if (!res.writableEnded) res.end();
+      });
+      const cleanupRangeStream = () => {
+        if (!file.destroyed) file.destroy();
+      };
+      req.on('close', cleanupRangeStream);
+      res.on('close', cleanupRangeStream);
       file.pipe(res);
     } else {
       const head = {
@@ -5993,8 +6273,18 @@ app.get('/api/samba/stream', async (req: Request, res: Response) => {
         'Access-Control-Allow-Headers': 'Range, Content-Type',
         'Access-Control-Expose-Headers': 'Content-Range, Content-Length',
       };
+      const file = fs.createReadStream(fullPath);
       res.writeHead(200, head);
-      fs.createReadStream(fullPath).pipe(res);
+      file.on('error', (streamErr) => {
+        console.warn('[Samba Stream Proxy] Full-file read stream error:', streamErr?.message);
+        if (!res.writableEnded) res.end();
+      });
+      const cleanupFullStream = () => {
+        if (!file.destroyed) file.destroy();
+      };
+      req.on('close', cleanupFullStream);
+      res.on('close', cleanupFullStream);
+      file.pipe(res);
     }
   } catch (err: any) {
     console.error('Samba stream error:', err);
@@ -6091,63 +6381,165 @@ app.post('/api/media/transcode', (req: Request, res: Response) => {
   });
 });
 
+const MAX_TRANSCODE_UPLOAD_BYTES = Number(process.env.MAX_TRANSCODE_UPLOAD_BYTES || 2 * 1024 * 1024 * 1024);
+
 app.post('/api/media/transcode/upload', (req: Request, res: Response) => {
   const token = randomUUID();
   const inputPath = path.join(os.tmpdir(), `sambavault-transcode-${token}`);
   const output = fs.createWriteStream(inputPath, { flags: 'wx' });
+  let receivedBytes = 0;
+  let uploadFinished = false;
+  let uploadAborted = false;
+
+  const cleanupFailedUpload = () => {
+    output.destroy();
+    fs.promises.unlink(inputPath).catch(() => {});
+  };
+
+  req.on('data', (chunk: Buffer) => {
+    if (uploadAborted) return;
+    receivedBytes += chunk.length;
+    if (receivedBytes > MAX_TRANSCODE_UPLOAD_BYTES) {
+      uploadAborted = true;
+      req.unpipe(output);
+      cleanupFailedUpload();
+      if (!res.headersSent) {
+        res.status(413).json({ error: 'Uploaded media exceeds maximum allowed transcode size.' });
+      }
+      req.destroy();
+    }
+  });
 
   req.pipe(output);
   output.on('finish', () => {
+    if (uploadAborted) return;
+    uploadFinished = true;
     res.json({ token: saveTranscodeJob({ inputPath }) });
   });
   output.on('error', (error) => {
-    fs.promises.unlink(inputPath).catch(() => {});
+    cleanupFailedUpload();
     if (!res.headersSent) res.status(500).json({ error: `Could not prepare local media: ${error.message}` });
   });
-  req.on('aborted', () => {
-    output.destroy();
-    fs.promises.unlink(inputPath).catch(() => {});
-  });
+  const handleUploadAbort = () => {
+    if (!uploadFinished && !uploadAborted) {
+      uploadAborted = true;
+      cleanupFailedUpload();
+    }
+  };
+  req.on('aborted', handleUploadAbort);
+  req.on('close', handleUploadAbort);
 });
 
 class CircularBufferTransform extends Transform {
-  private maxSize: number;
-  private currentSize: number = 0;
-  private chunks: Buffer[] = [];
-
-  constructor(maxSize: number = 4 * 1024 * 1024) {
-    // Dynamically enforce 512KB highWaterMark for the chunking stream
+  constructor() {
+    // Enforce 512KB highWaterMark for chunked backpressure without retaining duplicate buffers in heap
     super({ highWaterMark: 512 * 1024 });
-    this.maxSize = maxSize;
   }
 
-  _transform(chunk: Buffer, encoding: string, callback: () => void) {
-    const heapUsed = process.memoryUsage().heapUsed;
-    if (heapUsed > 500 * 1024 * 1024) { // 500MB
-      console.warn(`[Transcode Memory Monitor] Heap usage high: ${(heapUsed / 1024 / 1024).toFixed(2)}MB. Pruning buffer and forcing flush.`);
-      this.chunks = [];
-      this.currentSize = 0;
-    }
-
-    this.chunks.push(chunk);
-    this.currentSize += chunk.length;
-
-    while (this.currentSize > this.maxSize && this.chunks.length > 0) {
-      const removed = this.chunks.shift();
-      if (removed) {
-        this.currentSize -= removed.length;
-      }
-    }
-
+  _transform(chunk: Buffer, _encoding: string, callback: () => void) {
     this.push(chunk);
     callback();
   }
+}
 
-  _flush(callback: () => void) {
-    this.chunks = [];
-    this.currentSize = 0;
-    callback();
+function streamFfmpegOutputToResponse(
+  ffmpeg: ReturnType<typeof spawn>,
+  req: Request,
+  res: Response,
+  contentType: string,
+  getStderr: () => string,
+  failureContext: string
+) {
+  const bufferStream = new CircularBufferTransform();
+  let streamStarted = false;
+  let clientClosed = false;
+
+  const killProc = () => {
+    if (!ffmpeg.killed) {
+      ffmpeg.kill('SIGTERM');
+      const forceTimer = setTimeout(() => {
+        try {
+          if (!ffmpeg.killed) ffmpeg.kill('SIGKILL');
+        } catch {}
+      }, 2000);
+      forceTimer.unref();
+    }
+  };
+
+  const onDrain = () => {
+    bufferStream.resume();
+  };
+  res.on('drain', onDrain);
+
+  if (ffmpeg.stdout) {
+    ffmpeg.stdout.on('error', () => {});
+    ffmpeg.stdout.pipe(bufferStream);
   }
+
+  bufferStream.on('data', (chunk: Buffer) => {
+    if (clientClosed || res.writableEnded) return;
+    if (!streamStarted) {
+      streamStarted = true;
+      if (!res.headersSent) {
+        res.status(200);
+        res.setHeader('Content-Type', contentType);
+        res.setHeader('Cache-Control', 'no-store');
+        res.setHeader('Access-Control-Allow-Origin', '*');
+      }
+    }
+    if (!res.write(chunk)) {
+      bufferStream.pause();
+    }
+  });
+
+  bufferStream.on('end', () => {
+    res.off('drain', onDrain);
+    if (streamStarted && !res.writableEnded) {
+      res.end();
+    }
+  });
+
+  bufferStream.on('error', () => {
+    res.off('drain', onDrain);
+  });
+
+  ffmpeg.on('error', (error) => {
+    res.off('drain', onDrain);
+    if (!res.headersSent) {
+      const message = (error as any).code === 'ENOENT'
+        ? 'FFmpeg is not installed or FFMPEG_PATH is not configured in system PATH.'
+        : `Could not start FFmpeg: ${error.message}`;
+      res.status(503).json({ error: message });
+    } else if (!res.writableEnded) {
+      res.end();
+    }
+  });
+
+  ffmpeg.on('close', (code) => {
+    res.off('drain', onDrain);
+    if (!streamStarted && !res.headersSent) {
+      res.status(422).json({
+        error: getStderr().trim() || `FFmpeg process exited with code ${code} while decoding media (${failureContext}).`,
+      });
+    } else if (!res.writableEnded) {
+      res.end();
+    }
+  });
+
+  const handleClose = () => {
+    clientClosed = true;
+    res.off('drain', onDrain);
+    bufferStream.destroy();
+    if (ffmpeg.stdout && !ffmpeg.stdout.destroyed) {
+      ffmpeg.stdout.destroy();
+    }
+    if (!res.writableEnded) {
+      killProc();
+    }
+  };
+
+  req.on('close', handleClose);
+  res.on('close', handleClose);
 }
 
 app.post('/api/samba/transcode/prune', (req: Request, res: Response) => {
@@ -6155,20 +6547,38 @@ app.post('/api/samba/transcode/prune', (req: Request, res: Response) => {
     const { currentTime } = req.body;
     const tmpDir = os.tmpdir();
     const files = fs.readdirSync(tmpDir);
+    const protectedPaths = new Set<string>([path.join(tmpDir, 'sambavault_master_preview.mp4')]);
+    for (const session of activeHlsStreamSessions.values()) {
+      protectedPaths.add(session.sessionDir);
+      protectedPaths.add(session.filePath);
+    }
+    for (const job of transcodeJobs.values()) {
+      if (job.inputPath) protectedPaths.add(job.inputPath);
+    }
+
     let prunedCount = 0;
     for (const file of files) {
-      if (file.startsWith('sambavault_') || file.startsWith('transcode-')) {
+      if (
+        file.startsWith('sambavault_') ||
+        file.startsWith('sambavault-transcode-') ||
+        file.startsWith('transcode-')
+      ) {
         const fullPath = path.join(tmpDir, file);
+        if (protectedPaths.has(fullPath)) continue;
         try {
           const stat = fs.statSync(fullPath);
           if (Date.now() - stat.mtimeMs > 5 * 60 * 1000) {
-            fs.unlinkSync(fullPath);
+            if (stat.isDirectory()) {
+              fs.rmSync(fullPath, { recursive: true, force: true });
+            } else {
+              fs.unlinkSync(fullPath);
+            }
             prunedCount++;
           }
         } catch {}
       }
     }
-    res.json({ success: true, prunedCount, message: `Sliding-window buffer successfully pruned ${prunedCount} stale transcode segments at playback time ${currentTime || 0}s.` });
+    res.json({ success: true, prunedCount, message: `Sliding-window buffer successfully pruned ${prunedCount} stale transcode artifacts at playback time ${currentTime || 0}s.` });
   } catch (err: any) {
     res.status(500).json({ error: 'Failed to prune buffer cache', message: err?.message });
   }
@@ -6275,49 +6685,14 @@ app.get('/api/samba/transcode', (req: Request, res: Response) => {
       }
     });
 
-    if (!res.headersSent) {
-      res.status(200).setHeader('Content-Type', mediaType === 'audio' ? 'audio/mp4' : 'video/mp4');
-      res.setHeader('Cache-Control', 'no-store');
-      res.setHeader('Access-Control-Allow-Origin', '*');
-    }
-
-    const circularBuffer = new CircularBufferTransform(4 * 1024 * 1024);
-    circularBuffer.on('drain', () => {
-      // Explicitly drained
-    });
-
-    pipeline(ffmpeg.stdout, circularBuffer, res, (err) => {
-      if (err && err.code !== 'ERR_STREAM_PREMATURE_CLOSE') {
-        console.error('[FFmpeg Circular Buffer Stream Pipeline Error]:', err);
-      }
-    });
-
-    ffmpeg.on('error', (error) => {
-      if (!res.headersSent) {
-        const message = (error as any).code === 'ENOENT'
-          ? 'FFmpeg is not installed or FFMPEG_PATH is not configured in system PATH.'
-          : `Could not start FFmpeg: ${error.message}`;
-        res.status(503).json({ error: message });
-      } else if (!res.writableEnded) {
-        res.end();
-      }
-    });
-
-    ffmpeg.on('close', (code) => {
-      if (code && code !== 0 && !res.headersSent) {
-        res.status(422).json({
-          error: stderr.trim() || `FFmpeg process exited with code ${code} while decoding media (HEVC/H.265 transcode).`,
-        });
-      } else if (!res.writableEnded) {
-        res.end();
-      }
-    });
-
-    res.on('close', () => {
-      if (!res.writableEnded) {
-        ffmpeg.kill('SIGTERM');
-      }
-    });
+    streamFfmpegOutputToResponse(
+      ffmpeg,
+      req,
+      res,
+      mediaType === 'audio' ? 'audio/mp4' : 'video/mp4',
+      () => stderr,
+      'HEVC/H.265 transcode'
+    );
   } catch (err: any) {
     if (!res.headersSent) {
       res.status(500).json({ error: 'Transcode streaming failed', details: err?.message });
@@ -6396,49 +6771,14 @@ app.get('/api/media/transcode/:token', (req: Request, res: Response) => {
     }
   });
 
-  if (!res.headersSent) {
-    res.status(200).setHeader('Content-Type', mediaType === 'audio' ? 'audio/mp4' : 'video/mp4');
-    res.setHeader('Cache-Control', 'no-store');
-    res.setHeader('Access-Control-Allow-Origin', '*');
-  }
-
-  const circularBuffer = new CircularBufferTransform(4 * 1024 * 1024);
-  circularBuffer.on('drain', () => {
-    // Explicitly drained
-  });
-
-  pipeline(ffmpeg.stdout, circularBuffer, res, (err) => {
-    if (err && err.code !== 'ERR_STREAM_PREMATURE_CLOSE') {
-      console.error('[FFmpeg Token Circular Buffer Pipeline Error]:', err);
-    }
-  });
-
-  ffmpeg.on('error', (error) => {
-    if (!res.headersSent) {
-      const message = (error as any).code === 'ENOENT'
-        ? 'FFmpeg is not installed or FFMPEG_PATH is not configured in system PATH.'
-        : `Could not start FFmpeg: ${error.message}`;
-      res.status(503).json({ error: message });
-    } else if (!res.writableEnded) {
-      res.end();
-    }
-  });
-
-  ffmpeg.on('close', (code) => {
-    if (code && code !== 0 && !res.headersSent) {
-      res.status(422).json({
-        error: stderr.trim() || `FFmpeg process exited with code ${code} while decoding media (HEVC/H.265 transcode).`,
-      });
-    } else if (!res.writableEnded) {
-      res.end();
-    }
-  });
-
-  res.on('close', () => {
-    if (!res.writableEnded) {
-      ffmpeg.kill('SIGTERM');
-    }
-  });
+  streamFfmpegOutputToResponse(
+    ffmpeg,
+    req,
+    res,
+    mediaType === 'audio' ? 'audio/mp4' : 'video/mp4',
+    () => stderr,
+    'HEVC/H.265 token transcode'
+  );
 });
 
 const ffmpegLogRingBuffer: string[] = [];
@@ -6675,14 +7015,53 @@ export function probeMediaFile(filePath: string): Promise<StreamProbeResult> {
       filePath,
     ];
 
-    const proc = spawn(ffprobeBin, args);
+    const proc = spawn(ffprobeBin, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    const MAX_PROBE_BYTES = 10 * 1024 * 1024;
     let stdout = '';
     let stderr = '';
+    let settled = false;
 
-    proc.stdout.on('data', (d) => { stdout += d.toString(); });
-    proc.stderr.on('data', (d) => { stderr += d.toString(); });
+    const killProbe = () => {
+      try {
+        if (!proc.killed) proc.kill('SIGTERM');
+        const force = setTimeout(() => {
+          try {
+            if (!proc.killed) proc.kill('SIGKILL');
+          } catch {}
+        }, 1500);
+        force.unref();
+      } catch {}
+    };
+
+    const probeTimeout = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      killProbe();
+      reject(new Error(`ffprobe timed out after 15s for "${filePath}"`));
+    }, 15000);
+    probeTimeout.unref();
+
+    proc.stdout.on('data', (d) => {
+      if (settled) return;
+      if (stdout.length + d.length > MAX_PROBE_BYTES) {
+        settled = true;
+        clearTimeout(probeTimeout);
+        killProbe();
+        reject(new Error('ffprobe output exceeded 10MB limit'));
+        return;
+      }
+      stdout += d.toString();
+    });
+    proc.stderr.on('data', (d) => {
+      if (stderr.length < 64 * 1024) {
+        stderr += d.toString();
+      }
+    });
 
     proc.on('close', (code) => {
+      clearTimeout(probeTimeout);
+      if (settled) return;
+      settled = true;
       if (code !== 0 && !stdout) {
         return reject(new Error(stderr || `ffprobe exited with code ${code}`));
       }
@@ -6814,6 +7193,9 @@ export function probeMediaFile(filePath: string): Promise<StreamProbeResult> {
     });
 
     proc.on('error', (err) => {
+      clearTimeout(probeTimeout);
+      if (settled) return;
+      settled = true;
       reject(err);
     });
   });
@@ -7013,15 +7395,54 @@ interface HlsSessionRecord {
 }
 
 const activeHlsStreamSessions = new Map<string, HlsSessionRecord>();
+const hlsSessionStartups = new Map<string, Promise<void>>();
+
+function getHlsSessionKey(mediaId: string, resolvedPath: string, queryParams: any): string {
+  const preset = (queryParams.preset as string) || '';
+  const hwaccel = (queryParams.hwaccel as string || '').toLowerCase();
+  const codec = (queryParams.codec as string || 'h264').toLowerCase();
+  const forceTranscode = queryParams.forceTranscode === 'true';
+  const audioTrack = parseInt((queryParams.audioTrack as string) || '0', 10);
+  const fingerprint = resolvedPath + preset + hwaccel + codec + forceTranscode + audioTrack;
+  return `${mediaId}_${crypto.createHash('md5').update(fingerprint).digest('hex').slice(0, 10)}`;
+}
+
+export function resolveHlsSegmentFilePath(sessionDir: string, segment: string): string | null {
+  if (
+    !segment ||
+    segment === '.' ||
+    segment === '..' ||
+    path.isAbsolute(segment) ||
+    segment.includes('/') ||
+    segment.includes('\\')
+  ) {
+    return null;
+  }
+
+  const sessionRoot = path.resolve(sessionDir);
+  const filePath = path.resolve(sessionRoot, segment);
+  const relativePath = path.relative(sessionRoot, filePath);
+  if (!relativePath || relativePath === '..' || relativePath.startsWith(`..${path.sep}`) || path.isAbsolute(relativePath)) {
+    return null;
+  }
+  return filePath;
+}
 
 // Periodic session garbage collector (idle > 15 minutes)
-setInterval(() => {
+const hlsGcInterval = setInterval(() => {
   const now = Date.now();
   for (const [key, session] of activeHlsStreamSessions.entries()) {
     if (now - session.lastAccessed > 15 * 60 * 1000) {
       try {
         if (session.process && !session.process.killed) {
-          session.process.kill('SIGTERM');
+          const p = session.process;
+          p.kill('SIGTERM');
+          const fk = setTimeout(() => {
+            try {
+              if (!p.killed) p.kill('SIGKILL');
+            } catch {}
+          }, 2000);
+          fk.unref();
         }
         if (fs.existsSync(session.sessionDir)) {
           fs.rmSync(session.sessionDir, { recursive: true, force: true });
@@ -7032,6 +7453,7 @@ setInterval(() => {
     }
   }
 }, 5 * 60 * 1000);
+hlsGcInterval.unref();
 
 // Media Playback Settings
 app.get('/api/media/settings/:id', async (req: Request, res: Response) => {
@@ -7104,9 +7526,22 @@ app.post('/api/media/stream/:id/stop', (req: Request, res: Response) => {
 
   try {
     const id = req.params.id;
+    let targetSessionKey: string | null = null;
+    if (typeof req.query.path === 'string' || typeof req.query.file === 'string') {
+      const rawPath = String(req.query.path || req.query.file || '').trim();
+      const resolvedPath = resolveStreamSourceFile(rawPath, req.query);
+      if (!resolvedPath) {
+        return res.status(400).json({ error: 'Could not resolve the HLS session path to stop' });
+      }
+      targetSessionKey = getHlsSessionKey(id, resolvedPath, req.query);
+    }
+
     let stoppedCount = 0;
     for (const [key, session] of activeHlsStreamSessions.entries()) {
-      if (session.mediaId === id || key.startsWith(id)) {
+      const matchesSession = targetSessionKey
+        ? key === targetSessionKey
+        : session.mediaId === id || key.startsWith(id);
+      if (matchesSession) {
         if (session.process && !session.process.killed) {
           session.process.kill('SIGTERM');
         }
@@ -7138,22 +7573,12 @@ app.get('/api/media/stream/:id/:segment', async (req: Request, res: Response) =>
     return handleHlsMasterStream(req, res);
   }
 
-  // Find corresponding session (prefer most recently active session)
+  // Find corresponding session strictly scoped to this mediaId (prefer most recently active session)
   let matchedSession: HlsSessionRecord | undefined;
   for (const session of activeHlsStreamSessions.values()) {
-    if (session.mediaId === id || session.sessionId.startsWith(id)) {
+    if (session.mediaId === id || session.sessionId.startsWith(`${id}_`) || session.sessionId === id) {
       if (!matchedSession || session.lastAccessed > matchedSession.lastAccessed) {
         matchedSession = session;
-      }
-    }
-  }
-
-  // Fallback: check if any active session contains this segment file
-  if (!matchedSession) {
-    for (const session of activeHlsStreamSessions.values()) {
-      if (fs.existsSync(path.join(session.sessionDir, segment))) {
-        matchedSession = session;
-        break;
       }
     }
   }
@@ -7163,7 +7588,10 @@ app.get('/api/media/stream/:id/:segment', async (req: Request, res: Response) =>
   }
 
   matchedSession.lastAccessed = Date.now();
-  const filePath = path.join(matchedSession.sessionDir, segment);
+  const filePath = resolveHlsSegmentFilePath(matchedSession.sessionDir, segment);
+  if (!filePath) {
+    return res.status(400).send('Invalid HLS segment name');
+  }
 
   // If segment file is still being created/written by FFmpeg, poll for up to 12000ms
   const startWait = Date.now();
@@ -7207,27 +7635,43 @@ const handleHlsMasterStream = async (req: Request, res: Response) => {
   res.setHeader('Access-Control-Expose-Headers', 'Content-Range, Content-Length');
   res.setHeader('Accept-Ranges', 'bytes');
 
+  let startupLockKey: string | null = null;
+  let startupLock: Promise<void> | null = null;
+  let releaseStartupLock: (() => void) | null = null;
+
   console.log(`[handleHlsMasterStream] Called for media: ${req.params.id}, query: ${JSON.stringify(req.query)}`);
   try {
     const mediaId = req.params.id;
 
     // Safety guard: If a client or browser resolved a relative segment directly against /api/media/stream/:id
     if (mediaId && (mediaId.endsWith('.ts') || mediaId.endsWith('.m4s') || mediaId.endsWith('.mp4'))) {
+      const safeSegName = path.basename(mediaId);
+      const referer = req.get('referer') || '';
+      const refMatch = referer.match(/\/api\/media\/stream\/([^/?#]+)/);
+      const refMediaId = refMatch ? decodeURIComponent(refMatch[1]) : null;
+      let targetSession: HlsSessionRecord | undefined;
       for (const session of activeHlsStreamSessions.values()) {
-        const segPath = path.join(session.sessionDir, mediaId);
-        if (fs.existsSync(segPath)) {
-          session.lastAccessed = Date.now();
-          if (mediaId.endsWith('.m4s')) res.setHeader('Content-Type', 'video/iso.segment');
-          else if (mediaId.endsWith('.mp4')) res.setHeader('Content-Type', 'video/mp4');
-          else res.setHeader('Content-Type', 'video/mp2t');
-          res.setHeader('Cache-Control', 'public, max-age=3600');
-          res.setHeader('Access-Control-Allow-Origin', '*');
-          res.setHeader('Access-Control-Allow-Headers', 'Range, Content-Type');
-          res.setHeader('Access-Control-Expose-Headers', 'Content-Range, Content-Length');
-          return res.sendFile(segPath);
+        if (refMediaId && session.mediaId !== refMediaId && !session.sessionId.startsWith(`${refMediaId}_`)) {
+          continue;
+        }
+        const segPath = path.join(session.sessionDir, safeSegName);
+        if (fs.existsSync(segPath) && (!targetSession || session.lastAccessed > targetSession.lastAccessed)) {
+          targetSession = session;
         }
       }
-      return res.status(404).send(`Segment not found: ${mediaId}`);
+      if (targetSession) {
+        const segPath = path.join(targetSession.sessionDir, safeSegName);
+        targetSession.lastAccessed = Date.now();
+        if (safeSegName.endsWith('.m4s')) res.setHeader('Content-Type', 'video/iso.segment');
+        else if (safeSegName.endsWith('.mp4')) res.setHeader('Content-Type', 'video/mp4');
+        else res.setHeader('Content-Type', 'video/mp2t');
+        res.setHeader('Cache-Control', 'public, max-age=3600');
+        res.setHeader('Access-Control-Allow-Origin', '*');
+        res.setHeader('Access-Control-Allow-Headers', 'Range, Content-Type');
+        res.setHeader('Access-Control-Expose-Headers', 'Content-Range, Content-Length');
+        return res.sendFile(segPath);
+      }
+      return res.status(404).send(`Segment not found: ${safeSegName}`);
     }
 
     const rawPath = ((req.query.path || req.query.file || mediaId) as string || '').trim();
@@ -7244,24 +7688,43 @@ const handleHlsMasterStream = async (req: Request, res: Response) => {
       });
     }
 
-    const sessionKey = `${mediaId}_${crypto.createHash('md5').update(resolvedPath + preset + hwaccel + codec + forceTranscode + audioTrack).digest('hex').slice(0, 10)}`;
+    const sessionKey = getHlsSessionKey(mediaId, resolvedPath, req.query);
     let session = activeHlsStreamSessions.get(sessionKey);
 
-    // If session exists, verify playlist exists and has content
-    if (session && fs.existsSync(session.playlistPath)) {
+    const playlistIsReady = (candidate: HlsSessionRecord): boolean => {
+      if (!fs.existsSync(candidate.playlistPath)) return false;
       try {
-        const existingContent = fs.readFileSync(session.playlistPath, 'utf8');
-        if (existingContent.includes('.ts') || existingContent.includes('#EXT-X-ENDLIST')) {
-          session.lastAccessed = Date.now();
-          res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
-          res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-          res.setHeader('Access-Control-Allow-Origin', '*');
-          res.setHeader('Access-Control-Allow-Headers', 'Range, Content-Type');
-          res.setHeader('Access-Control-Expose-Headers', 'Content-Range, Content-Length');
-          return res.sendFile(session.playlistPath);
-        }
+        const content = fs.readFileSync(candidate.playlistPath, 'utf8');
+        return content.includes('.ts') || content.includes('#EXT-X-ENDLIST');
       } catch {}
+      return false;
+    };
+    const sendExistingPlaylist = (candidate: HlsSessionRecord) => {
+      candidate.lastAccessed = Date.now();
+      res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      res.setHeader('Access-Control-Allow-Headers', 'Range, Content-Type');
+      res.setHeader('Access-Control-Expose-Headers', 'Content-Range, Content-Length');
+      res.sendFile(candidate.playlistPath);
+    };
+
+    const pendingStartup = hlsSessionStartups.get(sessionKey);
+    if (pendingStartup) {
+      await pendingStartup;
+      session = activeHlsStreamSessions.get(sessionKey);
+      if (session && playlistIsReady(session)) {
+        return sendExistingPlaylist(session);
+      }
+    } else if (session && playlistIsReady(session)) {
+      return sendExistingPlaylist(session);
     }
+
+    startupLock = new Promise<void>((resolve) => {
+      releaseStartupLock = resolve;
+    });
+    startupLockKey = sessionKey;
+    hlsSessionStartups.set(sessionKey, startupLock);
 
     // Otherwise, create a new FFmpeg HLS transcode session
     const probeResult = await probeMediaFile(resolvedPath);
@@ -7465,6 +7928,21 @@ const handleHlsMasterStream = async (req: Request, res: Response) => {
     }
 
     if (!ready) {
+      if (!procClosed && !proc.killed) {
+        proc.kill('SIGTERM');
+        const forceKillTimer = setTimeout(() => {
+          try {
+            if (!proc.killed) proc.kill('SIGKILL');
+          } catch {}
+        }, 2000);
+        forceKillTimer.unref();
+      }
+      activeHlsStreamSessions.delete(sessionKey);
+      try {
+        if (fs.existsSync(sessionDir)) {
+          fs.rmSync(sessionDir, { recursive: true, force: true });
+        }
+      } catch {}
       return res.status(500).json({
         error: `FFmpeg HLS generation failed to initialize (exit code ${procExitCode ?? 'timeout'})`,
         details: stderr || 'Process exited before generating initial HLS playlist chunk and segment',
@@ -7481,6 +7959,13 @@ const handleHlsMasterStream = async (req: Request, res: Response) => {
     console.error('[FFmpeg Master Stream Error]:', err);
     if (!res.headersSent) {
       res.status(500).json({ error: 'Failed to start HLS stream', details: err?.message });
+    }
+  } finally {
+    if (startupLockKey && startupLock) {
+      if (hlsSessionStartups.get(startupLockKey) === startupLock) {
+        hlsSessionStartups.delete(startupLockKey);
+      }
+      releaseStartupLock?.();
     }
   }
 };
@@ -7611,15 +8096,34 @@ app.delete('/api/collections/:id', async (req: Request, res: Response) => {
 
 // Start Server and Vite Middleware
 async function startServer() {
+  let viteServer: Awaited<ReturnType<typeof createViteServer>> | null = null;
+
   if (process.env.NODE_ENV !== 'production') {
-    const vite = await createViteServer({
+    const disableHmr = process.env.DISABLE_HMR === 'true';
+    const vitePromise = createViteServer({
       server: {
         middlewareMode: true,
-        hmr: process.env.DISABLE_HMR === 'true' ? false : undefined,
+        hmr: disableHmr ? false : undefined,
+        ws: disableHmr ? false : undefined,
       },
       appType: 'spa',
+    }).then((vite) => {
+      viteServer = vite;
+      return vite;
     });
-    app.use(vite.middlewares);
+
+    vitePromise.catch((err) => {
+      console.error('Vite middleware initialization failed:', err);
+    });
+
+    app.use(async (req, res, next) => {
+      try {
+        const vite = viteServer || (await vitePromise);
+        vite.middlewares(req, res, next);
+      } catch (err) {
+        next(err);
+      }
+    });
   } else {
     const candidateDirs = [
       path.join(process.cwd(), 'dist-frontend'),
@@ -7635,18 +8139,36 @@ async function startServer() {
   }
 
   const server = app.listen(PORT, '0.0.0.0', () => {
-    console.log(`\n  VITE v6.2.3  ready in 150 ms\n`);
+    console.log(`\n  Server ready on port ${PORT}\n`);
     console.log(`  ➜  Local:   http://localhost:${PORT}/`);
     console.log(`  ➜  Network: http://0.0.0.0:${PORT}/\n`);
   });
 
   server.on('error', (err: any) => {
     console.error('Server listen error:', err);
+    process.exit(1);
   });
 
-  const handleGracefulShutdown = () => {
+  const handleGracefulShutdown = async () => {
+    for (const [key, session] of activeHlsStreamSessions.entries()) {
+      try {
+        if (session.process && !session.process.killed) {
+          session.process.kill('SIGTERM');
+        }
+        if (fs.existsSync(session.sessionDir)) {
+          fs.rmSync(session.sessionDir, { recursive: true, force: true });
+        }
+      } catch {}
+      activeHlsStreamSessions.delete(key);
+    }
     try {
       flushPendingVaultWritesSync();
+    } catch {}
+    try {
+      if (viteServer) await viteServer.close();
+    } catch {}
+    try {
+      server.close();
     } catch {}
     process.exit(0);
   };

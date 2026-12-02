@@ -1,4 +1,12 @@
-import React, { useState } from 'react';
+import React, { Profiler, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Grid,
+  List,
+  useDynamicRowHeight,
+  useListRef,
+  type CellComponentProps,
+  type RowComponentProps,
+} from 'react-window';
 import {
   X,
   Search,
@@ -26,29 +34,388 @@ import {
   RefreshCw,
   Loader2,
   SlidersHorizontal,
+  FolderOpen,
+  FolderSync,
+  Music,
 } from 'lucide-react';
-import { MediaMetadata, MediaType } from '../types';
+import { MediaMetadata, MediaType, SambaShareNode } from '../types';
 import { resolveMediaWithFallback } from '../utils/clientMediaResolver';
 import {
   fetchSecondaryMetadata,
+  findUnimportedUnsortedNodesAsync,
+  isMediaImportedOrUnverified,
+  isMediaInUnsortedPath,
   isMediaMissingArtwork,
   isMediaMissingGenres,
   isMediaMissingSynopsis,
-  isMediaUncategorized,
+  nodeToMediaMetadata,
+  type UnimportedUnsortedEntry,
 } from '../utils/mediaExtractor';
-import { categorizeMediaWithRetry } from '../utils/metadataCategorizer';
+import { categorizeMediaWithRetry, type CategorizerDiagnosticLog } from '../utils/metadataCategorizer';
+import { mainThreadProfiler } from '../utils/performanceProfiler';
+
+interface MediaDefectFlags {
+  inUnsorted: boolean;
+  missingSyn: boolean;
+  missingArt: boolean;
+  missingGen: boolean;
+  isUncategorized: boolean;
+}
+
+interface UncategorizedRowExtraProps {
+  items: MediaMetadata[];
+  flagsById: Map<string, MediaDefectFlags>;
+  hasManualMatch: boolean;
+  onSelectForWebCategorize: (item: MediaMetadata) => void;
+  onManualMatch?: (item: MediaMetadata) => void;
+}
+
+const UncategorizedMediaItemCard = React.memo(
+  ({
+    item,
+    flags,
+    hasManualMatch,
+    onSelectForWebCategorize,
+    onManualMatch,
+  }: {
+    item: MediaMetadata;
+    flags?: MediaDefectFlags;
+    hasManualMatch: boolean;
+    onSelectForWebCategorize: (item: MediaMetadata) => void;
+    onManualMatch?: (item: MediaMetadata) => void;
+  }) => {
+    const missingSyn = flags ? flags.missingSyn : isMediaMissingSynopsis(item);
+    const missingArt = flags ? flags.missingArt : isMediaMissingArtwork(item);
+    const missingGen = flags ? flags.missingGen : isMediaMissingGenres(item);
+    const inUnsorted = flags ? flags.inUnsorted : isMediaInUnsortedPath(item);
+    const displayPath = item.folderPath || item.recommendedFolderStructure || item.path;
+
+    return (
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3 rounded-xl bg-slate-900/90 hover:bg-slate-850 border border-slate-800 hover:border-slate-700 transition">
+        {/* Media Item Info */}
+        <div className="flex items-center gap-3 min-w-0">
+          {/* Thumbnail / Artwork Placeholder */}
+          <div className="w-11 h-14 rounded-lg bg-slate-950 border border-slate-800 shrink-0 overflow-hidden flex items-center justify-center relative">
+            {item.posterUrl && !missingArt ? (
+              <img
+                src={item.posterUrl}
+                alt={item.title}
+                loading="lazy"
+                decoding="async"
+                className="w-full h-full object-cover"
+                referrerPolicy="no-referrer"
+              />
+            ) : (
+              <div className="flex flex-col items-center justify-center text-slate-600">
+                <ImageOff className="w-4 h-4 text-amber-500/70 mb-0.5" />
+                <span className="text-[8px] font-mono">No Art</span>
+              </div>
+            )}
+          </div>
+
+          <div className="min-w-0 space-y-1">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="text-xs font-bold text-white truncate max-w-xs sm:max-w-sm">
+                {item.title}
+              </span>
+              {item.year && (
+                <span className="text-[10px] text-slate-400 font-mono">
+                  ({item.year})
+                </span>
+              )}
+              <span
+                className={`px-1.5 py-0.2 rounded text-[9px] font-semibold uppercase ${
+                  item.type === 'series'
+                    ? 'bg-purple-950 text-purple-300 border border-purple-800/60'
+                    : item.type === 'album'
+                    ? 'bg-emerald-950 text-emerald-300 border border-emerald-800/60'
+                    : 'bg-cyan-950 text-cyan-300 border border-cyan-800/60'
+                }`}
+              >
+                {item.type}
+              </span>
+            </div>
+
+            {/* Defect Badges */}
+            <div className="flex items-center gap-1.5 flex-wrap">
+              {inUnsorted && (
+                <span className="px-1.5 py-0.5 rounded text-[10px] bg-orange-950/80 border border-orange-700/70 text-orange-300 flex items-center gap-1 font-medium">
+                  <FolderOpen className="w-3 h-3" />
+                  <span>Unsorted Path</span>
+                </span>
+              )}
+              {missingGen && (
+                <span className="px-1.5 py-0.5 rounded text-[10px] bg-indigo-950/80 border border-indigo-800/70 text-indigo-300 flex items-center gap-1 font-medium">
+                  <Tag className="w-3 h-3" />
+                  <span>Needs Genres</span>
+                </span>
+              )}
+              {missingSyn && (
+                <span className="px-1.5 py-0.5 rounded text-[10px] bg-red-950/80 border border-red-800/70 text-red-300 flex items-center gap-1 font-medium">
+                  <FileQuestion className="w-3 h-3" />
+                  <span>Missing Synopsis</span>
+                </span>
+              )}
+              {missingArt && (
+                <span className="px-1.5 py-0.5 rounded text-[10px] bg-amber-950/80 border border-amber-800/70 text-amber-300 flex items-center gap-1 font-medium">
+                  <ImageOff className="w-3 h-3" />
+                  <span>Missing Artwork</span>
+                </span>
+              )}
+              {displayPath && (
+                <span className="text-[10px] font-mono text-slate-500 truncate max-w-[220px] hidden md:inline" title={displayPath}>
+                  {displayPath}
+                </span>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* One-Click Action Buttons */}
+        <div className="flex items-center gap-2 shrink-0 pt-1 sm:pt-0">
+          <button
+            type="button"
+            onClick={() => onSelectForWebCategorize(item)}
+            className="px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-bold transition flex items-center gap-1.5 shadow-xs cursor-pointer"
+            title="One-click AI Web Search & Categorize"
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            <span>Web Categorize</span>
+          </button>
+
+          {hasManualMatch && onManualMatch && (
+            <button
+              type="button"
+              onClick={() => onManualMatch(item)}
+              className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 hover:text-white text-[11px] font-semibold transition border border-slate-700 flex items-center gap-1 cursor-pointer"
+              title="Manual TMDB Match & AI Synopsis"
+            >
+              <Tag className="w-3.5 h-3.5 text-amber-400" />
+              <span>Manual Match</span>
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
+);
+
+const UncategorizedMediaRow = ({
+  index,
+  style,
+  items,
+  flagsById,
+  hasManualMatch,
+  onSelectForWebCategorize,
+  onManualMatch,
+}: RowComponentProps<UncategorizedRowExtraProps>): React.ReactElement => {
+  const item = items[index];
+  return (
+    <div style={style} className="pb-2.5 pr-1">
+      {item ? (
+        <UncategorizedMediaItemCard
+          item={item}
+          flags={flagsById.get(item.id)}
+          hasManualMatch={hasManualMatch}
+          onSelectForWebCategorize={onSelectForWebCategorize}
+          onManualMatch={onManualMatch}
+        />
+      ) : null}
+    </div>
+  );
+};
+
+type UncatCategoryFilter = 'all' | 'movie' | 'series' | 'album';
+type UncatSubFilter = 'all' | 'unsorted' | 'synopsis' | 'artwork' | 'genres';
+
+interface UncatNavItem {
+  id: UncatSubFilter;
+  label: string;
+  count: number;
+  activeClass: string;
+  width: number;
+}
+
+interface UncatNavCellExtraProps {
+  items: UncatNavItem[];
+  activeFilter: UncatSubFilter;
+  onSelectFilter: (id: UncatSubFilter) => void;
+}
+
+const UncatNavCell = ({
+  columnIndex,
+  style,
+  items,
+  activeFilter,
+  onSelectFilter,
+}: CellComponentProps<UncatNavCellExtraProps>): React.ReactElement | null => {
+  const navItem = items[columnIndex];
+  if (!navItem) return null;
+  const isActive = activeFilter === navItem.id;
+  return (
+    <div style={style} className="pr-1.5 flex items-center">
+      <button
+        type="button"
+        onClick={() => onSelectFilter(navItem.id)}
+        className={`w-full h-[30px] px-2.5 py-1 rounded-md text-[11px] font-semibold transition cursor-pointer whitespace-nowrap truncate ${
+          isActive
+            ? navItem.activeClass
+            : 'bg-slate-900 text-slate-400 hover:text-white border border-slate-800'
+        }`}
+      >
+        {navItem.label} ({navItem.count})
+      </button>
+    </div>
+  );
+};
+
+interface SearchPresetItem {
+  name: string;
+  type: string;
+  category: string;
+}
+
+interface PresetNavCellExtraProps {
+  presets: SearchPresetItem[];
+  onSelectPreset: (preset: SearchPresetItem) => void;
+}
+
+const PresetNavCell = ({
+  columnIndex,
+  style,
+  presets,
+  onSelectPreset,
+}: CellComponentProps<PresetNavCellExtraProps>): React.ReactElement | null => {
+  const preset = presets[columnIndex];
+  if (!preset) return null;
+  return (
+    <div style={style} className="pr-1.5 flex items-center">
+      <button
+        type="button"
+        onClick={() => onSelectPreset(preset)}
+        className="w-full h-[28px] px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-300 hover:text-white border border-slate-800 text-[11px] font-medium transition cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap truncate"
+      >
+        <span className="truncate">{preset.name}</span>
+        <span className="text-[10px] text-indigo-400 opacity-80 shrink-0">({preset.category})</span>
+      </button>
+    </div>
+  );
+};
+
+interface ApiLogItemEntry {
+  id: string;
+  timestamp: string;
+  method: string;
+  url: string;
+  requestBody?: any;
+  status: number;
+  statusText: string;
+  headers: Record<string, string>;
+  responseBody?: any;
+  error?: string;
+}
+
+interface ApiLogRowExtraProps {
+  logs: ApiLogItemEntry[];
+}
+
+const ApiLogItemCard = React.memo(({ log }: { log: ApiLogItemEntry }) => {
+  const headerKeys = log.headers ? Object.keys(log.headers) : [];
+  const isOk = log.status >= 200 && log.status < 300;
+  const methodBadgeClass =
+    log.method === 'POST'
+      ? 'bg-indigo-950 text-indigo-300 border border-indigo-800/60'
+      : log.method.includes('FALLBACK') || log.method.includes('RESOLVER')
+      ? 'bg-amber-950 text-amber-300 border border-amber-800/60'
+      : log.method.startsWith('BATCH')
+      ? 'bg-purple-950 text-purple-300 border border-purple-800/60'
+      : 'bg-emerald-950 text-emerald-300 border border-emerald-800/60';
+
+  const formattedResponse = useMemo(() => {
+    if (log.responseBody === undefined || log.responseBody === null) return '';
+    if (typeof log.responseBody === 'string') return log.responseBody;
+    try {
+      return JSON.stringify(log.responseBody, null, 2);
+    } catch {
+      return String(log.responseBody);
+    }
+  }, [log.responseBody]);
+
+  return (
+    <div className="p-3 bg-slate-900 border border-slate-800 rounded-lg space-y-1.5">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0">
+          <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold shrink-0 ${methodBadgeClass}`}>
+            {log.method}
+          </span>
+          <span className="text-slate-200 font-bold truncate" title={log.url}>
+            {log.url}
+          </span>
+        </div>
+        <div className="flex items-center gap-2 shrink-0">
+          <span
+            className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+              isOk ? 'bg-emerald-950 text-emerald-400' : 'bg-rose-950 text-rose-400'
+            }`}
+          >
+            {log.status} {log.statusText}
+          </span>
+          <span className="text-slate-500 text-[10px]">{log.timestamp.split('T')[1]?.slice(0, 8)}</span>
+        </div>
+      </div>
+
+      {log.requestBody !== undefined && (
+        <div className="text-[11px] text-slate-400 break-all">
+          <strong className="text-indigo-400">Payload:</strong> {JSON.stringify(log.requestBody)}
+        </div>
+      )}
+
+      {headerKeys.length > 0 && (
+        <div className="text-[10px] text-slate-400 break-all">
+          <strong className="text-cyan-400">Headers:</strong>{' '}
+          {headerKeys.map((k) => `${k}: ${log.headers[k]}`).join(' | ')}
+        </div>
+      )}
+
+      {formattedResponse && (
+        <pre className="text-[10px] text-emerald-300/90 bg-slate-950/90 border border-slate-800/80 rounded p-2 max-h-24 overflow-y-auto whitespace-pre-wrap break-words">
+          {formattedResponse}
+        </pre>
+      )}
+
+      {log.error && (
+        <div className="text-[11px] text-rose-400 break-words">
+          <strong>Error:</strong> {log.error}
+        </div>
+      )}
+    </div>
+  );
+});
+
+const ApiLogRow = ({ index, style, logs }: RowComponentProps<ApiLogRowExtraProps>): React.ReactElement | null => {
+  const log = logs[index];
+  if (!log) return null;
+  return (
+    <div style={style} className="pb-2.5 pr-1">
+      <ApiLogItemCard log={log} />
+    </div>
+  );
+};
 
 interface WebSearchCategorizerModalProps {
   isOpen: boolean;
   onClose: () => void;
   onSaveCategorizedMedia: (media: MediaMetadata) => void;
+  onImportMediaBatch?: (items: MediaMetadata[]) => void;
   onPlayMedia?: (media: MediaMetadata) => void;
   onOpenInNfoStudio?: (media: MediaMetadata) => void;
   onOpenManualMatch?: (media: MediaMetadata) => void;
   onOpenApiDebugger?: () => void;
+  onOpenClassifierModal?: () => void;
   initialQuery?: string;
   initialType?: MediaType | 'all';
   mediaLibrary?: MediaMetadata[];
+  sambaTree?: SambaShareNode[];
 }
 
 const POPULAR_SEARCH_PRESETS = [
@@ -66,21 +433,26 @@ const POPULAR_SEARCH_PRESETS = [
   { name: 'The Office', type: 'series', category: 'Comedy' },
 ];
 
-export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps> = ({
+export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps> = React.memo(({
   isOpen,
   onClose,
   onSaveCategorizedMedia,
+  onImportMediaBatch,
   onPlayMedia,
   onOpenInNfoStudio,
   onOpenManualMatch,
   onOpenApiDebugger,
+  onOpenClassifierModal,
   initialQuery = '',
   initialType = 'all',
   mediaLibrary = [],
+  sambaTree = [],
 }) => {
   const [activeTabFilter, setActiveTabFilter] = useState<'search' | 'uncategorized'>('search');
-  const [uncatSubFilter, setUncatSubFilter] = useState<'all' | 'synopsis' | 'artwork' | 'genres' | 'series' | 'movie' | 'album'>('all');
+  const [uncatCategoryFilter, setUncatCategoryFilter] = useState<UncatCategoryFilter>('all');
+  const [uncatSubFilter, setUncatSubFilter] = useState<UncatSubFilter>('all');
   const [uncatSearchQuery, setUncatSearchQuery] = useState('');
+  const deferredUncatSearchQuery = useDeferredValue(uncatSearchQuery);
   const [batchProcessing, setBatchProcessing] = useState(false);
   const [batchProgress, setBatchProgress] = useState({ current: 0, total: 0 });
   const [batchMessage, setBatchMessage] = useState<string | null>(null);
@@ -96,104 +468,23 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
   const [detectedCategories, setDetectedCategories] = useState<string[]>([]);
   const [selectedPrimaryCategory, setSelectedPrimaryCategory] = useState<string>('Drama');
   const [isSaved, setIsSaved] = useState(false);
-  const [showIncompleteList, setShowIncompleteList] = useState(false);
+  const [unimportedUnsorted, setUnimportedUnsorted] = useState<{
+    folderPaths: string[];
+    fileNodes: UnimportedUnsortedEntry[];
+  }>({ folderPaths: [], fileNodes: [] });
 
-  interface ApiLogEntry {
-    id: string;
-    timestamp: string;
-    method: string;
-    url: string;
-    requestBody?: any;
-    status: number;
-    statusText: string;
-    headers: Record<string, string>;
-    responseBody?: any;
-    error?: string;
-  }
-  const [apiLogs, setApiLogs] = useState<ApiLogEntry[]>([]);
+  const [apiLogs, setApiLogs] = useState<ApiLogItemEntry[]>([]);
   const [showLogsPanel, setShowLogsPanel] = useState(false);
+  const activeTaskAbortRef = useRef<AbortController | null>(null);
 
-  const performLoggedFetch = async (url: string, options: RequestInit) => {
-    const startTime = new Date().toISOString();
-    const reqBody = options.body ? JSON.parse(options.body as string) : undefined;
-    try {
-      let targetUrl = url;
-      // In Tauri desktop environment, check if local Node server is running on port 3000
-      const isTauriEnv = window.location.protocol === 'tauri:' || 
-                         window.location.origin.includes('tauri.localhost') || 
-                         (window as any).__TAURI__;
-      const isHttp = window.location.protocol === 'http:' || window.location.protocol === 'https:';
-
-      if (url.startsWith('/api/') && isTauriEnv && !isHttp) {
-        try {
-          // Probe local port 3000
-          const testRes = await fetch(`http://127.0.0.1:3000${url}`, { ...options, signal: AbortSignal.timeout(1000) });
-          const contentType = testRes.headers.get('content-type') || '';
-          if (contentType.includes('application/json')) {
-            targetUrl = `http://127.0.0.1:3000${url}`;
-          }
-        } catch {
-          // Local server port 3000 not listening or timed out, fallback to current origin
-        }
-      }
-
-      const res = await fetch(targetUrl, options);
-      const status = res.status;
-      const statusText = res.statusText;
-      const headersObj: Record<string, string> = {};
-      res.headers.forEach((val, key) => {
-        headersObj[key] = val;
-      });
-      const text = await res.text();
-      let parsedBody: any;
-      try {
-        parsedBody = text ? JSON.parse(text) : null;
-      } catch {
-        parsedBody = text;
-      }
-
-      setApiLogs((prev) => [
-        {
-          id: Math.random().toString(36).substring(2, 9),
-          timestamp: startTime,
-          method: options.method || 'GET',
-          url: targetUrl,
-          requestBody: reqBody,
-          status,
-          statusText,
-          headers: headersObj,
-          responseBody: parsedBody,
-        },
-        ...prev.slice(0, 49),
-      ]);
-
-      return {
-        ok: res.ok,
-        status,
-        statusText,
-        headers: res.headers,
-        text: () => Promise.resolve(text),
-        json: () => Promise.resolve(parsedBody),
-        data: parsedBody,
-      };
-    } catch (err: any) {
-      setApiLogs((prev) => [
-        {
-          id: Math.random().toString(36).substring(2, 9),
-          timestamp: startTime,
-          method: options.method || 'GET',
-          url,
-          requestBody: reqBody,
-          status: 500,
-          statusText: 'Network Error',
-          headers: {},
-          error: err?.message || String(err),
-        },
-        ...prev.slice(0, 49),
-      ]);
-      throw err;
-    }
-  };
+  const appendApiLog = useCallback((entry: CategorizerDiagnosticLog) => {
+    const newEntry: ApiLogItemEntry = {
+      id: `${Date.now().toString(36)}-${Math.random().toString(36).substring(2, 8)}`,
+      timestamp: new Date().toISOString(),
+      ...entry,
+    };
+    setApiLogs((prev) => [newEntry, ...prev.slice(0, 49)]);
+  }, []);
 
   // Synchronize when initialQuery or initialType changes
   React.useEffect(() => {
@@ -205,70 +496,448 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
     }
   }, [initialQuery, initialType]);
 
-  const incompleteItems = mediaLibrary.filter(isMediaUncategorized);
+  const uncatListRef = useListRef(null);
+  const modalProfilerOnRender = useMemo(
+    () => mainThreadProfiler.createReactProfilerCallback('WebSearchCategorizerModal'),
+    []
+  );
+
+  // Start >16ms frame-budget & long-task monitoring while Web Search & Media Categorizer is open
+  useEffect(() => {
+    if (!isOpen) return;
+    const stopMonitor = mainThreadProfiler.startScopeMonitor('WebSearchCategorizerModal');
+    const navTrace = mainThreadProfiler.traceNavigation('WebSearchCategorizerModal', 'open-modal', {
+      libraryCount: mediaLibrary.length,
+      sambaRootCount: sambaTree.length,
+    });
+    navTrace.endSync();
+    return () => {
+      stopMonitor();
+    };
+  }, [isOpen]);
+
+  // Single-pass O(N) memoized defect analysis profiled against 16ms frame budget
+  const {
+    flagsById,
+    incompleteItems,
+    unsortedPathCount,
+    missingSynopsisCount,
+    missingArtworkCount,
+    missingGenresCount,
+  } = useMemo(() => {
+    const flagsMap = new Map<string, MediaDefectFlags>();
+    if (!isOpen || mediaLibrary.length === 0) {
+      return {
+        flagsById: flagsMap,
+        incompleteItems: [] as MediaMetadata[],
+        unsortedPathCount: 0,
+        missingSynopsisCount: 0,
+        missingArtworkCount: 0,
+        missingGenresCount: 0,
+      };
+    }
+
+    return mainThreadProfiler.profileSyncTask(
+      'WebSearchCategorizerModal',
+      'classifyLibrary',
+      () => {
+        const incomplete: MediaMetadata[] = [];
+        let unsorted = 0;
+        let missingSynCount = 0;
+        let missingArtCount = 0;
+        let missingGenCount = 0;
+
+        for (let i = 0; i < mediaLibrary.length; i++) {
+          const m = mediaLibrary[i];
+          const missingSyn = isMediaMissingSynopsis(m);
+          const missingArt = isMediaMissingArtwork(m);
+          const missingGen = isMediaMissingGenres(m);
+          const inUnsorted = isMediaInUnsortedPath(m);
+          const isUncategorized =
+            missingSyn ||
+            missingArt ||
+            missingGen ||
+            (inUnsorted && m.status !== 'categorized') ||
+            (isMediaImportedOrUnverified(m) && m.status !== 'categorized');
+
+          flagsMap.set(m.id, {
+            inUnsorted,
+            missingSyn,
+            missingArt,
+            missingGen,
+            isUncategorized,
+          });
+
+          if (isUncategorized) {
+            incomplete.push(m);
+            if (inUnsorted) unsorted++;
+            if (missingSyn) missingSynCount++;
+            if (missingArt) missingArtCount++;
+            if (missingGen) missingGenCount++;
+          }
+        }
+
+        return {
+          flagsById: flagsMap,
+          incompleteItems: incomplete,
+          unsortedPathCount: unsorted,
+          missingSynopsisCount: missingSynCount,
+          missingArtworkCount: missingArtCount,
+          missingGenresCount: missingGenCount,
+        };
+      },
+      { itemCount: mediaLibrary.length }
+    );
+  }, [isOpen, mediaLibrary]);
+
   const sourceUncatList = showAllLibraryInUncat ? mediaLibrary : incompleteItems;
 
-  const missingSynopsisCount = incompleteItems.filter(isMediaMissingSynopsis).length;
-  const missingArtworkCount = incompleteItems.filter(isMediaMissingArtwork).length;
-  const missingGenresCount = incompleteItems.filter(isMediaMissingGenres).length;
+  // Non-blocking chunked scan of sambaTree so large trees never freeze modal open.
+  // Skips re-scanning mid-batch and clears retained node references when modal closes.
+  useEffect(() => {
+    if (!isOpen || !Array.isArray(sambaTree) || sambaTree.length === 0) {
+      setUnimportedUnsorted((prev) =>
+        prev.folderPaths.length === 0 && prev.fileNodes.length === 0
+          ? prev
+          : { folderPaths: [], fileNodes: [] }
+      );
+      return;
+    }
+    if (batchProcessing) return;
 
-  const seriesIncompleteCount = sourceUncatList.filter((m) => m.type === 'series').length;
-  const movieIncompleteCount = sourceUncatList.filter((m) => m.type === 'movie').length;
-  const albumIncompleteCount = sourceUncatList.filter((m) => m.type === 'album').length;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      findUnimportedUnsortedNodesAsync(sambaTree, mediaLibrary, undefined, controller.signal)
+        .then((result) => {
+          if (!controller.signal.aborted) {
+            setUnimportedUnsorted(result);
+          }
+        })
+        .catch(() => null);
+    }, 250);
 
-  const filteredUncategorized = sourceUncatList.filter((item) => {
-    // Text search filter
-    if (uncatSearchQuery.trim()) {
-      const qLower = uncatSearchQuery.toLowerCase();
-      const matchText =
-        item.title.toLowerCase().includes(qLower) ||
-        (item.folderPath || '').toLowerCase().includes(qLower) ||
-        (item.recommendedFolderStructure || '').toLowerCase().includes(qLower);
-      if (!matchText) return false;
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [isOpen, sambaTree, mediaLibrary, batchProcessing]);
+
+  // Abort any in-flight search or batch categorization when modal closes
+  useEffect(() => {
+    if (!isOpen && activeTaskAbortRef.current) {
+      activeTaskAbortRef.current.abort();
+      activeTaskAbortRef.current = null;
+    }
+  }, [isOpen]);
+
+  const handleImportUnsortedFromTree = () => {
+    if (unimportedUnsorted.fileNodes.length === 0) return;
+    const extracted: MediaMetadata[] = [];
+    for (const entry of unimportedUnsorted.fileNodes) {
+      const converted = nodeToMediaMetadata(entry.node, entry.parentPath);
+      if (converted) {
+        extracted.push({
+          ...converted,
+          status: 'uncategorized',
+        });
+      }
+    }
+    if (extracted.length > 0) {
+      if (onImportMediaBatch) {
+        onImportMediaBatch(extracted);
+      } else {
+        extracted.forEach((item) => onSaveCategorizedMedia(item));
+      }
+      setBatchMessage(`Imported ${extracted.length} media item(s) from Unsorted / Staging folders for categorization.`);
+      setUncatCategoryFilter('all');
+      setUncatSubFilter('unsorted');
+      setShowAllLibraryInUncat(false);
+    }
+  };
+
+  const {
+    seriesIncompleteCount,
+    movieIncompleteCount,
+    albumIncompleteCount,
+    categoryScopedCount,
+    scopedUnsortedCount,
+    scopedMissingGenCount,
+    scopedMissingSynCount,
+    scopedMissingArtCount,
+  } = useMemo(() => {
+    if (!isOpen) {
+      return {
+        seriesIncompleteCount: 0,
+        movieIncompleteCount: 0,
+        albumIncompleteCount: 0,
+        categoryScopedCount: 0,
+        scopedUnsortedCount: 0,
+        scopedMissingGenCount: 0,
+        scopedMissingSynCount: 0,
+        scopedMissingArtCount: 0,
+      };
+    }
+    let series = 0;
+    let movie = 0;
+    let album = 0;
+    let scopedTotal = 0;
+    let unsorted = 0;
+    let missingGen = 0;
+    let missingSyn = 0;
+    let missingArt = 0;
+
+    for (let i = 0; i < sourceUncatList.length; i++) {
+      const m = sourceUncatList[i];
+      if (m.type === 'series') series++;
+      else if (m.type === 'movie') movie++;
+      else if (m.type === 'album') album++;
+
+      if (uncatCategoryFilter === 'all' || m.type === uncatCategoryFilter) {
+        scopedTotal++;
+        const flags = flagsById.get(m.id);
+        if (flags ? flags.inUnsorted : isMediaInUnsortedPath(m)) unsorted++;
+        if (flags ? flags.missingGen : isMediaMissingGenres(m)) missingGen++;
+        if (flags ? flags.missingSyn : isMediaMissingSynopsis(m)) missingSyn++;
+        if (flags ? flags.missingArt : isMediaMissingArtwork(m)) missingArt++;
+      }
     }
 
-    // Sub-category filter
-    if (uncatSubFilter === 'synopsis') {
-      return isMediaMissingSynopsis(item);
-    }
-    if (uncatSubFilter === 'artwork') {
-      return isMediaMissingArtwork(item);
-    }
-    if (uncatSubFilter === 'genres') {
-      return isMediaMissingGenres(item);
-    }
-    if (uncatSubFilter === 'series') {
-      return item.type === 'series';
-    }
-    if (uncatSubFilter === 'movie') {
-      return item.type === 'movie';
-    }
-    if (uncatSubFilter === 'album') {
-      return item.type === 'album';
-    }
-    return true;
+    return {
+      seriesIncompleteCount: series,
+      movieIncompleteCount: movie,
+      albumIncompleteCount: album,
+      categoryScopedCount: scopedTotal,
+      scopedUnsortedCount: unsorted,
+      scopedMissingGenCount: missingGen,
+      scopedMissingSynCount: missingSyn,
+      scopedMissingArtCount: missingArt,
+    };
+  }, [isOpen, sourceUncatList, uncatCategoryFilter, flagsById]);
+
+  const batchTargetItems = useMemo(() => {
+    if (!isOpen) return [] as MediaMetadata[];
+    if (uncatCategoryFilter === 'all') return incompleteItems;
+    return incompleteItems.filter((item) => item.type === uncatCategoryFilter);
+  }, [isOpen, incompleteItems, uncatCategoryFilter]);
+
+  const uncatCategoryLabel =
+    uncatCategoryFilter === 'movie'
+      ? 'Movies'
+      : uncatCategoryFilter === 'series'
+      ? 'Series'
+      : uncatCategoryFilter === 'album'
+      ? 'Music'
+      : 'All';
+
+  const filteredUncategorized = useMemo(() => {
+    if (!isOpen || activeTabFilter !== 'uncategorized') return [] as MediaMetadata[];
+    return mainThreadProfiler.profileSyncTask(
+      'WebSearchCategorizerModal',
+      'filterUncategorized',
+      () => {
+        const qLower = deferredUncatSearchQuery.trim().toLowerCase();
+
+        return sourceUncatList.filter((item) => {
+          if (uncatCategoryFilter !== 'all' && item.type !== uncatCategoryFilter) {
+            return false;
+          }
+
+          if (qLower) {
+            const matchText =
+              item.title.toLowerCase().includes(qLower) ||
+              (item.folderPath || '').toLowerCase().includes(qLower) ||
+              (item.recommendedFolderStructure || '').toLowerCase().includes(qLower);
+            if (!matchText) return false;
+          }
+
+          const flags = flagsById.get(item.id);
+          if (uncatSubFilter === 'unsorted') return flags ? flags.inUnsorted : isMediaInUnsortedPath(item);
+          if (uncatSubFilter === 'synopsis') return flags ? flags.missingSyn : isMediaMissingSynopsis(item);
+          if (uncatSubFilter === 'artwork') return flags ? flags.missingArt : isMediaMissingArtwork(item);
+          if (uncatSubFilter === 'genres') return flags ? flags.missingGen : isMediaMissingGenres(item);
+          return true;
+        });
+      },
+      { sourceCount: sourceUncatList.length, category: uncatCategoryFilter, filter: uncatSubFilter }
+    );
+  }, [
+    isOpen,
+    activeTabFilter,
+    sourceUncatList,
+    uncatCategoryFilter,
+    deferredUncatSearchQuery,
+    uncatSubFilter,
+    flagsById,
+  ]);
+
+  const dynamicUncatRowHeight = useDynamicRowHeight({
+    defaultRowHeight: 88,
+    key: `${uncatCategoryFilter}-${uncatSubFilter}-${showAllLibraryInUncat}-${filteredUncategorized.length}`,
   });
 
+  const getUncatRowKey = useCallback(
+    (index: number, data: UncategorizedRowExtraProps) => {
+      return data.items[index]?.id || `uncat-${index}`;
+    },
+    []
+  );
+
+  const handleSwitchTab = useCallback(
+    (nextTab: 'search' | 'uncategorized') => {
+      const trace = mainThreadProfiler.traceNavigation(
+        'WebSearchCategorizerModal',
+        `switch-tab:${nextTab}`,
+        { itemCount: incompleteItems.length }
+      );
+      setActiveTabFilter(nextTab);
+      trace.endSync();
+    },
+    [incompleteItems.length]
+  );
+
+  const handleSelectUncatCategory = useCallback(
+    (nextCategory: UncatCategoryFilter) => {
+      const trace = mainThreadProfiler.traceNavigation(
+        'WebSearchCategorizerModal',
+        `category-filter:${nextCategory}`
+      );
+      setUncatCategoryFilter(nextCategory);
+      try {
+        uncatListRef.current?.scrollToRow({ index: 0 });
+      } catch {}
+      trace.endSync();
+    },
+    [uncatListRef]
+  );
+
+  const handleSelectUncatFilter = useCallback((nextFilter: UncatSubFilter) => {
+    const trace = mainThreadProfiler.traceNavigation(
+      'WebSearchCategorizerModal',
+      `sub-filter:${nextFilter}`
+    );
+    setUncatSubFilter(nextFilter);
+    try {
+      uncatListRef.current?.scrollToRow({ index: 0 });
+    } catch {}
+    trace.endSync();
+  }, [uncatListRef]);
+
+  const uncatNavItems: UncatNavItem[] = useMemo(() => {
+    return [
+      { id: 'all', label: 'All Issues', count: categoryScopedCount, activeClass: 'bg-amber-600 text-white', width: 112 },
+      { id: 'unsorted', label: 'Unsorted Path', count: scopedUnsortedCount, activeClass: 'bg-orange-600 text-white', width: 132 },
+      { id: 'genres', label: 'Needs Genres', count: scopedMissingGenCount, activeClass: 'bg-indigo-600 text-white', width: 134 },
+      { id: 'synopsis', label: 'No Synopsis', count: scopedMissingSynCount, activeClass: 'bg-red-600 text-white', width: 124 },
+      { id: 'artwork', label: 'No Artwork', count: scopedMissingArtCount, activeClass: 'bg-cyan-600 text-white', width: 118 },
+    ];
+  }, [
+    categoryScopedCount,
+    scopedUnsortedCount,
+    scopedMissingGenCount,
+    scopedMissingSynCount,
+    scopedMissingArtCount,
+  ]);
+
+  const uncatNavCellProps: UncatNavCellExtraProps = useMemo(
+    () => ({
+      items: uncatNavItems,
+      activeFilter: uncatSubFilter,
+      onSelectFilter: handleSelectUncatFilter,
+    }),
+    [uncatNavItems, uncatSubFilter, handleSelectUncatFilter]
+  );
+
+  const getUncatNavColWidth = useCallback(
+    (index: number, data: UncatNavCellExtraProps) => data.items[index]?.width ?? 116,
+    []
+  );
+
+  const getUncatNavColKey = useCallback(
+    ({ columnIndex, data }: { columnIndex: number; data: UncatNavCellExtraProps; rowIndex: number }) =>
+      data.items[columnIndex]?.id || `nav-${columnIndex}`,
+    []
+  );
+
   const handleBatchCategorizeAll = async () => {
-    if (incompleteItems.length === 0 || batchProcessing) return;
+    if (batchTargetItems.length === 0 || batchProcessing) return;
+    const scopeLabel = uncatCategoryLabel;
+    const targetSnapshot = [...batchTargetItems];
+
+    activeTaskAbortRef.current?.abort();
+    const batchAbort = new AbortController();
+    activeTaskAbortRef.current = batchAbort;
+
     setBatchProcessing(true);
-    setBatchProgress({ current: 0, total: incompleteItems.length });
+    setBatchProgress({ current: 0, total: targetSnapshot.length });
     setBatchMessage(null);
 
+    appendApiLog({
+      method: 'BATCH_START',
+      url: `categorize://${uncatCategoryFilter}`,
+      requestBody: {
+        categoryScope: uncatCategoryFilter,
+        categoryLabel: scopeLabel,
+        totalItems: targetSnapshot.length,
+      },
+      status: 200,
+      statusText: `Started (${scopeLabel})`,
+      headers: {},
+    });
+
+    let completedCount = 0;
     let successCount = 0;
-    for (let i = 0; i < incompleteItems.length; i++) {
-      const item = incompleteItems[i];
-      setBatchProgress({ current: i + 1, total: incompleteItems.length });
+    let failedCount = 0;
+    const pendingSaves: MediaMetadata[] = [];
+    const FLUSH_CHUNK_SIZE = 10;
+    const CONCURRENCY = 3;
+
+    const flushPendingSaves = () => {
+      if (pendingSaves.length === 0) return;
+      const chunk = pendingSaves.splice(0, pendingSaves.length);
+      if (onImportMediaBatch) {
+        onImportMediaBatch(chunk);
+      } else {
+        chunk.forEach((m) => onSaveCategorizedMedia(m));
+      }
+    };
+
+    const processItem = async (item: MediaMetadata) => {
+      if (batchAbort.signal.aborted) return;
       try {
-        const itemData = await categorizeMediaWithRetry(
-          item.title,
-          item.type,
-          item.year,
-          { maxRetries: 2, timeoutMs: 7000 }
-        ) || await resolveMediaWithFallback(item.title, item.type, item.year);
+        let itemData = await categorizeMediaWithRetry(item.title, item.type, item.year, {
+          maxRetries: 1,
+          timeoutMs: 6500,
+          signal: batchAbort.signal,
+          onDiagnosticLog: appendApiLog,
+        });
+
+        if (batchAbort.signal.aborted) return;
+
+        if (!itemData) {
+          const fallbackResolved = await resolveMediaWithFallback(item.title, item.type, item.year);
+          if (batchAbort.signal.aborted) return;
+          appendApiLog({
+            method: 'CLIENT_RESOLVER',
+            url: `fallback://${item.type}/${encodeURIComponent(item.title)}`,
+            requestBody: { title: item.title, type: item.type, year: item.year },
+            status: fallbackResolved ? 200 : 404,
+            statusText: fallbackResolved ? `200 OK (${fallbackResolved.source || 'Client Fallback'})` : 'No Fallback Match',
+            headers: { 'x-resolver': 'clientMediaResolver' },
+            responseBody: fallbackResolved
+              ? {
+                  title: fallbackResolved.title,
+                  type: fallbackResolved.type,
+                  genres: fallbackResolved.genres,
+                  source: fallbackResolved.source,
+                }
+              : undefined,
+            error: fallbackResolved ? undefined : `No metadata resolved for "${item.title}"`,
+          });
+          itemData = fallbackResolved;
+        }
 
         if (itemData) {
-          onSaveCategorizedMedia({
+          pendingSaves.push({
             ...item,
             ...itemData,
             id: item.id,
@@ -280,18 +949,78 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
             status: 'categorized',
           });
           successCount++;
+          if (pendingSaves.length >= FLUSH_CHUNK_SIZE) {
+            flushPendingSaves();
+          }
+        } else {
+          failedCount++;
         }
-      } catch (e) {
+      } catch (e: any) {
+        if (batchAbort.signal.aborted) return;
+        failedCount++;
         console.warn(`Failed to auto-categorize ${item.title}:`, e);
+        appendApiLog({
+          method: 'BATCH_ITEM_ERROR',
+          url: `categorize://${encodeURIComponent(item.title)}`,
+          requestBody: { id: item.id, title: item.title, type: item.type },
+          status: 500,
+          statusText: 'Item Categorization Failed',
+          headers: {},
+          error: e?.message || String(e),
+        });
+      } finally {
+        completedCount++;
+        if (!batchAbort.signal.aborted) {
+          setBatchProgress({ current: completedCount, total: targetSnapshot.length });
+        }
       }
+    };
+
+    let nextIndex = 0;
+    const workerCount = Math.min(CONCURRENCY, targetSnapshot.length);
+    await Promise.all(
+      Array.from({ length: workerCount }, async () => {
+        while (!batchAbort.signal.aborted) {
+          const idx = nextIndex++;
+          if (idx >= targetSnapshot.length) break;
+          await processItem(targetSnapshot[idx]);
+        }
+      })
+    );
+
+    flushPendingSaves();
+
+    if (activeTaskAbortRef.current === batchAbort) {
+      activeTaskAbortRef.current = null;
     }
 
-    setBatchProcessing(false);
-    setBatchMessage(`Batch categorization complete! Updated ${successCount} of ${incompleteItems.length} items.`);
-    setTimeout(() => setBatchMessage(null), 5000);
+    if (!batchAbort.signal.aborted) {
+      appendApiLog({
+        method: 'BATCH_COMPLETE',
+        url: `categorize://${uncatCategoryFilter}`,
+        requestBody: { categoryScope: uncatCategoryFilter, categoryLabel: scopeLabel },
+        status: successCount > 0 || failedCount === 0 ? 200 : 207,
+        statusText: `Finished (${successCount}/${targetSnapshot.length} updated)`,
+        headers: {},
+        responseBody: {
+          categoryScope: scopeLabel,
+          updatedCount: successCount,
+          failedCount,
+          totalItems: targetSnapshot.length,
+        },
+      });
+
+      setBatchProcessing(false);
+      setBatchMessage(
+        `Batch categorization (${scopeLabel}) complete! Updated ${successCount} of ${targetSnapshot.length} item(s).`
+      );
+      setTimeout(() => setBatchMessage(null), 5000);
+    } else {
+      setBatchProcessing(false);
+    }
   };
 
-  if (!isOpen) return null;
+  const handleSearchRef = useRef<(targetQuery?: string, targetType?: MediaType | 'all') => Promise<void>>(async () => {});
 
   const handleSearch = async (targetQuery?: string, targetType?: MediaType | 'all') => {
     const q = (targetQuery || query).trim();
@@ -300,18 +1029,25 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
       return;
     }
 
+    activeTaskAbortRef.current?.abort();
+    const searchAbort = new AbortController();
+    activeTaskAbortRef.current = searchAbort;
+
     setIsSearching(true);
     setErrorMsg(null);
     setIsSaved(false);
+
+    const effectiveType = targetType || mediaType;
 
     try {
       const parsedYear = yearHint ? parseInt(yearHint, 10) : undefined;
       let media: MediaMetadata | null = await categorizeMediaWithRetry(
         q,
-        targetType || mediaType,
+        effectiveType,
         parsedYear,
-        { maxRetries: 3, timeoutMs: 9000 }
+        { maxRetries: 2, timeoutMs: 8000, signal: searchAbort.signal, onDiagnosticLog: appendApiLog }
       );
+      if (searchAbort.signal.aborted) return;
 
       if (!media) {
         // Safe and resilient fallback: Primary API failed, returned 404/500, or HTML SPA redirect
@@ -321,46 +1057,90 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
         try {
           const secondary = await fetchSecondaryMetadata(
             q,
-            targetType || mediaType,
+            effectiveType,
             parsedYear
           );
 
           if (secondary) {
             media = secondary;
-            setApiLogs((prev) => [
-              {
-                id: Math.random().toString(36).substring(2, 9),
-                timestamp: new Date().toISOString(),
-                method: 'SECONDARY_FALLBACK',
-                url: `https://api.tvmaze.com/singlesearch/shows?q=${encodeURIComponent(q)}`,
-                requestBody: { name: q, type: targetType || mediaType, year: yearHint },
-                status: 200,
-                statusText: '200 OK (TVMaze Secondary Fallback)',
-                headers: {
-                  'content-type': 'application/json',
-                  'x-fallback-provider': 'TVMaze API',
-                },
-                responseBody: { success: true, source: secondary.source, data: secondary },
+            appendApiLog({
+              method: 'SECONDARY_FALLBACK',
+              url: `https://api.tvmaze.com/singlesearch/shows?q=${encodeURIComponent(q)}`,
+              requestBody: { name: q, type: effectiveType, year: yearHint || undefined },
+              status: 200,
+              statusText: '200 OK (TVMaze Secondary Fallback)',
+              headers: {
+                'content-type': 'application/json',
+                'x-fallback-provider': 'TVMaze API',
               },
-              ...prev.slice(0, 49),
-            ]);
+              responseBody: {
+                success: true,
+                source: secondary.source,
+                title: secondary.title,
+                type: secondary.type,
+                genres: secondary.genres,
+                year: secondary.year,
+              },
+            });
           } else {
+            appendApiLog({
+              method: 'SECONDARY_FALLBACK',
+              url: `https://api.tvmaze.com/singlesearch/shows?q=${encodeURIComponent(q)}`,
+              requestBody: { name: q, type: effectiveType, year: yearHint || undefined },
+              status: 404,
+              statusText: 'No Secondary Match',
+              headers: { 'x-fallback-provider': 'TVMaze / iTunes' },
+              error: `Secondary metadata providers returned no match for "${q}". Falling back to client resolver.`,
+            });
             const resolved = await resolveMediaWithFallback(
               q,
-              targetType || mediaType,
+              effectiveType,
               parsedYear
             );
+            appendApiLog({
+              method: 'CLIENT_RESOLVER',
+              url: `fallback://${effectiveType}/${encodeURIComponent(q)}`,
+              requestBody: { name: q, type: effectiveType, year: parsedYear },
+              status: resolved ? 200 : 404,
+              statusText: resolved ? `200 OK (${resolved.source || 'Client Resolver'})` : 'No Client Match',
+              headers: { 'x-resolver': 'clientMediaResolver' },
+              responseBody: resolved
+                ? { title: resolved.title, type: resolved.type, genres: resolved.genres, source: resolved.source }
+                : undefined,
+              error: resolved ? undefined : `Client fallback resolver could not find metadata for "${q}".`,
+            });
             if (resolved) {
               media = resolved;
             }
           }
-        } catch (resolverErr) {
+        } catch (resolverErr: any) {
           console.warn('Secondary / universal resolver warning:', resolverErr);
+          appendApiLog({
+            method: 'SECONDARY_FALLBACK',
+            url: `https://api.tvmaze.com/singlesearch/shows?q=${encodeURIComponent(q)}`,
+            requestBody: { name: q, type: effectiveType, year: parsedYear },
+            status: 500,
+            statusText: 'Secondary Provider Error',
+            headers: {},
+            error: resolverErr?.message || String(resolverErr),
+          });
           const resolved = await resolveMediaWithFallback(
             q,
-            targetType || mediaType,
+            effectiveType,
             parsedYear
           );
+          appendApiLog({
+            method: 'CLIENT_RESOLVER',
+            url: `fallback://${effectiveType}/${encodeURIComponent(q)}`,
+            requestBody: { name: q, type: effectiveType, year: parsedYear },
+            status: resolved ? 200 : 404,
+            statusText: resolved ? `200 OK (${resolved.source || 'Client Resolver'})` : 'No Client Match',
+            headers: { 'x-resolver': 'clientMediaResolver' },
+            responseBody: resolved
+              ? { title: resolved.title, type: resolved.type, genres: resolved.genres, source: resolved.source }
+              : undefined,
+            error: resolved ? undefined : `Client fallback resolver could not find metadata for "${q}".`,
+          });
           if (resolved) {
             media = resolved;
           }
@@ -373,6 +1153,15 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
           (m) => m.title.toLowerCase() === q.toLowerCase() || m.title.toLowerCase().includes(q.toLowerCase())
         );
         if (local) {
+          appendApiLog({
+            method: 'LOCAL_MATCH',
+            url: `library://${local.id}`,
+            requestBody: { query: q, type: effectiveType },
+            status: 200,
+            statusText: '200 OK (Local Library Match)',
+            headers: { 'x-source': 'mediaLibrary' },
+            responseBody: { title: local.title, type: local.type, genres: local.genres, year: local.year },
+          });
           setResultData(local);
           setDetectedCategories(local.genres || ['Drama']);
           setSelectedPrimaryCategory(local.genres?.[0] || 'Drama');
@@ -390,10 +1179,19 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
       try {
         const resolved = await resolveMediaWithFallback(
           q,
-          targetType || mediaType,
+          effectiveType,
           yearHint ? parseInt(yearHint, 10) : undefined
         );
         if (resolved) {
+          appendApiLog({
+            method: 'CLIENT_RESOLVER',
+            url: `fallback://${effectiveType}/${encodeURIComponent(q)}`,
+            requestBody: { query: q, type: effectiveType },
+            status: 200,
+            statusText: `200 OK (Recovery: ${resolved.source || 'Client Resolver'})`,
+            headers: { 'x-resolver': 'clientMediaResolver' },
+            responseBody: { title: resolved.title, type: resolved.type, genres: resolved.genres },
+          });
           setResultData(resolved);
           setDetectedCategories(resolved.genres || ['Drama']);
           setSelectedPrimaryCategory(resolved.genres?.[0] || 'Drama');
@@ -406,6 +1204,15 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
         (m) => m.title.toLowerCase() === q.toLowerCase() || m.title.toLowerCase().includes(q.toLowerCase())
       );
       if (local) {
+        appendApiLog({
+          method: 'LOCAL_MATCH',
+          url: `library://${local.id}`,
+          requestBody: { query: q, type: effectiveType },
+          status: 200,
+          statusText: '200 OK (Local Recovery Match)',
+          headers: { 'x-source': 'mediaLibrary' },
+          responseBody: { title: local.title, type: local.type, genres: local.genres },
+        });
         setResultData(local);
         setDetectedCategories(local.genres || ['Drama']);
         setSelectedPrimaryCategory(local.genres?.[0] || 'Drama');
@@ -441,37 +1248,24 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
     };
   };
 
-  const handleSave = async () => {
+  const handleSave = () => {
     if (!resultData) return;
 
-    // Build finalized media metadata with assigned categories
+    // Build finalized media metadata and route through the unified library/SQLite batch pipeline
+    // (avoids redundant double writes to /api/db/media + /api/db/media/batch)
     const updatedMedia = buildUpdatedMediaRecord(resultData);
 
-    try {
-      await fetch('/api/db/media', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          id: updatedMedia.id,
-          media_type: updatedMedia.type,
-          title: updatedMedia.title,
-          original_title: updatedMedia.originalTitle || updatedMedia.title,
-          synopsis: updatedMedia.overview,
-          year: updatedMedia.year,
-          rating: updatedMedia.rating,
-          poster_url: updatedMedia.posterUrl,
-          fanart_url: updatedMedia.fanartUrl,
-          genres: JSON.stringify(updatedMedia.genres),
-          cast: updatedMedia.cast ? JSON.stringify(updatedMedia.cast) : null,
-          recommended_folder: updatedMedia.recommendedFolderStructure,
-          raw_data: updatedMedia.source || 'web-categorizer'
-        })
-      });
-    } catch (e) {
-      console.error('Failed to save media asset to SQLite vault:', e);
-    }
-
     onSaveCategorizedMedia(updatedMedia);
+    appendApiLog({
+      method: 'POST',
+      url: '/api/db/media/batch',
+      requestBody: { id: updatedMedia.id, title: updatedMedia.title, media_type: updatedMedia.type },
+      status: 200,
+      statusText: 'Queued to SQLite & Vault State',
+      headers: { 'x-persistence': 'unified-upsert' },
+      responseBody: { success: true, id: updatedMedia.id, genres: updatedMedia.genres },
+    });
+
     setActiveSourceItem(null);
     setIsSaved(true);
     setTimeout(() => {
@@ -490,8 +1284,75 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
     onClose();
   };
 
+  handleSearchRef.current = handleSearch;
+
+  const handleSelectItemForWebCategorize = useCallback(
+    (item: MediaMetadata) => {
+      setActiveSourceItem(item);
+      setActiveTabFilter('search');
+      setQuery(item.title);
+      setMediaType(item.type);
+      if (item.year) setYearHint(item.year.toString());
+      void handleSearchRef.current(item.title, item.type);
+    },
+    []
+  );
+
+  const uncatRowProps: UncategorizedRowExtraProps = useMemo(
+    () => ({
+      items: filteredUncategorized,
+      flagsById,
+      hasManualMatch: Boolean(onOpenManualMatch),
+      onSelectForWebCategorize: handleSelectItemForWebCategorize,
+      onManualMatch: onOpenManualMatch,
+    }),
+    [filteredUncategorized, flagsById, onOpenManualMatch, handleSelectItemForWebCategorize]
+  );
+
+  const handleSelectPreset = useCallback((preset: SearchPresetItem) => {
+    setQuery(preset.name);
+    setMediaType(preset.type as any);
+    void handleSearchRef.current(preset.name, preset.type as any);
+  }, []);
+
+  const presetCellProps: PresetNavCellExtraProps = useMemo(
+    () => ({
+      presets: POPULAR_SEARCH_PRESETS,
+      onSelectPreset: handleSelectPreset,
+    }),
+    [handleSelectPreset]
+  );
+
+  const getPresetColWidth = useCallback(
+    (index: number, data: PresetNavCellExtraProps) => {
+      const p = data.presets[index];
+      if (!p) return 150;
+      return Math.min(260, Math.max(125, (p.name.length + p.category.length) * 7 + 44));
+    },
+    []
+  );
+
+  const getPresetColKey = useCallback(
+    ({ columnIndex, data }: { columnIndex: number; data: PresetNavCellExtraProps; rowIndex: number }) =>
+      data.presets[columnIndex]?.name || `preset-${columnIndex}`,
+    []
+  );
+
+  const apiLogRowProps: ApiLogRowExtraProps = useMemo(() => ({ logs: apiLogs }), [apiLogs]);
+  const dynamicApiLogRowHeight = useDynamicRowHeight({
+    defaultRowHeight: 120,
+    key: `${showLogsPanel}-${apiLogs.length}`,
+  });
+  const getApiLogRowKey = useCallback(
+    (index: number, data: ApiLogRowExtraProps) => data.logs[index]?.id || `apilog-${index}`,
+    []
+  );
+
+  if (!isOpen) return null;
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/85 backdrop-blur-md animate-in fade-in duration-200">
+    <Profiler id="WebSearchCategorizerModal" onRender={modalProfilerOnRender}>
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/85 animate-in fade-in duration-150">
       <div className="relative w-full max-w-3xl bg-slate-950 border border-slate-800 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
         {/* Modal Header */}
         <div className="flex items-center justify-between px-6 py-4 bg-slate-900 border-b border-slate-800 shrink-0">
@@ -538,7 +1399,7 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
         <div className="flex items-center gap-2 px-6 pt-3 pb-2.5 bg-slate-900/90 border-b border-slate-800 shrink-0">
           <button
             type="button"
-            onClick={() => setActiveTabFilter('search')}
+            onClick={() => handleSwitchTab('search')}
             className={`flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
               activeTabFilter === 'search'
                 ? 'bg-indigo-600 text-white shadow-xs'
@@ -551,7 +1412,7 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
 
           <button
             type="button"
-            onClick={() => setActiveTabFilter('uncategorized')}
+            onClick={() => handleSwitchTab('uncategorized')}
             className={`flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
               activeTabFilter === 'uncategorized'
                 ? 'bg-amber-600 text-white shadow-xs ring-1 ring-amber-400/50'
@@ -577,38 +1438,117 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
           {/* TAB 1: DEDICATED UNCATEGORIZED MEDIA VIEW */}
           {activeTabFilter === 'uncategorized' && (
             <div className="space-y-4">
-              {/* Header explanation & summary */}
+              {/* Header explanation, scoped batch action & logs trigger */}
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 bg-amber-950/20 border border-amber-800/40 rounded-xl">
                 <div className="space-y-1">
                   <div className="flex items-center gap-2 text-xs font-bold text-amber-300">
                     <AlertCircle className="w-4 h-4 text-amber-400 shrink-0" />
-                    <span>Dedicated View Filter: Uncategorized Media</span>
+                    <span>
+                      Dedicated View Filter: Uncategorized Media
+                      {uncatCategoryFilter !== 'all' ? ` — ${uncatCategoryLabel} Only` : ''}
+                    </span>
                   </div>
                   <p className="text-[11px] text-slate-400">
-                    These {incompleteItems.length} library items lack official genres, synopsis, or artwork. Use one-click triggers to re-categorize or manually match.
+                    {uncatCategoryFilter === 'all'
+                      ? `These ${batchTargetItems.length} library items lack official genres, synopsis, or artwork. Select a category below to filter or batch categorize.`
+                      : `Filtered to ${uncatCategoryLabel}: ${batchTargetItems.length} uncategorized item(s) ready for metadata retrieval.`}
                   </p>
                 </div>
 
-                {incompleteItems.length > 0 && (
+                <div className="flex items-center gap-2 shrink-0 flex-wrap">
                   <button
                     type="button"
-                    disabled={batchProcessing}
-                    onClick={handleBatchCategorizeAll}
-                    className="shrink-0 px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 disabled:opacity-50 text-white text-xs font-bold transition flex items-center gap-1.5 shadow-xs cursor-pointer"
+                    onClick={() => setShowLogsPanel((prev) => !prev)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition flex items-center gap-1.5 cursor-pointer ${
+                      showLogsPanel
+                        ? 'bg-amber-600 text-white border-amber-500'
+                        : 'bg-slate-900 hover:bg-slate-800 text-slate-200 border-slate-700'
+                    }`}
+                    title="Inspect Media Retrieval & API Logs"
                   >
-                    {batchProcessing ? (
-                      <>
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        <span>Processing ({batchProgress.current}/{batchProgress.total})...</span>
-                      </>
-                    ) : (
-                      <>
-                        <Sparkles className="w-3.5 h-3.5" />
-                        <span>Auto-Categorize All ({incompleteItems.length})</span>
-                      </>
-                    )}
+                    <FileCode className="w-3.5 h-3.5 text-amber-400" />
+                    <span>Logs ({apiLogs.length})</span>
                   </button>
-                )}
+
+                  {batchTargetItems.length > 0 && (
+                    <button
+                      type="button"
+                      disabled={batchProcessing}
+                      onClick={handleBatchCategorizeAll}
+                      className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 disabled:opacity-50 text-white text-xs font-bold transition flex items-center gap-1.5 shadow-xs cursor-pointer"
+                    >
+                      {batchProcessing ? (
+                        <>
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          <span>Processing ({batchProgress.current}/{batchProgress.total})...</span>
+                        </>
+                      ) : (
+                        <>
+                          <Sparkles className="w-3.5 h-3.5" />
+                          <span>Auto-Categorize {uncatCategoryLabel} ({batchTargetItems.length})</span>
+                        </>
+                      )}
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Dedicated Category Filter Selector: All, Movies, Series, Music */}
+              <div
+                className="flex flex-wrap items-center gap-2 p-2 bg-slate-900/90 border border-slate-800 rounded-xl"
+                data-category-filter="true"
+              >
+                <span className="text-[11px] font-semibold text-slate-400 px-1.5 shrink-0">
+                  Category:
+                </span>
+                <button
+                  type="button"
+                  onClick={() => handleSelectUncatCategory('all')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition flex items-center gap-1.5 cursor-pointer ${
+                    uncatCategoryFilter === 'all'
+                      ? 'bg-amber-600 text-white shadow-xs'
+                      : 'bg-slate-950 text-slate-400 hover:text-white border border-slate-800'
+                  }`}
+                >
+                  <ListFilter className="w-3.5 h-3.5" />
+                  <span>All ({sourceUncatList.length})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSelectUncatCategory('movie')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition flex items-center gap-1.5 cursor-pointer ${
+                    uncatCategoryFilter === 'movie'
+                      ? 'bg-cyan-600 text-white shadow-xs'
+                      : 'bg-slate-950 text-slate-400 hover:text-white border border-slate-800'
+                  }`}
+                >
+                  <Film className="w-3.5 h-3.5" />
+                  <span>Movies ({movieIncompleteCount})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSelectUncatCategory('series')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition flex items-center gap-1.5 cursor-pointer ${
+                    uncatCategoryFilter === 'series'
+                      ? 'bg-purple-600 text-white shadow-xs'
+                      : 'bg-slate-950 text-slate-400 hover:text-white border border-slate-800'
+                  }`}
+                >
+                  <Tv className="w-3.5 h-3.5" />
+                  <span>Series ({seriesIncompleteCount})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSelectUncatCategory('album')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition flex items-center gap-1.5 cursor-pointer ${
+                    uncatCategoryFilter === 'album'
+                      ? 'bg-emerald-600 text-white shadow-xs'
+                      : 'bg-slate-950 text-slate-400 hover:text-white border border-slate-800'
+                  }`}
+                >
+                  <Music className="w-3.5 h-3.5" />
+                  <span>Music ({albumIncompleteCount})</span>
+                </button>
               </div>
 
               {/* Batch feedback message */}
@@ -619,93 +1559,27 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
                 </div>
               )}
 
-              {/* Sub-Filters & Quick Search */}
+              {/* Virtualized Defect Sub-Filters Navigation & Quick Search */}
               <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5">
-                {/* Filter Pills */}
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => setUncatSubFilter('all')}
-                    className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition cursor-pointer ${
-                      uncatSubFilter === 'all'
-                        ? 'bg-amber-600 text-white'
-                        : 'bg-slate-900 text-slate-400 hover:text-white border border-slate-800'
-                    }`}
-                  >
-                    All ({incompleteItems.length})
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setUncatSubFilter('genres')}
-                    className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition cursor-pointer ${
-                      uncatSubFilter === 'genres'
-                        ? 'bg-indigo-600 text-white'
-                        : 'bg-slate-900 text-slate-400 hover:text-white border border-slate-800'
-                    }`}
-                  >
-                    Needs Genres ({missingGenresCount})
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setUncatSubFilter('synopsis')}
-                    className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition cursor-pointer ${
-                      uncatSubFilter === 'synopsis'
-                        ? 'bg-red-600 text-white'
-                        : 'bg-slate-900 text-slate-400 hover:text-white border border-slate-800'
-                    }`}
-                  >
-                    No Synopsis ({missingSynopsisCount})
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setUncatSubFilter('artwork')}
-                    className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition cursor-pointer ${
-                      uncatSubFilter === 'artwork'
-                        ? 'bg-cyan-600 text-white'
-                        : 'bg-slate-900 text-slate-400 hover:text-white border border-slate-800'
-                    }`}
-                  >
-                    No Artwork ({missingArtworkCount})
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setUncatSubFilter('series')}
-                    className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition cursor-pointer ${
-                      uncatSubFilter === 'series'
-                        ? 'bg-purple-600 text-white'
-                        : 'bg-slate-900 text-slate-400 hover:text-white border border-slate-800'
-                    }`}
-                  >
-                    Series ({seriesIncompleteCount})
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setUncatSubFilter('movie')}
-                    className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition cursor-pointer ${
-                      uncatSubFilter === 'movie'
-                        ? 'bg-blue-600 text-white'
-                        : 'bg-slate-900 text-slate-400 hover:text-white border border-slate-800'
-                    }`}
-                  >
-                    Movies ({movieIncompleteCount})
-                  </button>
-                  {albumIncompleteCount > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => setUncatSubFilter('album')}
-                      className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition cursor-pointer ${
-                        uncatSubFilter === 'album'
-                          ? 'bg-emerald-600 text-white'
-                          : 'bg-slate-900 text-slate-400 hover:text-white border border-slate-800'
-                      }`}
-                    >
-                      Music ({albumIncompleteCount})
-                    </button>
-                  )}
+                {/* Virtualized Horizontal Navigation Strip */}
+                <div className="flex-1 min-w-0" data-virtualized-nav="true">
+                  <Grid<UncatNavCellExtraProps>
+                    columnCount={uncatNavItems.length}
+                    columnWidth={getUncatNavColWidth}
+                    columnKey={getUncatNavColKey}
+                    rowCount={1}
+                    rowHeight={34}
+                    cellComponent={UncatNavCell}
+                    cellProps={uncatNavCellProps}
+                    defaultHeight={38}
+                    defaultWidth={480}
+                    overscanCount={3}
+                    style={{ height: 40, width: '100%' }}
+                  />
                 </div>
 
                 {/* Search in uncategorized */}
-                <div className="relative min-w-[200px]">
+                <div className="relative min-w-[200px] shrink-0">
                   <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400" />
                   <input
                     type="text"
@@ -717,18 +1591,63 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
                 </div>
               </div>
 
+              {/* Unimported Unsorted / Staging Folders Diagnostic Notice */}
+              {unimportedUnsorted.fileNodes.length > 0 && (
+                <div className="p-3.5 rounded-xl bg-orange-950/30 border border-orange-500/40 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="space-y-1">
+                    <div className="flex items-center gap-2 text-xs font-bold text-orange-300">
+                      <FolderOpen className="w-4 h-4 text-orange-400 shrink-0" />
+                      <span>
+                        {unimportedUnsorted.fileNodes.length} Unimported Media File(s) Detected in Unsorted / Staging Folders
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-300 leading-relaxed">
+                      These files sit in {unimportedUnsorted.folderPaths.slice(0, 3).map((p) => `"${p}"`).join(', ')}
+                      {unimportedUnsorted.folderPaths.length > 3 ? ` (+${unimportedUnsorted.folderPaths.length - 3} more)` : ''} and were excluded by default because the Folder Classifier assigns <span className="font-mono text-orange-300">Unsorted / Staging</span> below its auto-import threshold.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={handleImportUnsortedFromTree}
+                      className="px-3 py-1.5 rounded-lg bg-orange-600 hover:bg-orange-500 text-white text-xs font-bold transition flex items-center gap-1.5 shadow-xs cursor-pointer"
+                    >
+                      <FolderSync className="w-3.5 h-3.5" />
+                      <span>Import {unimportedUnsorted.fileNodes.length} Unsorted</span>
+                    </button>
+                    {onOpenClassifierModal && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onClose();
+                          onOpenClassifierModal();
+                        }}
+                        className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-semibold transition cursor-pointer"
+                      >
+                        Folder Classifier
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
               {/* Items List */}
               {filteredUncategorized.length === 0 ? (
                 <div className="p-8 text-center bg-slate-900/50 border border-slate-800 rounded-xl space-y-3">
                   <CheckCircle2 className="w-8 h-8 text-emerald-400 mx-auto" />
                   <div className="text-xs font-bold text-white">No uncategorized items found matching this filter!</div>
-                  <p className="text-[11px] text-slate-400">
-                    All {mediaLibrary.length} items in your active library currently have genres, synopses, and artwork. Scan a Samba share or import new files to inspect newly added uncategorized items here.
+                  <p className="text-[11px] text-slate-400 max-w-xl mx-auto">
+                    {unimportedUnsorted.fileNodes.length > 0
+                      ? `Your active library has 0 uncategorized records matching ${uncatCategoryLabel}, but ${unimportedUnsorted.fileNodes.length} file(s) in Unsorted / Staging folders have not been imported yet. Click "Import ${unimportedUnsorted.fileNodes.length} Unsorted" above to queue them for Web Search categorization.`
+                      : sambaTree.length === 0
+                      ? `All ${mediaLibrary.length} active library item(s) matching this view currently have genres, synopses, and artwork. No Samba or local folder scan tree is loaded yet — scan a share or import files to inspect new unsorted/uncategorized media here.`
+                      : `All ${mediaLibrary.length} items matching this view in your active library currently have genres, synopses, and artwork.`}
                   </p>
                   {mediaLibrary.length > 0 && !showAllLibraryInUncat && (
                     <button
                       type="button"
                       onClick={() => {
+                        setUncatCategoryFilter('all');
                         setUncatSubFilter('all');
                         setUncatSearchQuery('');
                         setShowAllLibraryInUncat(true);
@@ -740,7 +1659,7 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
                   )}
                 </div>
               ) : (
-                <div className="space-y-2.5 max-h-[50vh] overflow-y-auto pr-1">
+                <div className="space-y-2.5">
                   {showAllLibraryInUncat && (
                     <div className="flex items-center justify-between px-3 py-1.5 rounded-lg bg-indigo-950/40 border border-indigo-800/50 text-[11px] text-indigo-200">
                       <span>Showing all {mediaLibrary.length} library items for optional re-categorization.</span>
@@ -753,122 +1672,20 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
                       </button>
                     </div>
                   )}
-                  {filteredUncategorized.map((item) => {
-                    const missingSyn = isMediaMissingSynopsis(item);
-                    const missingArt = isMediaMissingArtwork(item);
-                    const missingGen = isMediaMissingGenres(item);
-                    const displayPath = item.folderPath || item.recommendedFolderStructure || item.path;
-
-                    return (
-                      <div
-                        key={item.id}
-                        className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3 rounded-xl bg-slate-900/90 hover:bg-slate-850 border border-slate-800 hover:border-slate-700 transition"
-                      >
-                        {/* Media Item Info */}
-                        <div className="flex items-center gap-3 min-w-0">
-                          {/* Thumbnail / Artwork Placeholder */}
-                          <div className="w-11 h-14 rounded-lg bg-slate-950 border border-slate-800 shrink-0 overflow-hidden flex items-center justify-center relative">
-                            {item.posterUrl && !missingArt ? (
-                              <img
-                                src={item.posterUrl}
-                                alt={item.title}
-                                className="w-full h-full object-cover"
-                                referrerPolicy="no-referrer"
-                              />
-                            ) : (
-                              <div className="flex flex-col items-center justify-center text-slate-600">
-                                <ImageOff className="w-4 h-4 text-amber-500/70 mb-0.5" />
-                                <span className="text-[8px] font-mono">No Art</span>
-                              </div>
-                            )}
-                          </div>
-
-                          <div className="min-w-0 space-y-1">
-                            <div className="flex items-center gap-2 flex-wrap">
-                              <span className="text-xs font-bold text-white truncate max-w-xs sm:max-w-sm">
-                                {item.title}
-                              </span>
-                              {item.year && (
-                                <span className="text-[10px] text-slate-400 font-mono">
-                                  ({item.year})
-                                </span>
-                              )}
-                              <span className={`px-1.5 py-0.2 rounded text-[9px] font-semibold uppercase ${
-                                item.type === 'series'
-                                  ? 'bg-purple-950 text-purple-300 border border-purple-800/60'
-                                  : item.type === 'album'
-                                  ? 'bg-emerald-950 text-emerald-300 border border-emerald-800/60'
-                                  : 'bg-cyan-950 text-cyan-300 border border-cyan-800/60'
-                              }`}>
-                                {item.type}
-                              </span>
-                            </div>
-
-                            {/* Defect Badges */}
-                            <div className="flex items-center gap-1.5 flex-wrap">
-                              {missingGen && (
-                                <span className="px-1.5 py-0.5 rounded text-[10px] bg-indigo-950/80 border border-indigo-800/70 text-indigo-300 flex items-center gap-1 font-medium">
-                                  <Tag className="w-3 h-3" />
-                                  <span>Needs Genres</span>
-                                </span>
-                              )}
-                              {missingSyn && (
-                                <span className="px-1.5 py-0.5 rounded text-[10px] bg-red-950/80 border border-red-800/70 text-red-300 flex items-center gap-1 font-medium">
-                                  <FileQuestion className="w-3 h-3" />
-                                  <span>Missing Synopsis</span>
-                                </span>
-                              )}
-                              {missingArt && (
-                                <span className="px-1.5 py-0.5 rounded text-[10px] bg-amber-950/80 border border-amber-800/70 text-amber-300 flex items-center gap-1 font-medium">
-                                  <ImageOff className="w-3 h-3" />
-                                  <span>Missing Artwork</span>
-                                </span>
-                              )}
-                              {displayPath && (
-                                <span className="text-[10px] font-mono text-slate-500 truncate max-w-[220px] hidden md:inline" title={displayPath}>
-                                  {displayPath}
-                                </span>
-                              )}
-                            </div>
-                          </div>
-                        </div>
-
-                        {/* One-Click Action Buttons */}
-                        <div className="flex items-center gap-2 shrink-0 pt-1 sm:pt-0">
-                          {/* 1. One-Click Re-Categorization flow */}
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setActiveSourceItem(item);
-                              setActiveTabFilter('search');
-                              setQuery(item.title);
-                              setMediaType(item.type);
-                              if (item.year) setYearHint(item.year.toString());
-                              handleSearch(item.title, item.type);
-                            }}
-                            className="px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-bold transition flex items-center gap-1.5 shadow-xs cursor-pointer"
-                            title="One-click AI Web Search & Categorize"
-                          >
-                            <Sparkles className="w-3.5 h-3.5" />
-                            <span>Web Categorize</span>
-                          </button>
-
-                          {/* 2. One-Click Manual Match flow */}
-                          {onOpenManualMatch && (
-                            <button
-                              type="button"
-                              onClick={() => onOpenManualMatch(item)}
-                              className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 hover:text-white text-[11px] font-semibold transition border border-slate-700 flex items-center gap-1 cursor-pointer"
-                              title="Manual TMDB Match & AI Synopsis"
-                            >
-                              <Tag className="w-3.5 h-3.5 text-amber-400" />
-                              <span>Manual Match</span>
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })}
+                  <List<UncategorizedRowExtraProps>
+                    listRef={uncatListRef}
+                    rowCount={filteredUncategorized.length}
+                    rowHeight={dynamicUncatRowHeight}
+                    rowComponent={UncategorizedMediaRow}
+                    rowProps={uncatRowProps}
+                    rowKey={getUncatRowKey}
+                    defaultHeight={400}
+                    overscanCount={5}
+                    style={{
+                      height: Math.min(420, Math.max(108, filteredUncategorized.length * 88)),
+                      width: '100%',
+                    }}
+                  />
                 </div>
               )}
             </div>
@@ -877,22 +1694,41 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
           {/* TAB 2: WEB SEARCH & CATEGORIZE VIEW */}
           {activeTabFilter === 'search' && (
             <>
-              {/* Reminder banner for uncategorized media if any */}
-              {incompleteItems.length > 0 && (
+              {/* Reminder banner for uncategorized media or unimported unsorted folders */}
+              {incompleteItems.length > 0 ? (
                 <div className="bg-amber-950/20 border border-amber-800/40 rounded-xl p-3 flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2 text-xs font-semibold text-amber-300">
                     <span className="w-2 h-2 rounded-full bg-amber-400 animate-pulse" />
-                    <span>{incompleteItems.length} library item(s) currently lack a synopsis or artwork</span>
+                    <span>
+                      {incompleteItems.length} library item(s) need categorization
+                      {unsortedPathCount > 0 ? ` (${unsortedPathCount} in Unsorted/Staging paths)` : ''}
+                    </span>
                   </div>
                   <button
                     type="button"
-                    onClick={() => setActiveTabFilter('uncategorized')}
+                    onClick={() => handleSwitchTab('uncategorized')}
                     className="px-2.5 py-1 rounded-md bg-amber-900/60 hover:bg-amber-800/80 border border-amber-700/60 text-amber-200 text-xs font-bold transition cursor-pointer"
                   >
                     View Uncategorized Media →
                   </button>
                 </div>
-              )}
+              ) : unimportedUnsorted.fileNodes.length > 0 ? (
+                <div className="bg-orange-950/25 border border-orange-700/40 rounded-xl p-3 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs font-semibold text-orange-300">
+                    <FolderOpen className="w-4 h-4 text-orange-400 shrink-0" />
+                    <span>
+                      0 uncategorized in library, but {unimportedUnsorted.fileNodes.length} unimported file(s) found in Unsorted / Staging folders
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleSwitchTab('uncategorized')}
+                    className="px-2.5 py-1 rounded-md bg-orange-900/60 hover:bg-orange-800/80 border border-orange-700/60 text-orange-200 text-xs font-bold transition cursor-pointer"
+                  >
+                    Inspect Unsorted →
+                  </button>
+                </div>
+              ) : null}
 
               {/* Search Inputs */}
           <form
@@ -955,27 +1791,27 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
               </div>
             </div>
 
-            {/* Preset Suggestions */}
-            <div className="flex flex-wrap items-center gap-1.5 text-xs pt-1">
-              <span className="text-slate-400 text-[11px] font-medium flex items-center gap-1">
+            {/* Virtualized Preset Suggestions Strip */}
+            <div className="flex items-center gap-2 text-xs pt-1">
+              <span className="text-slate-400 text-[11px] font-medium flex items-center gap-1 shrink-0">
                 <Compass className="w-3.5 h-3.5 text-indigo-400" />
                 <span>Try:</span>
               </span>
-              {POPULAR_SEARCH_PRESETS.map((preset) => (
-                <button
-                  key={preset.name}
-                  type="button"
-                  onClick={() => {
-                    setQuery(preset.name);
-                    setMediaType(preset.type as any);
-                    handleSearch(preset.name, preset.type as any);
-                  }}
-                  className="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-300 hover:text-white border border-slate-800 text-[11px] font-medium transition cursor-pointer flex items-center gap-1"
-                >
-                  <span>{preset.name}</span>
-                  <span className="text-[10px] text-indigo-400 opacity-80">({preset.category})</span>
-                </button>
-              ))}
+              <div className="flex-1 min-w-0" data-virtualized-presets="true">
+                <Grid<PresetNavCellExtraProps>
+                  columnCount={POPULAR_SEARCH_PRESETS.length}
+                  columnWidth={getPresetColWidth}
+                  columnKey={getPresetColKey}
+                  rowCount={1}
+                  rowHeight={30}
+                  cellComponent={PresetNavCell}
+                  cellProps={presetCellProps}
+                  defaultHeight={36}
+                  defaultWidth={560}
+                  overscanCount={3}
+                  style={{ height: 36, width: '100%' }}
+                />
+              </div>
             </div>
           </form>
 
@@ -1151,7 +1987,7 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
         </div>
         {/* Diagnostic Logs Panel Drawer */}
         {showLogsPanel && (
-          <div className="bg-slate-950 border-t border-slate-800 p-4 max-h-60 overflow-y-auto shrink-0 font-mono text-xs">
+          <div className="bg-slate-950 border-t border-slate-800 p-4 max-h-72 overflow-y-auto shrink-0 font-mono text-xs">
             <div className="flex items-center justify-between mb-3 pb-2 border-b border-slate-800">
               <div className="flex items-center gap-2 text-amber-400 font-bold">
                 <FileCode className="w-4 h-4" />
@@ -1172,14 +2008,14 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
                 <button
                   type="button"
                   onClick={() => setApiLogs([])}
-                  className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 text-[10px]"
+                  className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 text-[10px] cursor-pointer"
                 >
                   Clear Logs
                 </button>
                 <button
                   type="button"
                   onClick={() => setShowLogsPanel(false)}
-                  className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 text-[10px]"
+                  className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 text-[10px] cursor-pointer"
                 >
                   Close Logs
                 </button>
@@ -1188,50 +2024,21 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
             {apiLogs.length === 0 ? (
               <p className="text-slate-500 italic py-2 text-center">No API requests recorded yet. Perform a search or categorize media to view network traces.</p>
             ) : (
-              <div className="space-y-3">
-                {apiLogs.map((log) => (
-                  <div key={log.id} className="p-3 bg-slate-900 border border-slate-800 rounded-lg space-y-1.5">
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-2">
-                        <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${log.method === 'POST' ? 'bg-indigo-950 text-indigo-300' : 'bg-emerald-950 text-emerald-300'}`}>
-                          {log.method}
-                        </span>
-                        <span className="text-slate-200 font-bold">{log.url}</span>
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${log.status >= 200 && log.status < 300 ? 'bg-emerald-950 text-emerald-400' : 'bg-rose-950 text-rose-400'}`}>
-                          {log.status} {log.statusText}
-                        </span>
-                        <span className="text-slate-500 text-[10px]">{log.timestamp.split('T')[1]?.slice(0, 8)}</span>
-                      </div>
-                    </div>
-                    {log.requestBody && (
-                      <div className="text-[11px] text-slate-400">
-                        <strong className="text-indigo-400">Payload:</strong> {JSON.stringify(log.requestBody)}
-                      </div>
-                    )}
-                    {log.headers && Object.keys(log.headers).length > 0 && (
-                      <div className="text-[10px] text-slate-400 bg-slate-950/60 p-1.5 rounded">
-                        <span className="text-cyan-400 font-bold">Response Headers:</span> {JSON.stringify(log.headers)}
-                      </div>
-                    )}
-                    {log.responseBody && (
-                      <div className="text-[11px] text-slate-300 bg-slate-950 p-2 rounded max-h-32 overflow-y-auto">
-                        <strong className="text-emerald-400">Response Body:</strong> <pre className="whitespace-pre-wrap">{typeof log.responseBody === 'string' ? log.responseBody : JSON.stringify(log.responseBody, null, 2)}</pre>
-                      </div>
-                    )}
-                    {log.error && (
-                      <div className="text-[11px] text-rose-400">
-                        <strong>Error:</strong> {log.error}
-                      </div>
-                    )}
-                  </div>
-                ))}
-              </div>
+              <List<ApiLogRowExtraProps>
+                rowCount={apiLogs.length}
+                rowHeight={dynamicApiLogRowHeight}
+                rowComponent={ApiLogRow}
+                rowProps={apiLogRowProps}
+                rowKey={getApiLogRowKey}
+                defaultHeight={200}
+                overscanCount={4}
+                style={{ height: Math.min(220, Math.max(96, apiLogs.length * 124)), width: '100%' }}
+              />
             )}
           </div>
         )}
       </div>
     </div>
+    </Profiler>
   );
-};
+});

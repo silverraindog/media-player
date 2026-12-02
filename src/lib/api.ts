@@ -1,14 +1,31 @@
 import { invoke } from '@tauri-apps/api/tauri';
 import { localDbFallback } from '../utils/localDatabaseFallback';
+import { applyVaultStatePatch, isVaultStatePatch } from '../utils/vaultStateDiff';
 
-export const isTauri = typeof window !== 'undefined' && Boolean((window as any).__TAURI__ || (window as any).__TAURI_IPC__);
+export const isTauri = typeof window !== 'undefined' && Boolean(
+  (window as any).__TAURI__ ||
+  (window as any).__TAURI_IPC__ ||
+  window.location.protocol === 'tauri:' ||
+  window.location.origin.includes('tauri.localhost')
+);
+
+export function resolveBackendUrl(endpoint: string): string {
+  if (!endpoint || !endpoint.startsWith('/')) return endpoint;
+  if (
+    typeof window !== 'undefined' &&
+    (isTauri || window.location.origin.includes('localhost:1420'))
+  ) {
+    const backendPort = (window as any).__EXPRESS_PORT__ || 3000;
+    return `http://localhost:${backendPort}${endpoint}`;
+  }
+  return endpoint;
+}
 
 export async function apiCall<T>(endpoint: string, options: any = {}): Promise<T> {
   if (isTauri) {
     // Never intercept streaming media endpoints with native database commands
     if (endpoint.startsWith('/api/media/stream') || endpoint.startsWith('/api/samba/stream') || endpoint.includes('/stream')) {
-      const backendPort = (window as any).__EXPRESS_PORT__ || 3000;
-      const url = endpoint.startsWith('/') ? `http://localhost:${backendPort}${endpoint}` : endpoint;
+      const url = resolveBackendUrl(endpoint);
       return window.fetch(url, options).then((r) => r.json()) as any;
     }
 
@@ -90,8 +107,41 @@ export async function apiCall<T>(endpoint: string, options: any = {}): Promise<T
       } catch {}
       return { success: false, hasSavedState: false, state: null } as any;
     }
-    if (endpoint === '/api/vault/state' && options.method === 'POST') {
-      const bodyStr = typeof options.body === 'string' ? options.body : JSON.stringify(options.body);
+    if (endpoint === '/api/vault/state' && (options.method === 'POST' || options.method === 'PATCH')) {
+      const incomingObj =
+        typeof options.body === 'string'
+          ? (() => {
+              try {
+                return JSON.parse(options.body);
+              } catch {
+                return null;
+              }
+            })()
+          : options.body;
+
+      let stateToPersist = incomingObj;
+      if (incomingObj && (options.method === 'PATCH' || isVaultStatePatch(incomingObj))) {
+        let existingState: any = null;
+        try {
+          const local = localStorage.getItem('sambavault_persistent_vault_state');
+          if (local) existingState = JSON.parse(local);
+        } catch {}
+        if (!existingState) {
+          const diskJson = await invoke<string | null>('get_vault_state').catch(() => null);
+          if (diskJson) {
+            try {
+              existingState = JSON.parse(diskJson);
+            } catch {}
+          }
+        }
+        stateToPersist = applyVaultStatePatch(existingState, incomingObj);
+      }
+
+      const bodyStr = stateToPersist
+        ? JSON.stringify(stateToPersist)
+        : typeof options.body === 'string'
+          ? options.body
+          : JSON.stringify(options.body);
       try {
         localStorage.setItem('sambavault_persistent_vault_state', bodyStr);
       } catch {}

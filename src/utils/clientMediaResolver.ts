@@ -136,77 +136,109 @@ function stripHtml(html: string): string {
   return html.replace(/<[^>]*>/g, '').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').trim();
 }
 
+const TVMAZE_CACHE_TTL_MS = 15 * 60 * 1000;
+const TVMAZE_MAX_CACHE_ENTRIES = 50;
+const tvmazeCache = new Map<string, { data: Partial<MediaMetadata> | null; expiresAt: number }>();
+const tvmazeInFlight = new Map<string, Promise<Partial<MediaMetadata> | null>>();
+
 /**
  * Fetch television show metadata directly from TVMaze's public, CORS-open API.
  */
 async function fetchFromTVMaze(cleanTitle: string): Promise<Partial<MediaMetadata> | null> {
-  try {
-    const url = `https://api.tvmaze.com/singlesearch/shows?q=${encodeURIComponent(cleanTitle)}&embed=episodes`;
-    const res = await fetch(url);
-    if (!res.ok) return null;
-    const data = await res.json();
-    if (!data || !data.name) return null;
-
-    const premieredYear = data.premiered ? parseInt(data.premiered.substring(0, 4), 10) : 2024;
-    const poster = data.image?.original || data.image?.medium || '';
-    const overview = stripHtml(data.summary || '');
-    const genres = Array.isArray(data.genres) && data.genres.length > 0 ? data.genres : ['Drama'];
-    const rating = typeof data.rating?.average === 'number' ? data.rating.average : 8.2;
-
-    // Parse episodes and group by season
-    const rawEpisodes = data._embedded?.episodes || [];
-    const seasonsMap: Record<number, SeasonMetadata> = {};
-
-    for (const ep of rawEpisodes) {
-      const sNum = ep.season || 1;
-      if (!seasonsMap[sNum]) {
-        seasonsMap[sNum] = {
-          seasonNumber: sNum,
-          name: `Season ${sNum}`,
-          episodeCount: 0,
-          episodes: [],
-        };
-      }
-      seasonsMap[sNum].episodeCount++;
-      seasonsMap[sNum].episodes.push({
-        episodeNumber: ep.number || seasonsMap[sNum].episodeCount,
-        seasonNumber: sNum,
-        title: ep.name || `Episode ${ep.number}`,
-        airDate: ep.airdate || data.premiered || '',
-        plot: stripHtml(ep.summary || ''),
-        rating: typeof ep.rating?.average === 'number' ? ep.rating.average : rating,
-      });
-    }
-
-    const seasons = Object.values(seasonsMap);
-
-    return {
-      title: data.name,
-      originalTitle: data.name,
-      type: 'series',
-      year: premieredYear,
-      premiered: data.premiered || `${premieredYear}-01-01`,
-      genres,
-      overview: overview || `Official synopsis for television series ${data.name}.`,
-      rating,
-      posterUrl: poster,
-      studio: data.network?.name || data.webChannel?.name || 'Television Production',
-      country: data.network?.country?.name || 'United States',
-      language: data.language || 'English',
-      seasons: seasons.length > 0 ? seasons : undefined,
-      recommendedFolderStructure: `series/${data.name} (${premieredYear})/`,
-      recommendedFilenames: [
-        `${data.name} - S01E01.mkv`,
-        'tvshow.nfo',
-        'poster.jpg',
-        'fanart.jpg',
-      ],
-      source: 'tvmaze-direct',
-    };
-  } catch (err) {
-    console.warn('TVMaze client fetch error:', err);
-    return null;
+  const key = cleanTitle.toLowerCase();
+  const cached = tvmazeCache.get(key);
+  if (cached && cached.expiresAt > Date.now()) {
+    tvmazeCache.delete(key);
+    tvmazeCache.set(key, cached);
+    return cached.data;
   }
+  if (cached) tvmazeCache.delete(key);
+
+  const pending = tvmazeInFlight.get(key);
+  if (pending) return pending;
+
+  const task = (async (): Promise<Partial<MediaMetadata> | null> => {
+    try {
+      const url = `https://api.tvmaze.com/singlesearch/shows?q=${encodeURIComponent(cleanTitle)}&embed=episodes`;
+      const res = await fetch(url);
+      if (!res.ok) return null;
+      const data = await res.json();
+      if (!data || !data.name) return null;
+
+      const premieredYear = data.premiered ? parseInt(data.premiered.substring(0, 4), 10) : 2024;
+      const poster = data.image?.original || data.image?.medium || '';
+      const overview = stripHtml(data.summary || '');
+      const genres = Array.isArray(data.genres) && data.genres.length > 0 ? data.genres : ['Drama'];
+      const rating = typeof data.rating?.average === 'number' ? data.rating.average : 8.2;
+
+      // Parse episodes and group by season
+      const rawEpisodes = data._embedded?.episodes || [];
+      const seasonsMap: Record<number, SeasonMetadata> = {};
+
+      for (const ep of rawEpisodes) {
+        const sNum = ep.season || 1;
+        if (!seasonsMap[sNum]) {
+          seasonsMap[sNum] = {
+            seasonNumber: sNum,
+            name: `Season ${sNum}`,
+            episodeCount: 0,
+            episodes: [],
+          };
+        }
+        seasonsMap[sNum].episodeCount++;
+        const epSummary = stripHtml(ep.summary || '');
+        seasonsMap[sNum].episodes.push({
+          episodeNumber: ep.number || seasonsMap[sNum].episodeCount,
+          seasonNumber: sNum,
+          title: ep.name || `Episode ${ep.number}`,
+          airDate: ep.airdate || data.premiered || '',
+          plot: epSummary.length > 260 ? `${epSummary.slice(0, 257)}...` : epSummary,
+          rating: typeof ep.rating?.average === 'number' ? ep.rating.average : rating,
+        });
+      }
+
+      const seasons = Object.values(seasonsMap);
+
+      const resolved: Partial<MediaMetadata> = {
+        title: data.name,
+        originalTitle: data.name,
+        type: 'series',
+        year: premieredYear,
+        premiered: data.premiered || `${premieredYear}-01-01`,
+        genres,
+        overview: overview || `Official synopsis for television series ${data.name}.`,
+        rating,
+        posterUrl: poster,
+        studio: data.network?.name || data.webChannel?.name || 'Television Production',
+        country: data.network?.country?.name || 'United States',
+        language: data.language || 'English',
+        seasons: seasons.length > 0 ? seasons : undefined,
+        recommendedFolderStructure: `series/${data.name} (${premieredYear})/`,
+        recommendedFilenames: [
+          `${data.name} - S01E01.mkv`,
+          'tvshow.nfo',
+          'poster.jpg',
+          'fanart.jpg',
+        ],
+        source: 'tvmaze-direct',
+      };
+
+      if (tvmazeCache.size >= TVMAZE_MAX_CACHE_ENTRIES) {
+        const oldest = tvmazeCache.keys().next().value;
+        if (oldest !== undefined) tvmazeCache.delete(oldest);
+      }
+      tvmazeCache.set(key, { data: resolved, expiresAt: Date.now() + TVMAZE_CACHE_TTL_MS });
+      return resolved;
+    } catch (err) {
+      console.warn('TVMaze client fetch error:', err);
+      return null;
+    } finally {
+      tvmazeInFlight.delete(key);
+    }
+  })();
+
+  tvmazeInFlight.set(key, task);
+  return task;
 }
 
 /**

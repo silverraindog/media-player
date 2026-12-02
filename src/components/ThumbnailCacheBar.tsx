@@ -42,9 +42,10 @@ export const ThumbnailCacheBar: React.FC<ThumbnailCacheBarProps> = ({
     setIsPrewarming(true);
     setLastActionMessage('Scanning share & caching thumbnails...');
     try {
-      const result = thumbnailStorage.prewarmSambaTree(sambaTree);
+      const result = await thumbnailStorage.prewarmSambaTree(sambaTree);
+      const updatedStats = thumbnailStorage.getStats();
       setLastActionMessage(
-        `Pre-warmed ${result.cached} media thumbnails (${stats.totalCached} total in storage layer)`
+        `Pre-warmed ${result.cached} media thumbnails (${updatedStats.totalCached} total in storage layer)`
       );
       setTimeout(() => setLastActionMessage(null), 4000);
     } catch (e) {

@@ -170,6 +170,26 @@ jobs:
           node scripts/download-ffmpeg.cjs
 
       - name: Build and Release Desktop App
+        id: release
+        continue-on-error: ${{ matrix.platform == 'macos' }}
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          projectPath: "./"
+          tagName: ${{ needs.determine-version.outputs.release_tag }}
+          releaseName: 'SambaVault ${{ needs.determine-version.outputs.release_tag }}'
+          releaseBody: ${{ steps.notes.outputs.release_notes }}
+          releaseDraft: false
+          prerelease: false
+
+      - name: Clean Bundles Before Retry
+        if: matrix.platform == 'macos' && steps.release.outcome == 'failure'
+        shell: bash
+        run: rm -rf src-tauri/target/release/bundle
+
+      - name: Retry Build and Release Desktop App
+        if: matrix.platform == 'macos' && steps.release.outcome == 'failure'
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

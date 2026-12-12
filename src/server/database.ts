@@ -865,11 +865,41 @@ export async function getMediaByTypeFromDb(type: string): Promise<MediaItemDb[]>
   return getAllMediaFromDb();
 }
 
+const REQUIRED_MEDIA_INDEXES = [
+  'idx_media_items_title',
+  'idx_media_items_type',
+  'idx_media_items_title_nocase',
+  'idx_media_items_type_title',
+  'idx_media_items_updated_at',
+];
+let cachedMediaIndexes: string[] | null = null;
+const MAX_PLAYBACK_SETTINGS_CACHE = 200;
+const lastPlaybackSettingsCache = new Map<string, { subtitleOffsetMs: number; lastWatchedSeconds: number }>();
+
 export async function ensureMediaLibraryIndexes(): Promise<{
   success: boolean;
   indexes: string[];
 }> {
+  if (cachedMediaIndexes && dbInstance) {
+    return { success: true, indexes: cachedMediaIndexes };
+  }
   const db = await getDatabase();
+  const readIndexes = () => {
+    const idxRes = db.exec(
+      `SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'media_items' ORDER BY name`
+    );
+    return idxRes.length > 0 ? idxRes[0].values.map((row) => String(row[0] ?? '')).filter(Boolean) : [];
+  };
+
+  const existing = readIndexes();
+  const existingSet = new Set(existing);
+  const missingAny = REQUIRED_MEDIA_INDEXES.some((name) => !existingSet.has(name));
+
+  if (!missingAny) {
+    cachedMediaIndexes = existing;
+    return { success: true, indexes: existing };
+  }
+
   db.run(`
     CREATE INDEX IF NOT EXISTS idx_media_items_title ON media_items(title);
     CREATE INDEX IF NOT EXISTS idx_media_items_type ON media_items(media_type);
@@ -877,11 +907,8 @@ export async function ensureMediaLibraryIndexes(): Promise<{
     CREATE INDEX IF NOT EXISTS idx_media_items_type_title ON media_items(media_type, title COLLATE NOCASE);
     CREATE INDEX IF NOT EXISTS idx_media_items_updated_at ON media_items(updated_at DESC);
   `);
-  const idxRes = db.exec(
-    `SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'media_items' ORDER BY name`
-  );
-  const indexes =
-    idxRes.length > 0 ? idxRes[0].values.map((row) => String(row[0] ?? '')).filter(Boolean) : [];
+  const indexes = readIndexes();
+  cachedMediaIndexes = indexes;
   persistDbToDisk();
   return { success: true, indexes };
 }
@@ -2300,12 +2327,46 @@ export async function getMediaPlaybackSettings(mediaId: string) {
 }
 
 export async function saveMediaPlaybackSettings(mediaId: string, subtitleOffsetMs: number, lastWatchedSeconds: number) {
+  const normalizedOffset = Number.isFinite(subtitleOffsetMs) ? Math.round(subtitleOffsetMs) : 0;
+  const normalizedSeconds = Number.isFinite(lastWatchedSeconds) ? Math.floor(lastWatchedSeconds) : 0;
+  const cached = lastPlaybackSettingsCache.get(mediaId);
+  if (
+    cached &&
+    cached.subtitleOffsetMs === normalizedOffset &&
+    cached.lastWatchedSeconds === normalizedSeconds
+  ) {
+    return;
+  }
+
   const db = await getDatabase();
+  if (!cached) {
+    const existing = db.exec(
+      "SELECT subtitle_offset_ms, last_watched_seconds FROM media_playback_settings WHERE media_id = ?",
+      [mediaId]
+    );
+    if (existing.length > 0 && existing[0].values.length > 0) {
+      const [prevOffset, prevSeconds] = existing[0].values[0];
+      if (Number(prevOffset) === normalizedOffset && Number(prevSeconds) === normalizedSeconds) {
+        if (lastPlaybackSettingsCache.size >= MAX_PLAYBACK_SETTINGS_CACHE) {
+          const oldest = lastPlaybackSettingsCache.keys().next().value;
+          if (oldest !== undefined) lastPlaybackSettingsCache.delete(oldest);
+        }
+        lastPlaybackSettingsCache.set(mediaId, { subtitleOffsetMs: normalizedOffset, lastWatchedSeconds: normalizedSeconds });
+        return;
+      }
+    }
+  }
+
   db.run(
     `INSERT OR REPLACE INTO media_playback_settings (media_id, subtitle_offset_ms, last_watched_seconds, last_watched_at)
      VALUES (?, ?, ?, datetime('now'))`,
-    [mediaId, subtitleOffsetMs, lastWatchedSeconds]
+    [mediaId, normalizedOffset, normalizedSeconds]
   );
+  if (lastPlaybackSettingsCache.size >= MAX_PLAYBACK_SETTINGS_CACHE) {
+    const oldest = lastPlaybackSettingsCache.keys().next().value;
+    if (oldest !== undefined) lastPlaybackSettingsCache.delete(oldest);
+  }
+  lastPlaybackSettingsCache.set(mediaId, { subtitleOffsetMs: normalizedOffset, lastWatchedSeconds: normalizedSeconds });
   persistDbToDisk();
 }
 
@@ -2709,6 +2770,8 @@ export async function hardResetAndDeleteDatabaseFiles(): Promise<{
       console.warn('Error closing SQLite DB instance:', e);
     }
     dbInstance = null;
+    cachedMediaIndexes = null;
+    lastPlaybackSettingsCache.clear();
   }
 
   if (persistTimer) {

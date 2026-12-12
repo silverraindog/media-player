@@ -40,6 +40,7 @@ function buildFallbackSvgDataUrl(title: string, color: string): string {
 // In-memory tiered thumbnail metadata cache storage implementation
 class ThumbnailStorage {
   private _cache: Map<string, ThumbnailMetadata> = new Map();
+  private _storageSizeBytes = 0;
   private _listeners: Set<StorageCallback> = new Set();
   private _stats: ThumbnailCacheStats = {
     totalCached: 0,
@@ -55,8 +56,6 @@ class ThumbnailStorage {
   };
 
   public getStats(): ThumbnailCacheStats {
-    const items = Array.from(this._cache.values());
-    const totalBytes = items.reduce((sum, item) => sum + (item.fileSizeBytes || 0), 0);
     const totalRequests = this._stats.hitCount + this._stats.missCount;
     const hitRatio = totalRequests > 0 ? Math.min(1, this._stats.hitCount / totalRequests) : 1;
 
@@ -65,7 +64,7 @@ class ThumbnailStorage {
       totalCached: this._cache.size,
       memoryTierCount: this._cache.size,
       localTierCount: this._cache.size,
-      storageSizeBytes: totalBytes,
+      storageSizeBytes: this._storageSizeBytes,
       hitRatio,
     };
   }
@@ -91,7 +90,12 @@ class ThumbnailStorage {
 
   public get(pathOrId: string): ThumbnailMetadata | undefined {
     if (!pathOrId) return undefined;
-    return this._cache.get(pathOrId);
+    const existing = this._cache.get(pathOrId);
+    if (existing) {
+      this._cache.delete(pathOrId);
+      this._cache.set(pathOrId, existing);
+    }
+    return existing;
   }
 
   public resolveForNode(node: SambaShareNode, parentPath = ''): ThumbnailMetadata {
@@ -101,6 +105,8 @@ class ThumbnailStorage {
     if (existing) {
       existing.hitCount += 1;
       existing.lastAccessedAt = Date.now();
+      this._cache.delete(mediaPath);
+      this._cache.set(mediaPath, existing);
       this._stats.hitCount += 1;
       return existing;
     }
@@ -166,11 +172,20 @@ class ThumbnailStorage {
     if (this._cache.size >= 2500) {
       const oldestKey = this._cache.keys().next().value;
       if (oldestKey !== undefined) {
+        const evicted = this._cache.get(oldestKey);
         this._cache.delete(oldestKey);
+        if (evicted) {
+          this._storageSizeBytes = Math.max(0, this._storageSizeBytes - (evicted.fileSizeBytes || 0));
+        }
       }
     }
 
+    const previous = this._cache.get(mediaPath);
+    if (previous) {
+      this._storageSizeBytes = Math.max(0, this._storageSizeBytes - (previous.fileSizeBytes || 0));
+    }
     this._cache.set(mediaPath, metadata);
+    this._storageSizeBytes += metadata.fileSizeBytes || 0;
     this._updateStats();
     return metadata;
   }
@@ -218,6 +233,7 @@ class ThumbnailStorage {
   public clearCache(): Promise<void> {
     return new Promise((resolve) => {
       this._cache.clear();
+      this._storageSizeBytes = 0;
       this._stats.totalCached = 0;
       this._stats.hitCount = 0;
       this._stats.missCount = 0;
@@ -236,14 +252,10 @@ class ThumbnailStorage {
   }
 
   private _updateStats(): void {
-    const items = Array.from(this._cache.values());
     this._stats.totalCached = this._cache.size;
     this._stats.memoryTierCount = this._cache.size;
     this._stats.localTierCount = this._cache.size;
-    this._stats.storageSizeBytes = items.reduce(
-      (sum, item) => sum + (item.fileSizeBytes || 0),
-      0
-    );
+    this._stats.storageSizeBytes = this._storageSizeBytes;
   }
 
   public setStat(

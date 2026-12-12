@@ -3,7 +3,7 @@ import path from 'path';
 import fs from 'fs';
 import os from 'os';
 import { spawn, spawnSync } from 'child_process';
-import { pipeline, Transform } from 'stream';
+import { pipeline, Readable, Transform } from 'stream';
 import crypto, { randomUUID } from 'crypto';
 import dotenv from 'dotenv';
 import net from 'net';
@@ -152,13 +152,27 @@ app.use('/api', (req: Request, res: Response, next) => {
   }
   const origJson = res.json.bind(res);
   res.json = ((body: any) => {
+    if (res.headersSent) {
+      return res;
+    }
     const jsonStr = JSON.stringify(body);
-    if (jsonStr.length < 2048 || res.headersSent) {
+    if (typeof jsonStr !== 'string') {
       return origJson(body);
     }
+    const sendPlainJson = () => {
+      if (res.headersSent) return;
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.send(jsonStr);
+    };
+    if (jsonStr.length < 2048) {
+      sendPlainJson();
+      return res;
+    }
     zlib.gzip(jsonStr, { level: 4 }, (err, compressed) => {
-      if (err || res.headersSent) {
-        return origJson(body);
+      if (res.headersSent) return;
+      if (err) {
+        sendPlainJson();
+        return;
       }
       res.setHeader('Content-Encoding', 'gzip');
       res.setHeader('Content-Type', 'application/json; charset=utf-8');
@@ -790,8 +804,18 @@ app.get('/api/media/image-proxy', async (req: Request, res: Response) => {
     }
   }
 
+  const MAX_IMAGE_PROXY_BYTES = 20 * 1024 * 1024; // 20 MB cap
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 15000);
+  timeout.unref();
+  const onClientClose = () => {
+    if (!res.writableEnded) controller.abort();
+  };
+  req.once('close', onClientClose);
+
   try {
     const response = await fetch(imageUrl, {
+      signal: controller.signal,
       headers: {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
         'Accept': 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8',
@@ -803,15 +827,65 @@ app.get('/api/media/image-proxy', async (req: Request, res: Response) => {
       return res.status(response.status).json({ error: `Failed to fetch image: ${response.statusText}` });
     }
 
-    const contentType = response.headers.get('content-type') || 'image/jpeg';
-    const buffer = await response.arrayBuffer();
+    const declaredLength = Number(response.headers.get('content-length') || 0);
+    if (declaredLength > MAX_IMAGE_PROXY_BYTES) {
+      controller.abort();
+      return res.status(413).json({ error: 'Remote image exceeds maximum allowed proxy size (20 MB)' });
+    }
 
+    const contentType = response.headers.get('content-type') || 'image/jpeg';
     res.setHeader('Content-Type', contentType);
+    if (declaredLength > 0) {
+      res.setHeader('Content-Length', String(declaredLength));
+    }
     res.setHeader('Cache-Control', 'public, max-age=86400');
-    return res.send(Buffer.from(buffer));
+
+    if (!response.body) {
+      return res.end();
+    }
+
+    let streamedBytes = 0;
+    const limiter = new Transform({
+      transform(chunk, _encoding, callback) {
+        streamedBytes += chunk.length;
+        if (streamedBytes > MAX_IMAGE_PROXY_BYTES) {
+          controller.abort();
+          callback(new Error('IMAGE_TOO_LARGE'));
+          return;
+        }
+        callback(null, chunk);
+      },
+    });
+
+    const nodeStream = Readable.fromWeb(response.body as any);
+    await new Promise<void>((resolve, reject) => {
+      pipeline(nodeStream, limiter, res, (err) => {
+        if (err) reject(err);
+        else resolve();
+      });
+    });
+    return;
   } catch (err: any) {
-    console.error('Image proxy error:', err);
-    return res.status(500).json({ error: 'Failed to proxy image', details: err?.message });
+    if (err?.name === 'AbortError' && req.destroyed) {
+      return;
+    }
+    if (!res.headersSent) {
+      if (err?.message === 'IMAGE_TOO_LARGE') {
+        return res.status(413).json({ error: 'Remote image exceeds maximum allowed proxy size (20 MB)' });
+      }
+      if (err?.name === 'AbortError') {
+        return res.status(504).json({ error: 'Timed out fetching remote image' });
+      }
+      console.error('Image proxy error:', err);
+      return res.status(500).json({ error: 'Failed to proxy image', details: err?.message });
+    }
+    if (!res.writableEnded) {
+      res.destroy();
+    }
+    return;
+  } finally {
+    clearTimeout(timeout);
+    req.off('close', onClientClose);
   }
 });
 
@@ -6292,14 +6366,30 @@ app.get('/api/samba/stream', async (req: Request, res: Response) => {
   }
 });
 
-type TranscodeJob = { inputPath?: string; inputUrl?: string; timer?: NodeJS.Timeout };
+type TranscodeJob = { inputPath?: string; inputUrl?: string; cleanupInput?: boolean; timer?: NodeJS.Timeout };
+const MAX_TRANSCODE_JOBS = 100;
 const transcodeJobs = new Map<string, TranscodeJob>();
 
+function evictTranscodeJob(token: string) {
+  const existing = transcodeJobs.get(token);
+  if (!existing) return;
+  if (existing.timer) clearTimeout(existing.timer);
+  transcodeJobs.delete(token);
+  // Only remove server-created temporary upload files, never user source media files
+  if (existing.cleanupInput && existing.inputPath) {
+    fs.promises.unlink(existing.inputPath).catch(() => {});
+  }
+}
+
 function saveTranscodeJob(job: TranscodeJob): string {
+  while (transcodeJobs.size >= MAX_TRANSCODE_JOBS) {
+    const oldestToken = transcodeJobs.keys().next().value;
+    if (oldestToken === undefined) break;
+    evictTranscodeJob(oldestToken);
+  }
   const token = randomUUID();
   job.timer = setTimeout(() => {
-    transcodeJobs.delete(token);
-    if (job.inputPath) fs.promises.unlink(job.inputPath).catch(() => {});
+    evictTranscodeJob(token);
   }, 3 * 60 * 60 * 1000);
   job.timer.unref();
   transcodeJobs.set(token, job);
@@ -6414,7 +6504,7 @@ app.post('/api/media/transcode/upload', (req: Request, res: Response) => {
   output.on('finish', () => {
     if (uploadAborted) return;
     uploadFinished = true;
-    res.json({ token: saveTranscodeJob({ inputPath }) });
+    res.json({ token: saveTranscodeJob({ inputPath, cleanupInput: true }) });
   });
   output.on('error', (error) => {
     cleanupFailedUpload();
@@ -7003,7 +7093,55 @@ export interface StreamProbeResult {
   reasons: string[];
 }
 
-export function probeMediaFile(filePath: string): Promise<StreamProbeResult> {
+const PROBE_CACHE_MAX_ENTRIES = 120;
+const PROBE_CACHE_TTL_MS = 10 * 60 * 1000;
+const probeResultCache = new Map<string, { result: StreamProbeResult; expiresAt: number }>();
+const probeInFlight = new Map<string, Promise<StreamProbeResult>>();
+
+export async function probeMediaFile(filePath: string): Promise<StreamProbeResult> {
+  let cacheKey = filePath;
+  try {
+    const st = await fs.promises.stat(filePath);
+    cacheKey = `${filePath}:${st.size}:${Math.floor(st.mtimeMs)}`;
+  } catch {
+    return runProbeMediaFile(filePath);
+  }
+
+  const now = Date.now();
+  const cached = probeResultCache.get(cacheKey);
+  if (cached) {
+    if (cached.expiresAt > now) {
+      // Refresh LRU order
+      probeResultCache.delete(cacheKey);
+      probeResultCache.set(cacheKey, cached);
+      return cached.result;
+    }
+    probeResultCache.delete(cacheKey);
+  }
+
+  const inFlight = probeInFlight.get(cacheKey);
+  if (inFlight) return inFlight;
+
+  const task = runProbeMediaFile(filePath)
+    .then((result) => {
+      if (probeResultCache.size >= PROBE_CACHE_MAX_ENTRIES) {
+        const oldestKey = probeResultCache.keys().next().value;
+        if (oldestKey !== undefined) probeResultCache.delete(oldestKey);
+      }
+      probeResultCache.set(cacheKey, { result, expiresAt: Date.now() + PROBE_CACHE_TTL_MS });
+      return result;
+    })
+    .finally(() => {
+      if (probeInFlight.get(cacheKey) === task) {
+        probeInFlight.delete(cacheKey);
+      }
+    });
+
+  probeInFlight.set(cacheKey, task);
+  return task;
+}
+
+function runProbeMediaFile(filePath: string): Promise<StreamProbeResult> {
   return new Promise((resolve, reject) => {
     const ffprobeBin = resolveFfprobeBinary();
     const args = [
@@ -7428,28 +7566,64 @@ export function resolveHlsSegmentFilePath(sessionDir: string, segment: string): 
   return filePath;
 }
 
+const MAX_ACTIVE_HLS_SESSIONS = 4;
+
+function destroyHlsSession(key: string, session: HlsSessionRecord, reason?: string): Promise<void> {
+  activeHlsStreamSessions.delete(key);
+  try {
+    if (session.process && !session.process.killed) {
+      const p = session.process;
+      p.kill('SIGTERM');
+      const fk = setTimeout(() => {
+        try {
+          if (!p.killed) p.kill('SIGKILL');
+        } catch {}
+      }, 2000);
+      fk.unref();
+    }
+  } catch {}
+  if (reason) {
+    console.log(`[FFmpeg HLS] ${reason}: ${key}`);
+  }
+  if (session.sessionDir) {
+    return fs.promises.rm(session.sessionDir, { recursive: true, force: true }).catch(() => {});
+  }
+  return Promise.resolve();
+}
+
+async function enforceHlsSessionCap(nextSessionKey: string, mediaId: string): Promise<void> {
+  const removals: Promise<void>[] = [];
+  // Replace stale session for the same key or competing codec/preset/track streams for the same mediaId
+  for (const [key, existing] of Array.from(activeHlsStreamSessions.entries())) {
+    if (key === nextSessionKey || (mediaId && existing.mediaId === mediaId)) {
+      const p = destroyHlsSession(key, existing, key === nextSessionKey ? 'Replaced stale session' : 'Replaced previous variant session');
+      if (key === nextSessionKey) removals.push(p);
+    }
+  }
+  // Evict least-recently-accessed sessions if cap is reached
+  while (activeHlsStreamSessions.size >= MAX_ACTIVE_HLS_SESSIONS) {
+    let oldestKey: string | null = null;
+    let oldestSession: HlsSessionRecord | null = null;
+    for (const [key, existing] of activeHlsStreamSessions.entries()) {
+      if (!oldestSession || existing.lastAccessed < oldestSession.lastAccessed) {
+        oldestKey = key;
+        oldestSession = existing;
+      }
+    }
+    if (!oldestKey || !oldestSession) break;
+    void destroyHlsSession(oldestKey, oldestSession, 'Evicted LRU session due to concurrency cap');
+  }
+  if (removals.length > 0) {
+    await Promise.all(removals);
+  }
+}
+
 // Periodic session garbage collector (idle > 15 minutes)
 const hlsGcInterval = setInterval(() => {
   const now = Date.now();
-  for (const [key, session] of activeHlsStreamSessions.entries()) {
+  for (const [key, session] of Array.from(activeHlsStreamSessions.entries())) {
     if (now - session.lastAccessed > 15 * 60 * 1000) {
-      try {
-        if (session.process && !session.process.killed) {
-          const p = session.process;
-          p.kill('SIGTERM');
-          const fk = setTimeout(() => {
-            try {
-              if (!p.killed) p.kill('SIGKILL');
-            } catch {}
-          }, 2000);
-          fk.unref();
-        }
-        if (fs.existsSync(session.sessionDir)) {
-          fs.rmSync(session.sessionDir, { recursive: true, force: true });
-        }
-      } catch {}
-      activeHlsStreamSessions.delete(key);
-      console.log(`[FFmpeg HLS] Evicted idle session: ${key}`);
+      destroyHlsSession(key, session, 'Evicted idle session');
     }
   }
 }, 5 * 60 * 1000);
@@ -7695,7 +7869,7 @@ const handleHlsMasterStream = async (req: Request, res: Response) => {
       if (!fs.existsSync(candidate.playlistPath)) return false;
       try {
         const content = fs.readFileSync(candidate.playlistPath, 'utf8');
-        return content.includes('.ts') || content.includes('#EXT-X-ENDLIST');
+        return content.includes('.ts') || content.includes('.m4s') || content.includes('#EXT-X-ENDLIST');
       } catch {}
       return false;
     };
@@ -7828,17 +8002,18 @@ const handleHlsMasterStream = async (req: Request, res: Response) => {
       args.push('-c:a', 'aac', '-b:a', '192k', '-ac', '2', '-ar', '48000');
     }
 
-    // Segment configuration for fast first-frame latency with independent segments
+    // Segment configuration for fast first-frame latency with bounded disk footprint (~6 min window)
     const isFmp4 = codec === 'hevc' || codec === 'av1';
     if (isFmp4) {
       args.push(
         '-f', 'hls',
         '-hls_time', '2',
-        '-hls_list_size', '0',
+        '-hls_list_size', '150',
+        '-hls_delete_threshold', '30',
         '-hls_segment_type', 'fmp4',
         '-hls_fmp4_init_filename', 'init.mp4',
         '-hls_segment_filename', path.join(sessionDir, 'seg_%04d.m4s'),
-        '-hls_flags', 'independent_segments',
+        '-hls_flags', 'independent_segments+delete_segments',
         playlistPath
       );
     } else {
@@ -7847,16 +8022,20 @@ const handleHlsMasterStream = async (req: Request, res: Response) => {
         '-muxdelay', '0',
         '-f', 'hls',
         '-hls_time', '2',
-        '-hls_list_size', '0',
+        '-hls_list_size', '150',
+        '-hls_delete_threshold', '30',
         '-hls_segment_type', 'mpegts',
         '-hls_segment_filename', path.join(sessionDir, 'seg_%04d.ts'),
-        '-hls_flags', 'independent_segments',
+        '-hls_flags', 'independent_segments+delete_segments',
         playlistPath
       );
     }
 
+    await enforceHlsSessionCap(sessionKey, mediaId);
+    await fs.promises.mkdir(sessionDir, { recursive: true });
+
     console.log(`[FFmpeg HLS] Spawning transcode for "${resolvedPath}" -> ${playlistPath}`);
-    const proc = spawn(ffmpegBin, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    const proc = spawn(ffmpegBin, args, { stdio: ['ignore', 'ignore', 'pipe'] });
     let stderr = '';
     let procClosed = false;
     let procExitCode: number | null = null;
@@ -7928,21 +8107,7 @@ const handleHlsMasterStream = async (req: Request, res: Response) => {
     }
 
     if (!ready) {
-      if (!procClosed && !proc.killed) {
-        proc.kill('SIGTERM');
-        const forceKillTimer = setTimeout(() => {
-          try {
-            if (!proc.killed) proc.kill('SIGKILL');
-          } catch {}
-        }, 2000);
-        forceKillTimer.unref();
-      }
-      activeHlsStreamSessions.delete(sessionKey);
-      try {
-        if (fs.existsSync(sessionDir)) {
-          fs.rmSync(sessionDir, { recursive: true, force: true });
-        }
-      } catch {}
+      destroyHlsSession(sessionKey, session);
       return res.status(500).json({
         error: `FFmpeg HLS generation failed to initialize (exit code ${procExitCode ?? 'timeout'})`,
         details: stderr || 'Process exited before generating initial HLS playlist chunk and segment',

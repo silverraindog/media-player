@@ -182,57 +182,107 @@ export const HLSPlayer: React.FC<HLSPlayerProps> = ({
   activeCodecRef.current = activeCodec;
   titleRef.current = title;
 
+  const lastSavedSettingsRef = useRef<{ mediaId: string; subtitleOffsetMs: number; lastWatchedSeconds: number } | null>(null);
+  const lastProbedKeyRef = useRef<string | null>(null);
+  const probeAbortRef = useRef<AbortController | null>(null);
+
   const savePlaybackSettings = useCallback((keepalive = false) => {
     if (!mediaId || !settingsLoadedRef.current) return;
+    const payload = {
+      subtitleOffsetMs: Math.round(subtitleOffsetRef.current),
+      lastWatchedSeconds: Math.floor(lastKnownTimeRef.current),
+    };
+    const prev = lastSavedSettingsRef.current;
+    if (
+      prev &&
+      prev.mediaId === mediaId &&
+      prev.subtitleOffsetMs === payload.subtitleOffsetMs &&
+      prev.lastWatchedSeconds === payload.lastWatchedSeconds
+    ) {
+      return;
+    }
+    lastSavedSettingsRef.current = { mediaId, ...payload };
     fetch(resolveBackendUrl(`/api/media/settings/${encodeURIComponent(mediaId)}`), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       keepalive,
-      body: JSON.stringify({
-        subtitleOffsetMs: subtitleOffsetRef.current,
-        lastWatchedSeconds: Math.floor(lastKnownTimeRef.current),
-      }),
-    }).catch((e) => console.warn('Failed to save media settings', e));
+      body: JSON.stringify(payload),
+    }).catch((e) => {
+      lastSavedSettingsRef.current = null;
+      console.warn('Failed to save media settings', e);
+    });
   }, [mediaId]);
 
-  // 1. Fetch backend ffprobe metadata for this file
-  const fetchProbeData = useCallback(async () => {
-    if (!mediaId && !filePath && !resolvedSourcePath) return;
+  // 1. Fetch backend ffprobe metadata for this file (deduplicated against server-returned resolvedSourcePath)
+  const fetchProbeData = useCallback(async (force = false) => {
+    const targetP = resolvedSourcePath || filePath || '';
+    if (!mediaId && !targetP) return;
+    const probeKey = `${mediaId}|${targetP}`;
+    if (!force && lastProbedKeyRef.current === probeKey) return;
+    lastProbedKeyRef.current = probeKey;
+
+    if (probeAbortRef.current) {
+      probeAbortRef.current.abort();
+    }
+    const controller = new AbortController();
+    probeAbortRef.current = controller;
+
     setProbeLoading(true);
     setProbeError(null);
     try {
-      const targetP = resolvedSourcePath || filePath;
       const qPath = targetP ? `?path=${encodeURIComponent(targetP)}` : '';
-      const res = await fetch(resolveBackendUrl(`/api/media/stream/${encodeURIComponent(mediaId)}/probe${qPath}`));
+      const res = await fetch(
+        resolveBackendUrl(`/api/media/stream/${encodeURIComponent(mediaId)}/probe${qPath}`),
+        { signal: controller.signal }
+      );
       if (!res.ok) {
         const errJson = await res.json().catch(() => ({}));
         throw new Error(errJson.error || `HTTP ${res.status}`);
       }
       const data = await res.json();
+      if (controller.signal.aborted) return;
       if (data.probe) {
         setProbeData(data.probe);
       }
       if (data.filePath && !resolvedSourcePath) {
+        // Record resolved key first so the resulting state update does not re-probe the same file
+        lastProbedKeyRef.current = `${mediaId}|${data.filePath}`;
         setResolvedSourcePath(data.filePath);
       }
     } catch (err: any) {
+      if (err?.name === 'AbortError') return;
+      lastProbedKeyRef.current = null;
       console.warn('[HLSPlayer] ffprobe fetch error:', err);
       setProbeError(err.message || 'Could not probe media streams');
     } finally {
-      setProbeLoading(false);
+      if (probeAbortRef.current === controller) {
+        probeAbortRef.current = null;
+        setProbeLoading(false);
+      }
     }
   }, [mediaId, filePath, resolvedSourcePath]);
 
   useEffect(() => {
-    fetchProbeData();
+    void fetchProbeData();
+    return () => {
+      if (probeAbortRef.current) {
+        probeAbortRef.current.abort();
+        probeAbortRef.current = null;
+      }
+    };
   }, [fetchProbeData]);
 
-  // Reset retry count when media changes
+  // Reset retry count and probe tracking when media changes
   useEffect(() => {
     setRetryCount(0);
     lastKnownTimeRef.current = 0;
     initialSeekPendingRef.current = null;
+    lastSavedSettingsRef.current = null;
+    lastProbedKeyRef.current = null;
     setStreamError(null);
+    return () => {
+      hlsPrefetchWorkerService.cancelPrefetch();
+    };
   }, [mediaId]);
 
   // Safe seek helper: avoids out-of-bounds seeks that crash HTMLMediaElement pipelines
@@ -266,11 +316,18 @@ export const HLSPlayer: React.FC<HLSPlayerProps> = ({
       .then(d => {
         if (cancelled) return;
         if (d.success && d.settings) {
-          setSubtitleOffset(d.settings.subtitle_offset_ms || 0);
-          if (d.settings.last_watched_seconds > 0) {
-            initialSeekPendingRef.current = d.settings.last_watched_seconds;
-            lastKnownTimeRef.current = d.settings.last_watched_seconds;
+          const loadedOffset = d.settings.subtitle_offset_ms || 0;
+          const loadedSeconds = d.settings.last_watched_seconds > 0 ? d.settings.last_watched_seconds : 0;
+          setSubtitleOffset(loadedOffset);
+          if (loadedSeconds > 0) {
+            initialSeekPendingRef.current = loadedSeconds;
+            lastKnownTimeRef.current = loadedSeconds;
           }
+          lastSavedSettingsRef.current = {
+            mediaId,
+            subtitleOffsetMs: Math.round(loadedOffset),
+            lastWatchedSeconds: Math.floor(loadedSeconds),
+          };
         }
       })
       .catch(e => console.warn('Failed to fetch media settings', e))
@@ -293,7 +350,7 @@ export const HLSPlayer: React.FC<HLSPlayerProps> = ({
 
   useEffect(() => {
     if (!isPlaying) return;
-    const timer = setInterval(() => savePlaybackSettings(), 5000);
+    const timer = setInterval(() => savePlaybackSettings(), 15000);
     return () => clearInterval(timer);
   }, [isPlaying, savePlaybackSettings]);
 

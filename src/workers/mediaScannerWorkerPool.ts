@@ -104,7 +104,7 @@ class MediaScannerWorkerPool {
     if (this.workers.length < this.maxWorkers) {
       try {
         const worker = new Worker(
-          './mediaScanner.worker.ts',
+          new URL('./mediaScanner.worker.ts', import.meta.url),
           {
             type: 'module',
           }

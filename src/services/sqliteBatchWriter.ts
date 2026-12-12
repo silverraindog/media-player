@@ -1,5 +1,6 @@
 import { MediaMetadata } from '../types';
 import { apiCall, isTauri, resolveBackendUrl } from '../lib/api';
+import { compactVaultMediaItem } from '../utils/vaultStateDiff';
 
 export interface QueuedMediaItem {
   id: string;
@@ -19,6 +20,8 @@ export interface SqliteQueueStatus {
 
 const CACHE_STORAGE_KEY = 'sambavault_sqlite_persistent_cache_v2';
 const BATCH_INTERVAL_SECONDS = 30;
+const MAX_CACHE_ENTRIES = 1000;
+const CACHE_SAVE_DEBOUNCE_MS = 1200;
 
 class SqliteBatchWriterService {
   private queue: Map<string, QueuedMediaItem> = new Map();
@@ -29,6 +32,7 @@ class SqliteBatchWriterService {
   private isFlushing: boolean = false;
   private isLocked: boolean = false;
   private cacheSaveTimer: any = null;
+  private cacheIdleHandle: number | null = null;
   private lastFlushTime: number | null = null;
   private lastFlushCount: number = 0;
   private subscribers: Set<(status: SqliteQueueStatus) => void> = new Set();
@@ -39,9 +43,8 @@ class SqliteBatchWriterService {
     // Flush automatically before page unload to prevent any data loss
     if (typeof window !== 'undefined') {
       window.addEventListener('beforeunload', () => {
-        if (this.cacheSaveTimer) {
-          clearTimeout(this.cacheSaveTimer);
-          this.cacheSaveTimer = null;
+        if (this.cacheSaveTimer || this.cacheIdleHandle !== null) {
+          this.cancelScheduledCacheSave();
           this.saveCacheToDiskSync();
         }
         this.flushNowSync();
@@ -55,10 +58,7 @@ class SqliteBatchWriterService {
   public lockWrites(): void {
     this.isLocked = true;
     this.stopBatchTimer();
-    if (this.cacheSaveTimer) {
-      clearTimeout(this.cacheSaveTimer);
-      this.cacheSaveTimer = null;
-    }
+    this.cancelScheduledCacheSave();
     this.queue.clear();
     this.cache.clear();
     if (typeof window !== 'undefined') {
@@ -96,15 +96,42 @@ class SqliteBatchWriterService {
       if (stored) {
         const parsed: MediaMetadata[] = JSON.parse(stored);
         if (Array.isArray(parsed)) {
-          parsed.forEach((item) => {
+          parsed.slice(-MAX_CACHE_ENTRIES).forEach((item) => {
             if (item && item.id) {
-              this.cache.set(item.id, item);
+              this.setCacheEntry(item);
             }
           });
         }
       }
     } catch (e) {
       console.warn('Could not read persistent SQLite cache from localStorage:', e);
+    }
+  }
+
+  private cancelScheduledCacheSave(): void {
+    if (this.cacheSaveTimer) {
+      clearTimeout(this.cacheSaveTimer);
+      this.cacheSaveTimer = null;
+    }
+    if (
+      this.cacheIdleHandle !== null &&
+      typeof window !== 'undefined' &&
+      'cancelIdleCallback' in window
+    ) {
+      (window as any).cancelIdleCallback(this.cacheIdleHandle);
+      this.cacheIdleHandle = null;
+    }
+  }
+
+  private setCacheEntry(item: MediaMetadata): void {
+    if (!item || !item.id) return;
+    const compacted = compactVaultMediaItem(item);
+    this.cache.delete(compacted.id);
+    this.cache.set(compacted.id, compacted);
+    while (this.cache.size > MAX_CACHE_ENTRIES) {
+      const oldestKey = this.cache.keys().next().value;
+      if (oldestKey === undefined) break;
+      this.cache.delete(oldestKey);
     }
   }
 
@@ -122,15 +149,25 @@ class SqliteBatchWriterService {
   }
 
   /**
-   * Debounced disk cache write to prevent main-thread JSON.stringify freezes
+   * Debounced idle-time disk cache write to prevent main-thread JSON.stringify freezes
    */
   private saveCacheToDisk(): void {
     if (typeof window === 'undefined') return;
-    if (this.cacheSaveTimer) clearTimeout(this.cacheSaveTimer);
+    this.cancelScheduledCacheSave();
     this.cacheSaveTimer = setTimeout(() => {
       this.cacheSaveTimer = null;
-      this.saveCacheToDiskSync();
-    }, 600);
+      if ('requestIdleCallback' in window) {
+        this.cacheIdleHandle = (window as any).requestIdleCallback(
+          () => {
+            this.cacheIdleHandle = null;
+            this.saveCacheToDiskSync();
+          },
+          { timeout: 2500 }
+        );
+      } else {
+        this.saveCacheToDiskSync();
+      }
+    }, CACHE_SAVE_DEBOUNCE_MS);
   }
 
   /**
@@ -141,15 +178,29 @@ class SqliteBatchWriterService {
   }
 
   /**
-   * Synchronously update the persistent cache
+   * Synchronously update the bounded persistent cache
    */
   public updateCache(items: MediaMetadata[]): void {
     if (this.isLocked || !items || items.length === 0) return;
-    items.forEach((item) => {
-      if (item && item.id) {
-        this.cache.set(item.id, item);
-      }
-    });
+    items.forEach((item) => this.setCacheEntry(item));
+    this.saveCacheToDisk();
+    this.notifySubscribers();
+  }
+
+  /**
+   * Prune removed media IDs from both the in-memory cache and pending write queue
+   */
+  public removeFromCache(ids: string[]): void {
+    if (!Array.isArray(ids) || ids.length === 0) return;
+    let changed = false;
+    for (const id of ids) {
+      if (this.cache.delete(id)) changed = true;
+      if (this.queue.delete(id)) changed = true;
+    }
+    if (!changed) return;
+    if (this.queue.size === 0) {
+      this.stopBatchTimer();
+    }
     this.saveCacheToDisk();
     this.notifySubscribers();
   }
@@ -161,10 +212,7 @@ class SqliteBatchWriterService {
     this.cache.clear();
     this.queue.clear();
     this.stopBatchTimer();
-    if (this.cacheSaveTimer) {
-      clearTimeout(this.cacheSaveTimer);
-      this.cacheSaveTimer = null;
-    }
+    this.cancelScheduledCacheSave();
     if (typeof window !== 'undefined') {
       try {
         localStorage.removeItem(CACHE_STORAGE_KEY);
@@ -181,8 +229,8 @@ class SqliteBatchWriterService {
   public enqueue(media: MediaMetadata): void {
     if (this.isLocked || !media || !media.id) return;
 
-    // Update persistent cache immediately for instant UI availability
-    this.cache.set(media.id, media);
+    // Update bounded persistent cache immediately for instant UI availability
+    this.setCacheEntry(media);
     this.saveCacheToDisk();
 
     // Add to batch queue
@@ -205,7 +253,7 @@ class SqliteBatchWriterService {
 
     mediaList.forEach((media) => {
       if (media && media.id) {
-        this.cache.set(media.id, media);
+        this.setCacheEntry(media);
         this.queue.set(media.id, {
           id: media.id,
           media,

@@ -89,6 +89,7 @@ import { mediaScannerWorkerPool } from './workers/mediaScannerWorkerPool';
 import { backgroundSyncService } from './services/backgroundSyncService';
 import {
   buildVaultStatePatch,
+  compactVaultMediaItem,
   compactVaultSnapshot,
   VaultStateSections,
 } from './utils/vaultStateDiff';
@@ -369,6 +370,7 @@ export default function App() {
   const latestVaultPayloadRef = useRef<any>(null);
   const lastPersistedSectionsRef = useRef<Record<string, any> | null>(null);
   const lastSavedLocalMediaRef = useRef<MediaMetadata[] | null>(null);
+  const lastSavedLocalTreeRef = useRef<SambaShareNode[] | null>(null);
   const vaultPersistTimerRef = useRef<number | null>(null);
   const inFlightVaultFlushRef = useRef<Promise<void> | null>(null);
   const pendingVaultFlushPayloadRef = useRef<VaultStateSections | null>(null);
@@ -428,7 +430,6 @@ export default function App() {
       params.set('search', query.trim());
     }
     params.set('limit', '200');
-    params.set('ensureIndexes', '1');
     try {
       const data = await apiCall<any>(`/api/db/media?${params.toString()}`);
       const rows = Array.isArray(data?.items) ? data.items : [];
@@ -667,7 +668,10 @@ export default function App() {
       const writeLib = () => {
         try {
           if (lastSavedLocalMediaRef.current === mediaLibrary) return;
-          localStorage.setItem('sambavault_media_library_v2', JSON.stringify(mediaLibrary));
+          localStorage.setItem(
+            'sambavault_media_library_v2',
+            JSON.stringify(mediaLibrary.map((item) => compactVaultMediaItem(item)))
+          );
           lastSavedLocalMediaRef.current = mediaLibrary;
         } catch {}
       };
@@ -698,7 +702,9 @@ export default function App() {
     const timer = window.setTimeout(() => {
       const writeTree = () => {
         try {
+          if (lastSavedLocalTreeRef.current === sambaTree) return;
           localStorage.setItem('samba_vault_tree', JSON.stringify(sambaTree));
+          lastSavedLocalTreeRef.current = sambaTree;
         } catch {}
       };
       if (typeof window !== 'undefined' && 'requestIdleCallback' in window) {
@@ -1125,6 +1131,7 @@ export default function App() {
       localStorage.setItem('sambavault_removed_media_ids', JSON.stringify(mergedRemoved));
     } catch {}
     dispatchMediaLibrary({ type: 'REMOVE_BY_IDS', ids });
+    sqliteBatchWriter.removeFromCache(ids);
   }, []);
 
   const handleRemoveSingleMediaItem = useCallback(

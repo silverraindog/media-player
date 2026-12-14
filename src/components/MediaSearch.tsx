@@ -223,6 +223,250 @@ export function getSafeRating(rating: any): number {
   return !isNaN(num) ? num : 8.0;
 }
 
+/**
+ * Fast bounded Levenshtein distance with early-exit threshold.
+ * Returns the edit distance between a and b, or (maxDist + 1) if it exceeds maxDist.
+ */
+export function fastBoundedLevenshtein(a: string, b: string, maxDist = 2): number {
+  if (Math.abs(a.length - b.length) > maxDist) return maxDist + 1;
+  const la = a.length;
+  const lb = b.length;
+  if (la === 0) return lb;
+  if (lb === 0) return la;
+
+  let prevRow = new Array<number>(lb + 1);
+  let currRow = new Array<number>(lb + 1);
+  for (let j = 0; j <= lb; j++) prevRow[j] = j;
+
+  for (let i = 1; i <= la; i++) {
+    currRow[0] = i;
+    let minInRow = currRow[0];
+    const charA = a.charCodeAt(i - 1);
+
+    for (let j = 1; j <= lb; j++) {
+      const cost = charA === b.charCodeAt(j - 1) ? 0 : 1;
+      currRow[j] = Math.min(
+        prevRow[j] + 1,        // deletion
+        currRow[j - 1] + 1,    // insertion
+        prevRow[j - 1] + cost  // substitution
+      );
+      if (currRow[j] < minInRow) minInRow = currRow[j];
+    }
+    if (minInRow > maxDist) return maxDist + 1;
+    const temp = prevRow;
+    prevRow = currRow;
+    currRow = temp;
+  }
+
+  return prevRow[lb];
+}
+
+/**
+ * Checks if needle is a character subsequence of haystack (case-insensitive already done).
+ */
+export function isSubsequenceMatch(needle: string, haystack: string): boolean {
+  if (needle.length > haystack.length) return false;
+  let nIdx = 0;
+  const nLen = needle.length;
+  const hLen = haystack.length;
+  for (let hIdx = 0; hIdx < hLen && nIdx < nLen; hIdx++) {
+    if (needle.charCodeAt(nIdx) === haystack.charCodeAt(hIdx)) {
+      nIdx++;
+    }
+  }
+  return nIdx === nLen;
+}
+
+/**
+ * Generates acronym initials for titles to support instant 2-4 letter searches (e.g. "bb", "got", "lotr").
+ */
+export function computeTitleAcronyms(titleLower: string): string[] {
+  const words = titleLower.split(/[^a-z0-9]+/).filter((w) => w.length > 0);
+  if (words.length <= 1) return [];
+  const full = words.map((w) => w[0]).join('');
+  const stopwords = new Set(['the', 'a', 'an', 'of', 'and']);
+  const nonStop = words.filter((w) => !stopwords.has(w)).map((w) => w[0]).join('');
+  if (nonStop && nonStop !== full) {
+    return [full, nonStop];
+  }
+  return [full];
+}
+
+/**
+ * Pre-indexed record for zero-allocation search and filtering
+ */
+export interface MediaSearchIndexRecord {
+  id: string;
+  media: MediaMetadata;
+  titleLower: string;
+  titleTokens: string[];
+  titleAcronyms: string[];
+  originalTitleLower: string;
+  yearStr: string;
+  yearNum: number | null;
+  genresLower: string[];
+  genresJoined: string;
+  artistsLower: string[];
+  directorsLower: string[];
+  folderLower: string;
+  filenameLower: string;
+  overviewLower: string;
+  isImported: boolean;
+}
+
+/**
+ * Computes a weighted fuzzy relevance score (0 = no match, up to 1000 = exact match).
+ */
+export function computeMediaSearchScore(
+  q: string,
+  queryWords: string[],
+  idx: MediaSearchIndexRecord
+): number {
+  const qLen = q.length;
+
+  // 1. Exact Title Match (highest priority)
+  if (idx.titleLower === q) {
+    return 1000;
+  }
+
+  // 2. Title Starts With Query
+  if (idx.titleLower.startsWith(q)) {
+    return 800 + Math.round((qLen / idx.titleLower.length) * 100);
+  }
+
+  // 3. Title Word Prefix or Exact Match
+  for (let i = 0; i < idx.titleTokens.length; i++) {
+    const token = idx.titleTokens[i];
+    if (token === q) {
+      return 750;
+    }
+    if (token.startsWith(q)) {
+      return 700 + Math.round((qLen / token.length) * 50);
+    }
+  }
+
+  // 4. Title Contains Query Substring
+  if (idx.titleLower.includes(q)) {
+    return 600 + Math.round((qLen / idx.titleLower.length) * 50);
+  }
+
+  // 5. Acronym Match (e.g. "lotr", "bb", "got")
+  if (idx.titleAcronyms.includes(q)) {
+    return 680;
+  }
+  if (qLen >= 2 && idx.titleAcronyms.some((acr) => acr.startsWith(q))) {
+    return 620;
+  }
+
+  // 6. Original Title Matches
+  if (idx.originalTitleLower) {
+    if (idx.originalTitleLower === q) return 720;
+    if (idx.originalTitleLower.startsWith(q)) return 580;
+    if (idx.originalTitleLower.includes(q)) return 520;
+  }
+
+  // 7. Artists / Directors Match
+  for (let i = 0; i < idx.artistsLower.length; i++) {
+    const artist = idx.artistsLower[i];
+    if (artist === q) return 650;
+    if (artist.startsWith(q)) return 550;
+    if (artist.includes(q)) return 480;
+  }
+  for (let i = 0; i < idx.directorsLower.length; i++) {
+    const director = idx.directorsLower[i];
+    if (director === q) return 650;
+    if (director.startsWith(q)) return 550;
+    if (director.includes(q)) return 480;
+  }
+
+  // 8. Multi-Token Full Coverage Check
+  if (queryWords.length > 1) {
+    let allTokensInTitle = true;
+    for (let i = 0; i < queryWords.length; i++) {
+      if (!idx.titleLower.includes(queryWords[i])) {
+        allTokensInTitle = false;
+        break;
+      }
+    }
+    if (allTokensInTitle) {
+      return 740;
+    }
+
+    let allTokensInMetadata = true;
+    for (let i = 0; i < queryWords.length; i++) {
+      const qw = queryWords[i];
+      const found =
+        idx.titleLower.includes(qw) ||
+        idx.yearStr.includes(qw) ||
+        idx.genresLower.some((g) => g.includes(qw)) ||
+        idx.artistsLower.some((a) => a.includes(qw)) ||
+        idx.directorsLower.some((d) => d.includes(qw)) ||
+        idx.folderLower.includes(qw) ||
+        (qw.length >= 3 && idx.overviewLower.includes(qw));
+      if (!found) {
+        allTokensInMetadata = false;
+        break;
+      }
+    }
+    if (allTokensInMetadata) {
+      return 500;
+    }
+  }
+
+  // 9. Genre Match
+  for (let i = 0; i < idx.genresLower.length; i++) {
+    const genre = idx.genresLower[i];
+    if (genre === q) return 560;
+    if (genre.startsWith(q)) return 460;
+    if (genre.includes(q)) return 400;
+  }
+
+  // 10. Year Exact Match
+  if (idx.yearStr === q) {
+    return 520;
+  }
+
+  // 11. Folder / File Path Match
+  if (idx.filenameLower && idx.filenameLower.includes(q)) {
+    return 380;
+  }
+  if (idx.folderLower && idx.folderLower.includes(q)) {
+    return 360;
+  }
+
+  // 12. Overview match (only for query length >= 3)
+  if (qLen >= 3 && idx.overviewLower && idx.overviewLower.includes(q)) {
+    return 260;
+  }
+
+  // 13. Typo Tolerance via Bounded Levenshtein (only if qLen >= 3)
+  if (qLen >= 3) {
+    const maxAllowedDist = qLen >= 8 ? 2 : 1;
+    const titleDist = fastBoundedLevenshtein(q, idx.titleLower, maxAllowedDist);
+    if (titleDist <= maxAllowedDist) {
+      const sim = 1 - titleDist / Math.max(qLen, idx.titleLower.length);
+      return Math.round(450 * sim);
+    }
+
+    for (let i = 0; i < idx.titleTokens.length; i++) {
+      const token = idx.titleTokens[i];
+      if (Math.abs(token.length - qLen) <= maxAllowedDist) {
+        const tokenDist = fastBoundedLevenshtein(q, token, maxAllowedDist);
+        if (tokenDist <= maxAllowedDist) {
+          const sim = 1 - tokenDist / Math.max(qLen, token.length);
+          return Math.round(420 * sim);
+        }
+      }
+    }
+
+    if (qLen >= 4 && isSubsequenceMatch(q, idx.titleLower)) {
+      return 340 + Math.round((qLen / idx.titleLower.length) * 60);
+    }
+  }
+
+  return 0;
+}
+
 export type UniverseCollection = UnifiedCollection;
 
 const RECENT_CARD_VARIANTS = {
@@ -408,7 +652,7 @@ export const MediaSearch: React.FC<MediaSearchProps> = React.memo(({
   // Trigger Smart Search when debounced search query changes (throttling API / SQLite lookups)
   useEffect(() => {
     const q = debouncedSearchQuery.trim();
-    if (!q) {
+    if (!q || q.length < 2) {
       setSmartSuggestions([]);
       setIsSmartSearching(false);
       return;
@@ -1064,8 +1308,55 @@ export const MediaSearch: React.FC<MediaSearchProps> = React.memo(({
     return result;
   }, [safeMediaLibrary, genreAffinityMap, maxPossibleAffinityScore, topAffinityGenres]);
 
-  // Filter items based on type, origin, category, multi-genres, date-range, and search query
-  const filteredMedia = useMemo(() => {
+  // Memoized Search Index for safeMediaLibrary
+  // Normalizes titles, genres, overviews, tokens, acronyms once per library update to eliminate allocation churn
+  const mediaSearchIndex = useMemo(() => {
+    const map = new Map<string, MediaSearchIndexRecord>();
+    for (let i = 0; i < safeMediaLibrary.length; i++) {
+      const media = safeMediaLibrary[i];
+      const titleLower = (media.title || '').toLowerCase().trim();
+      const titleTokens = titleLower.split(/[^a-z0-9]+/).filter((w) => w.length >= 2);
+      const titleAcronyms = computeTitleAcronyms(titleLower);
+      const originalTitleLower = (media.originalTitle || '').toLowerCase().trim();
+      const safeGenres = Array.isArray(media.genres) ? media.genres : getSafeGenres(media.genres);
+      const genresLower = safeGenres.map((g) => g.toLowerCase().trim()).filter(Boolean);
+      const genresJoined = genresLower.join(' ');
+      const artistsLower = (media.artists || []).map((a) => a.toLowerCase().trim()).filter(Boolean);
+      const directorsLower = (media.directors || []).map((d) => d.toLowerCase().trim()).filter(Boolean);
+      const folderLower = (media.recommendedFolderStructure || '').toLowerCase();
+      const filenameLower = (media.matchedFilename || '').toLowerCase();
+      const overviewLower = (media.overview || '').toLowerCase();
+      const yearStr = media.year ? String(media.year) : '';
+      const yearNum = media.year || null;
+      const isImported =
+        media.id.startsWith('imported-') ||
+        media.id.startsWith('batch-') ||
+        Boolean(media.matchedFilename);
+
+      map.set(media.id, {
+        id: media.id,
+        media,
+        titleLower,
+        titleTokens,
+        titleAcronyms,
+        originalTitleLower,
+        yearStr,
+        yearNum,
+        genresLower,
+        genresJoined,
+        artistsLower,
+        directorsLower,
+        folderLower,
+        filenameLower,
+        overviewLower,
+        isImported,
+      });
+    }
+    return map;
+  }, [safeMediaLibrary]);
+
+  // Filter items based on type, origin, category, multi-genres, date-range, and fuzzy debounced search query
+  const { filteredMedia, searchScoreMap } = useMemo(() => {
     const activeCatDef =
       activeCategory !== 'all'
         ? MOVIE_SERIES_CATEGORIES.find((c) => c.id === activeCategory) || null
@@ -1074,90 +1365,128 @@ export const MediaSearch: React.FC<MediaSearchProps> = React.memo(({
       selectedGenres.length > 0
         ? new Set(selectedGenres.map((sg) => sg.toLowerCase()))
         : null;
+
     const q = debouncedSearchQuery.trim().toLowerCase();
     const genreTagMatch = q ? q.match(/^genre[:=]\s*(.+)$/i) : null;
     const genreTagTarget = genreTagMatch ? genreTagMatch[1].trim() : '';
     const yearTagMatch = q && !genreTagMatch ? q.match(/^year[:=]\s*(\d{4})$/i) : null;
     const yearTagTarget = yearTagMatch ? parseInt(yearTagMatch[1], 10) : null;
+    const queryWords = q && !genreTagMatch && !yearTagMatch ? q.split(/\s+/).filter(Boolean) : [];
 
-    return safeMediaLibrary.filter((media) => {
-      // Type filter
+    const scores = new Map<string, number>();
+    const filtered: MediaMetadata[] = [];
+
+    for (let i = 0; i < safeMediaLibrary.length; i++) {
+      const media = safeMediaLibrary[i];
+      const idx = mediaSearchIndex.get(media.id);
+      if (!idx) continue;
+
+      // 1. Type filter
       if (selectedType !== 'all' && selectedType !== 'collections' && media.type !== selectedType) {
-        return false;
+        continue;
       }
 
-      // Origin filter
+      // 2. Origin filter
       if (originFilter !== 'all') {
-        const isImported =
-          media.id.startsWith('imported-') ||
-          media.id.startsWith('batch-') ||
-          Boolean(media.matchedFilename);
-        if (originFilter === 'imported' && !isImported) return false;
-        if (originFilter === 'curated' && isImported) return false;
+        if (originFilter === 'imported' && !idx.isImported) continue;
+        if (originFilter === 'curated' && idx.isImported) continue;
       }
 
-      const mediaGenres = Array.isArray(media.genres) ? media.genres : getSafeGenres(media.genres);
-
-      // Category filter (Sci-Fi, Drama, Comedy, Action, etc.)
+      // 3. Category filter (Sci-Fi, Drama, Comedy, Action, etc.) using precomputed index
       if (activeCatDef) {
-        const genresJoined = mediaGenres.join(' ').toLowerCase();
-        const overviewJoined = (media.overview || '').toLowerCase();
         const matchesCategory = activeCatDef.keywords.some(
-          (k) => genresJoined.includes(k) || overviewJoined.includes(k)
+          (k) => idx.genresJoined.includes(k) || idx.overviewLower.includes(k)
         );
-        if (!matchesCategory) return false;
+        if (!matchesCategory) continue;
       }
 
-      // Multi-select Genre Filter: Matches if media has ANY of the selected genres
+      // 4. Multi-select Genre Filter: Matches if media has ANY of the selected genres
       if (selectedGenresSet) {
         let hasAnySelectedGenre = false;
-        for (const g of mediaGenres) {
-          if (selectedGenresSet.has(g.toLowerCase())) {
+        for (let gIdx = 0; gIdx < idx.genresLower.length; gIdx++) {
+          if (selectedGenresSet.has(idx.genresLower[gIdx])) {
             hasAnySelectedGenre = true;
             break;
           }
         }
-        if (!hasAnySelectedGenre) return false;
+        if (!hasAnySelectedGenre) continue;
       }
 
-      // Date-Range Slider Filter
-      if (media.year) {
-        if (media.year < yearRange[0] || media.year > yearRange[1]) {
-          return false;
+      // 5. Date-Range Slider Filter
+      if (idx.yearNum !== null) {
+        if (idx.yearNum < yearRange[0] || idx.yearNum > yearRange[1]) {
+          continue;
         }
       }
 
-      // Search Query (filtered using debounced query for maximum UI smoothness)
+      // 6. Debounced Fuzzy Search Query
       if (q) {
         if (genreTagMatch) {
-          return mediaGenres.some((g) => g.toLowerCase().includes(genreTagTarget));
+          const hasGenreMatch = idx.genresLower.some((g) => g.includes(genreTagTarget));
+          if (!hasGenreMatch) continue;
+          scores.set(media.id, 1000);
+          filtered.push(media);
+          continue;
         }
 
         if (yearTagTarget !== null) {
-          return media.year === yearTagTarget;
+          if (idx.yearNum !== yearTagTarget) continue;
+          scores.set(media.id, 1000);
+          filtered.push(media);
+          continue;
         }
 
-        const matchesTitle = media.title.toLowerCase().includes(q);
-        if (matchesTitle) return true;
-        if (media.originalTitle?.toLowerCase().includes(q)) return true;
-        if (mediaGenres.some((g) => g.toLowerCase().includes(q))) return true;
-        if (media.year && String(media.year).includes(q)) return true;
-        if (media.artists?.some((a) => a.toLowerCase().includes(q))) return true;
-        if (media.directors?.some((d) => d.toLowerCase().includes(q))) return true;
-        if (media.recommendedFolderStructure.toLowerCase().includes(q)) return true;
-        if (media.matchedFilename?.toLowerCase().includes(q)) return true;
-        if (media.overview?.toLowerCase().includes(q)) return true;
-        return false;
+        const score = computeMediaSearchScore(q, queryWords, idx);
+        if (score > 0) {
+          scores.set(media.id, score);
+          filtered.push(media);
+        }
+        continue;
       }
 
-      return true;
-    });
-  }, [safeMediaLibrary, selectedType, originFilter, activeCategory, selectedGenres, yearRange, debouncedSearchQuery]);
+      filtered.push(media);
+    }
 
-  // Apply Sort to Filtered Media directly in useMemo to avoid extra render passes
+    return { filteredMedia: filtered, searchScoreMap: scores };
+  }, [
+    safeMediaLibrary,
+    mediaSearchIndex,
+    selectedType,
+    originFilter,
+    activeCategory,
+    selectedGenres,
+    yearRange,
+    debouncedSearchQuery,
+  ]);
+
+  // Apply Sort to Filtered Media directly in useMemo with fuzzy search relevance ranking
   const sortedAndFilteredMedia = useMemo(() => {
     const list = [...filteredMedia];
+    const hasActiveSearch = Boolean(debouncedSearchQuery.trim());
+
     list.sort((a, b) => {
+      // When searching and user is on default "affinity" sort, prioritize fuzzy search match score!
+      if (hasActiveSearch && sortBy === 'affinity') {
+        const scoreA = searchScoreMap.get(a.id) ?? 0;
+        const scoreB = searchScoreMap.get(b.id) ?? 0;
+        if (scoreB !== scoreA) {
+          return scoreB - scoreA;
+        }
+        const affA = mediaAffinityById.get(a.id)?.score ?? 0;
+        const affB = mediaAffinityById.get(b.id)?.score ?? 0;
+        if (affB !== affA) return affB - affA;
+
+        const rA = a.rating || 0;
+        const rB = b.rating || 0;
+        if (rB !== rA) return rB - rA;
+
+        const yA = a.year || 0;
+        const yB = b.year || 0;
+        if (yB !== yA) return yB - yA;
+
+        return a.title.localeCompare(b.title);
+      }
+
       if (sortBy === 'affinity') {
         const affA = mediaAffinityById.get(a.id)?.score ?? 0;
         const affB = mediaAffinityById.get(b.id)?.score ?? 0;
@@ -1206,7 +1535,7 @@ export const MediaSearch: React.FC<MediaSearchProps> = React.memo(({
     });
 
     return list;
-  }, [filteredMedia, sortBy, mediaAffinityById]);
+  }, [filteredMedia, searchScoreMap, sortBy, mediaAffinityById, debouncedSearchQuery]);
 
   const handleSelectGenreOrCategory = useCallback((g: string) => {
     const matchedCat = MOVIE_SERIES_CATEGORIES.find((c) =>
@@ -1332,25 +1661,40 @@ export const MediaSearch: React.FC<MediaSearchProps> = React.memo(({
       if (contentType.includes('text/html') || !res.ok) {
         console.warn('[MediaSearch] Batch API failed or returned HTML. Engaging individual resolution fallback.');
         let successCount = 0;
+        const pendingFallbackBatch: MediaMetadata[] = [];
+        const flushFallback = () => {
+          if (pendingFallbackBatch.length === 0) return;
+          const chunk = pendingFallbackBatch.splice(0, pendingFallbackBatch.length);
+          if (onImportMediaBatch) {
+            onImportMediaBatch(chunk);
+          } else if (onSaveCategorizedMedia) {
+            chunk.forEach((item) => onSaveCategorizedMedia(item));
+          }
+        };
 
         // Loop through and resolve one by one with the resilient knowledge engine
         for (const item of mediaLibrary) {
           try {
-            // We use the knowledge resolver which is purely client-side and 100% reliable
             const resolved = await resolveMediaWithFallback(item.title, item.type, item.year);
-            if (resolved && onSaveCategorizedMedia) {
-              onSaveCategorizedMedia({
+            if (resolved) {
+              pendingFallbackBatch.push({
                 ...item,
                 ...resolved,
-                id: item.id, // Ensure original ID is preserved so it updates in-place
-                title: item.title, // Ensure original title is preserved so lookup succeeds
+                id: item.id,
+                title: item.title,
+                status: 'categorized',
               });
               successCount++;
+              if (pendingFallbackBatch.length >= 10) {
+                flushFallback();
+              }
             }
           } catch (itemErr) {
             console.warn(`Failed to resolve ${item.title} during fallback:`, itemErr);
           }
+          await new Promise((r) => setTimeout(r, 16));
         }
+        flushFallback();
 
         setBatchCategorizeSuccess(`Resilient Fallback: Categorized ${successCount} items!`);
         setTimeout(() => setBatchCategorizeSuccess(null), 4000);

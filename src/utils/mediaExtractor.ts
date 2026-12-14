@@ -176,22 +176,30 @@ export async function fetchPrimaryMetadata(
 export async function fetchSecondaryMetadata(
   title: string,
   type: MediaType | 'all' = 'all',
-  year?: number
+  year?: number,
+  signal?: AbortSignal
 ): Promise<MediaMetadata | null> {
   const cleanTitle = title.replace(/\s*\(\d{4}\).*$/, '').trim();
-  if (!cleanTitle) return null;
+  if (!cleanTitle || signal?.aborted) return null;
 
-  const isSeries = type === 'series' || type === 'all' || /24|breaking bad|season|series/i.test(cleanTitle);
+  const controller = new AbortController();
+  const onExternalAbort = () => controller.abort();
+  if (signal) signal.addEventListener('abort', onExternalAbort, { once: true });
+  const timer = setTimeout(() => controller.abort(), 3500);
 
-  // 1. Alternative Provider for Series: TVMaze API (Keyless, CORS-enabled, High-Reliability)
-  if (isSeries) {
-    try {
-      const tvmazeUrl = `https://api.tvmaze.com/singlesearch/shows?q=${encodeURIComponent(cleanTitle)}&embed[]=episodes&embed[]=cast`;
-      const res = await fetch(tvmazeUrl, {
-        headers: {
-          Accept: 'application/json',
-        },
-      });
+  try {
+    const isSeries = type === 'series' || type === 'all' || /24|breaking bad|season|series/i.test(cleanTitle);
+
+    // 1. Alternative Provider for Series: TVMaze API (Keyless, CORS-enabled, High-Reliability)
+    if (isSeries) {
+      try {
+        const tvmazeUrl = `https://api.tvmaze.com/singlesearch/shows?q=${encodeURIComponent(cleanTitle)}&embed[]=episodes&embed[]=cast`;
+        const res = await fetch(tvmazeUrl, {
+          headers: {
+            Accept: 'application/json',
+          },
+          signal: controller.signal,
+        });
 
       if (res.ok) {
         const data = await res.json();
@@ -275,42 +283,46 @@ export async function fetchSecondaryMetadata(
     }
   }
 
-  // 2. Alternative Provider for Movies & Music: iTunes Open Search API (Keyless, 1000x1000 Art, Instant)
-  try {
-    const entity = (type as string) === 'album' || (type as string) === 'audio' ? 'album' : 'movie';
-    const itunesUrl = `https://itunes.apple.com/search?term=${encodeURIComponent(cleanTitle)}&entity=${entity}&limit=1`;
-    const itunesRes = await fetch(itunesUrl);
+    // 2. Alternative Provider for Movies & Music: iTunes Open Search API (Keyless, 1000x1000 Art, Instant)
+    try {
+      const entity = (type as string) === 'album' || (type as string) === 'audio' ? 'album' : 'movie';
+      const itunesUrl = `https://itunes.apple.com/search?term=${encodeURIComponent(cleanTitle)}&entity=${entity}&limit=1`;
+      const itunesRes = await fetch(itunesUrl, { signal: controller.signal });
 
-    if (itunesRes.ok) {
-      const itunesData = await itunesRes.json();
-      if (itunesData?.resultCount > 0 && itunesData.results[0]) {
-        const item = itunesData.results[0];
-        const itemTitle = item.trackName || item.collectionName || cleanTitle;
-        const itemYear = item.releaseDate ? parseInt(item.releaseDate.substring(0, 4), 10) : year || 2024;
-        const highResArt = (item.artworkUrl100 || '').replace('/100x100bb.jpg', '/1000x1000bb.jpg');
-        const overview = item.longDescription || item.description || `Catalog record for ${itemTitle}.`;
-        const genre = item.primaryGenreName ? [item.primaryGenreName] : ['Feature Film'];
+      if (itunesRes.ok) {
+        const itunesData = await itunesRes.json();
+        if (itunesData?.resultCount > 0 && itunesData.results[0]) {
+          const item = itunesData.results[0];
+          const itemTitle = item.trackName || item.collectionName || cleanTitle;
+          const itemYear = item.releaseDate ? parseInt(item.releaseDate.substring(0, 4), 10) : year || 2024;
+          const highResArt = (item.artworkUrl100 || '').replace('/100x100bb.jpg', '/1000x1000bb.jpg');
+          const overview = item.longDescription || item.description || `Catalog record for ${itemTitle}.`;
+          const genre = item.primaryGenreName ? [item.primaryGenreName] : ['Feature Film'];
 
-        return {
-          id: `secondary-itunes-${cleanTitle.toLowerCase().replace(/[^a-z0-9]/g, '-')}-${Date.now()}`,
-          type: type === 'album' ? 'album' : 'movie',
-          title: itemTitle,
-          year: itemYear,
-          primaryCategory: genre[0] || 'Drama',
-          genres: genre,
-          overview: overview,
-          rating: 8.5,
-          posterUrl: highResArt || 'https://images.unsplash.com/photo-1489599849927-2ee91cede3ba?w=800&auto=format&fit=crop&q=80',
-          fanartUrl: highResArt,
-          source: 'secondary-itunes-fallback',
-          recommendedFolderStructure: `Movies/${itemTitle} (${itemYear})/`,
-          recommendedFilenames: [`${itemTitle} (${itemYear}) [1080p].mkv`, 'movie.nfo', 'poster.jpg'],
-          playbackUrl: getDirectPlaybackUrl(itemTitle),
-        };
+          return {
+            id: `secondary-itunes-${cleanTitle.toLowerCase().replace(/[^a-z0-9]/g, '-')}-${Date.now()}`,
+            type: type === 'album' ? 'album' : 'movie',
+            title: itemTitle,
+            year: itemYear,
+            primaryCategory: genre[0] || 'Drama',
+            genres: genre,
+            overview: overview,
+            rating: 8.5,
+            posterUrl: highResArt || 'https://images.unsplash.com/photo-1489599849927-2ee91cede3ba?w=800&auto=format&fit=crop&q=80',
+            fanartUrl: highResArt,
+            source: 'secondary-itunes-fallback',
+            recommendedFolderStructure: `Movies/${itemTitle} (${itemYear})/`,
+            recommendedFilenames: [`${itemTitle} (${itemYear}) [1080p].mkv`, 'movie.nfo', 'poster.jpg'],
+            playbackUrl: getDirectPlaybackUrl(itemTitle),
+          };
+        }
       }
+    } catch (itunesErr) {
+      console.warn(`[SecondaryFetcher] Alternative provider error for "${cleanTitle}":`, itunesErr);
     }
-  } catch (itunesErr) {
-    console.warn(`[SecondaryFetcher] Alternative provider error for "${cleanTitle}":`, itunesErr);
+  } finally {
+    clearTimeout(timer);
+    if (signal) signal.removeEventListener('abort', onExternalAbort);
   }
 
   return null;

@@ -13,3 +13,5 @@ bun.lock*
 .vscode
 target/
 .clinerules
+AGENTS.md
+firebase-applet-config.json

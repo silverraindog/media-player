@@ -1,37 +1,21 @@
-<!-- openqodex:start -->
-## Review with OpenQodex before you push
-- Before any `git push`, run `npx -y openqodex@0.19.0 review` from the repository root. It can take minutes, and OpenQodex stops the reviewer after 30 minutes. Run it in the background and wait for it to exit.
-- Show the developer the receipt it prints: the verdict, one line per finding and the absolute path of `report.html`. Ask: "Fix all, or tell me which?" Fix only the findings they name (`npx -y openqodex@0.19.0 findings 1,3` prints them in full), then review again and show the new receipt. OpenQodex starts its own reviewer process, so by default the agent that wrote the code does not judge its own work.
-- Do not push on a blocked verdict unless the developer says so after seeing the findings.
-- Never add a file to `review.instructions_files` on your own. Ask the developer which files the reviewer may use, then set only what they name.
-- The report is in `.openqodex/reviews/`.
-<!-- openqodex:end -->
+# Autonomous MCP & Rust Verification Policy
 
-<!-- trace:start -->
-## trace Tool Routing
+You operate directly in **Act** mode. You MUST plan inside your `<think>` block, inspect the codebase via MCP tools first, and verify every Rust change with `cargo check` before finishing. Never guess file contents, symbol names, or crate APIs.
 
-IMPORTANT: For ANY code exploration task, ALWAYS use trace tools first. NEVER use host file-reading, grep, glob, or shell (ls, find) tools for navigating source code.
+## 1. Mandatory Pre-Edit Planning
+- Before editing any file, map out your exact step-by-step plan inside your thinking block.
+- Do not pause to ask for permission between planning and editing unless requirements are genuinely ambiguous.
 
-| Task | trace tool | Instead of |
-|------|------------|------------|
-| Find a function/class/method | `search` | text grep |
-| Understand a file before editing | `get_outline` | full-file read |
-| Read one symbol's source | `get_symbol` | full-file read |
-| What breaks if I change X | `get_change_impact` | guessing |
-| All usages of a symbol | `find_usages` | text grep |
-| All implementations of an interface | `get_implementations` | directory search (ls/find) |
-| All classes implementing X | `search` with `implements` filter | text grep |
-| Project health / coverage gaps | `self_audit` | manual inspection |
-| Dead code / dead exports | `get_dead_code` (`mode: "exports_only"`) | text grep for unused |
-| Context for a task | `get_feature_context` | reading 15 files |
-| Tests for a symbol | `get_tests_for` | glob + grep |
-| Untested symbols (deep) | `get_untested_symbols` (deferred — load via `load_tools`) | manual audit |
-| HTTP request flow | `get_request_flow` (framework-gated) | reading route files |
-| DB model relationships | `get_model_context` (framework-gated) | reading model + migrations |
-| Component tree | `get_component_tree` (framework-gated) | reading component files |
-| Circular dependencies | `get_circular_imports` | manual tracing |
-| Task spanning many turns | `trace_state_init` once, then `trace_state_patch` / `trace_state_add_dead_end` per step, `trace_state_get` to re-read (deferred — `load_tools({preset:"state"})`) | re-reading the whole transcript every turn |
+## 2. Strict MCP-First Retrieval & Editing
+1. **Architecture & Dependencies (`codebase-memory-mcp`):**
+   - Query `codebase-memory-mcp` first to understand cross-file relationships, call graphs, and module boundaries.
+2. **Semantic Code Inspection & Editing (`serena`):**
+   - **NEVER use `read_file` on `.rs` files or raw text search/replace.**
+   - Use `serena` (`get_symbols_overview`, `find_symbol`, `find_referencing_symbols`) to inspect existing function signatures and crate usage.
+   - Use `serena` (`replace_symbol_body`, `insert_after_symbol`, `rename`) for all code edits.
 
-Use host file-reading and grep tools ONLY for non-code files (.md, .json, .yaml, config) or before edit.
-Start sessions with `get_project_map` (summary_only=true).
-<!-- trace:end -->
+## 3. Rust & Crate API Guardrails (Zero Guessing)
+- **Verify External Crates:** Before calling any external crate API (such as `tracing_subscriber`, `tauri`, `tokio`, `serde`), inspect `Cargo.toml` and existing symbols via `serena` to confirm exact versions and syntax.
+- **Immediate Diagnostics:** After editing any `.rs` file, run `serena` diagnostics or `cargo check --message-format=short` before moving to the next file or running `tauri build`.
+- **Zero-Error Exit Gate:** You are strictly forbidden from completing a task while `cargo check` reports any errors. Read the exact compiler error line and fix it immediately.
+- **Stop on Empty Results:** If an MCP tool returns empty results or fails, report the exact output instead of fabricating code.

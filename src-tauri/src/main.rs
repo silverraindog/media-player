@@ -13,9 +13,15 @@ use tauri::AppHandle;
 use tracing;
 
 // Initialize tracing subscriber to read log level from RUST_LOG
-tracing_subscriber::fmt()
-    .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
-    .init();
+use tracing_subscriber;
+
+fn main() {
+    tracing_subscriber::fmt::Subscriber::new()
+        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .init();
+
+    // Your application code here
+}
 tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
     .init();
 

@@ -13,6 +13,9 @@ use tauri::AppHandle;
 use tracing;
 
 // Initialize tracing subscriber to read log level from RUST_LOG
+tracing_subscriber::fmt()
+    .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+    .init();
 tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
     .init();
 
@@ -1117,7 +1120,7 @@ async fn scan_and_import_volumes(
             };
 
             if let Err(e) = db::save_media(app_handle.clone(), media_item) {
-                tracing::error!("\[DB] Failed to save media {}: {}", full_path.to_string_lossy(), e);
+                tracing::error!(r"\[DB] Failed to save media {}: {}", full_path.to_string_lossy(), e);
             tracing::error!("[DB] Failed to save media {}: {}", full_path.to_string_lossy(), e);
             } else {
                 count += 1;

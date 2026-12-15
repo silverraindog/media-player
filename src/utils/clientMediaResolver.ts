@@ -144,8 +144,13 @@ const tvmazeInFlight = new Map<string, Promise<Partial<MediaMetadata> | null>>()
 /**
  * Fetch television show metadata directly from TVMaze's public, CORS-open API.
  */
-async function fetchFromTVMaze(cleanTitle: string): Promise<Partial<MediaMetadata> | null> {
+async function fetchFromTVMaze(
+  cleanTitle: string,
+  signal?: AbortSignal
+): Promise<Partial<MediaMetadata> | null> {
   const key = cleanTitle.toLowerCase();
+  if (!cleanTitle || signal?.aborted) return null;
+
   const cached = tvmazeCache.get(key);
   if (cached && cached.expiresAt > Date.now()) {
     tvmazeCache.delete(key);
@@ -158,9 +163,14 @@ async function fetchFromTVMaze(cleanTitle: string): Promise<Partial<MediaMetadat
   if (pending) return pending;
 
   const task = (async (): Promise<Partial<MediaMetadata> | null> => {
+    const controller = new AbortController();
+    const onAbort = () => controller.abort();
+    if (signal) signal.addEventListener('abort', onAbort, { once: true });
+    const timer = setTimeout(() => controller.abort(), 3500);
+
     try {
       const url = `https://api.tvmaze.com/singlesearch/shows?q=${encodeURIComponent(cleanTitle)}&embed=episodes`;
-      const res = await fetch(url);
+      const res = await fetch(url, { signal: controller.signal });
       if (!res.ok) return null;
       const data = await res.json();
       if (!data || !data.name) return null;
@@ -233,6 +243,8 @@ async function fetchFromTVMaze(cleanTitle: string): Promise<Partial<MediaMetadat
       console.warn('TVMaze client fetch error:', err);
       return null;
     } finally {
+      clearTimeout(timer);
+      if (signal) signal.removeEventListener('abort', onAbort);
       tvmazeInFlight.delete(key);
     }
   })();
@@ -248,7 +260,8 @@ async function fetchFromTVMaze(cleanTitle: string): Promise<Partial<MediaMetadat
 export async function resolveMediaWithFallback(
   name: string,
   preferredType: MediaType | 'all' = 'all',
-  inputYear?: number
+  inputYear?: number,
+  signal?: AbortSignal
 ): Promise<MediaMetadata> {
   const cleanTitle = name.trim();
   const lower = cleanTitle.toLowerCase();
@@ -289,29 +302,31 @@ export async function resolveMediaWithFallback(
 
   // 2. If it's a TV series or preferred type is not explicitly movie, query TVMaze
   if (preferredType === 'series' || preferredType === 'all') {
-    const tvmazeResult = await fetchFromTVMaze(cleanTitle);
-    if (tvmazeResult && tvmazeResult.title) {
-      return {
-        id: `tvmaze-${Date.now()}`,
-        type: 'series',
-        title: tvmazeResult.title,
-        originalTitle: tvmazeResult.originalTitle || tvmazeResult.title,
-        year: inputYear || tvmazeResult.year || 2024,
-        premiered: tvmazeResult.premiered || `${tvmazeResult.year || 2024}-01-01`,
-        genres: tvmazeResult.genres || ['Drama'],
-        overview: tvmazeResult.overview || '',
-        tagline: `Official series ${tvmazeResult.title}`,
-        rating: tvmazeResult.rating || 8.0,
-        studio: tvmazeResult.studio || 'Television Network',
-        country: tvmazeResult.country || 'United States',
-        language: tvmazeResult.language || 'English',
-        recommendedFolderStructure: tvmazeResult.recommendedFolderStructure || `series/${tvmazeResult.title} (${tvmazeResult.year})/`,
-        recommendedFilenames: tvmazeResult.recommendedFilenames || ['tvshow.nfo', 'poster.jpg'],
-        posterUrl: tvmazeResult.posterUrl || 'https://images.unsplash.com/photo-1509198397868-475647b2a1e5?w=800&auto=format&fit=crop&q=80',
-        fanartUrl: tvmazeResult.fanartUrl || 'https://images.unsplash.com/photo-1518709268805-4e9042af9f23?w=1600&auto=format&fit=crop&q=80',
-        seasons: tvmazeResult.seasons,
-        source: 'tvmaze-direct',
-      };
+    if (!signal?.aborted) {
+      const tvmazeResult = await fetchFromTVMaze(cleanTitle, signal);
+      if (tvmazeResult && tvmazeResult.title) {
+        return {
+          id: `tvmaze-${Date.now()}`,
+          type: 'series',
+          title: tvmazeResult.title,
+          originalTitle: tvmazeResult.originalTitle || tvmazeResult.title,
+          year: inputYear || tvmazeResult.year || 2024,
+          premiered: tvmazeResult.premiered || `${tvmazeResult.year || 2024}-01-01`,
+          genres: tvmazeResult.genres || ['Drama'],
+          overview: tvmazeResult.overview || '',
+          tagline: `Official series ${tvmazeResult.title}`,
+          rating: tvmazeResult.rating || 8.0,
+          studio: tvmazeResult.studio || 'Television Network',
+          country: tvmazeResult.country || 'United States',
+          language: tvmazeResult.language || 'English',
+          recommendedFolderStructure: tvmazeResult.recommendedFolderStructure || `series/${tvmazeResult.title} (${tvmazeResult.year})/`,
+          recommendedFilenames: tvmazeResult.recommendedFilenames || ['tvshow.nfo', 'poster.jpg'],
+          posterUrl: tvmazeResult.posterUrl || 'https://images.unsplash.com/photo-1509198397868-475647b2a1e5?w=800&auto=format&fit=crop&q=80',
+          fanartUrl: tvmazeResult.fanartUrl || 'https://images.unsplash.com/photo-1518709268805-4e9042af9f23?w=1600&auto=format&fit=crop&q=80',
+          seasons: tvmazeResult.seasons,
+          source: 'tvmaze-direct',
+        };
+      }
     }
   }
 

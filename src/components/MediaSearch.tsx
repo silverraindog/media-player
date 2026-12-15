@@ -1703,21 +1703,30 @@ export const MediaSearch: React.FC<MediaSearchProps> = React.memo(({
 
       const data = await res.json();
       if (data.success && Array.isArray(data.results)) {
+        const updatedItems: MediaMetadata[] = [];
         data.results.forEach((resItem: any) => {
           const match = mediaLibrary.find(
             (m) => m.title.toLowerCase() === (resItem.originalInput || resItem.title || '').toLowerCase()
           );
-          if (match && onSaveCategorizedMedia) {
-            onSaveCategorizedMedia({
+          if (match) {
+            updatedItems.push({
               ...match,
               genres: Array.from(new Set([...(match.genres || []), ...(resItem.genres || [])])),
               year: resItem.year || match.year,
               rating: resItem.rating || match.rating,
               overview: resItem.overview || match.overview,
               posterUrl: resItem.posterUrl || match.posterUrl,
+              status: 'categorized',
             });
           }
         });
+        if (updatedItems.length > 0) {
+          if (onImportMediaBatch) {
+            onImportMediaBatch(updatedItems);
+          } else if (onSaveCategorizedMedia) {
+            updatedItems.forEach((m) => onSaveCategorizedMedia(m));
+          }
+        }
         setBatchCategorizeSuccess(`Auto-categorized ${data.results.length} titles via web database!`);
         setTimeout(() => setBatchCategorizeSuccess(null), 4000);
       }
@@ -1725,22 +1734,39 @@ export const MediaSearch: React.FC<MediaSearchProps> = React.memo(({
       console.error('Batch categorize error:', err);
       // Final attempt: fallback to local resolver if everything else fails
       let successCount = 0;
+      const pendingHardCatch: MediaMetadata[] = [];
+      const flushHardCatch = () => {
+        if (pendingHardCatch.length === 0) return;
+        const chunk = pendingHardCatch.splice(0, pendingHardCatch.length);
+        if (onImportMediaBatch) {
+          onImportMediaBatch(chunk);
+        } else if (onSaveCategorizedMedia) {
+          chunk.forEach((item) => onSaveCategorizedMedia(item));
+        }
+      };
+
       for (const item of mediaLibrary) {
         try {
           const resolved = await resolveMediaWithFallback(item.title, item.type, item.year);
-          if (resolved && onSaveCategorizedMedia) {
-            onSaveCategorizedMedia({
+          if (resolved) {
+            pendingHardCatch.push({
               ...item,
               ...resolved,
               id: item.id,
               title: item.title,
+              status: 'categorized',
             });
             successCount++;
+            if (pendingHardCatch.length >= 10) {
+              flushHardCatch();
+            }
           }
         } catch (itemErr) {
           console.warn(`Failed to resolve ${item.title} during hard catch fallback:`, itemErr);
         }
+        await new Promise((r) => setTimeout(r, 16));
       }
+      flushHardCatch();
       setBatchCategorizeSuccess(`Local Fallback: Categorized ${successCount} items!`);
       setTimeout(() => setBatchCategorizeSuccess(null), 4000);
     } finally {
@@ -1763,6 +1789,16 @@ export const MediaSearch: React.FC<MediaSearchProps> = React.memo(({
     setIsCategorizingUncategorized(true);
     setBatchCategorizeSuccess(null);
     let successCount = 0;
+    const pendingChunk: MediaMetadata[] = [];
+    const flushChunk = () => {
+      if (pendingChunk.length === 0) return;
+      const chunk = pendingChunk.splice(0, pendingChunk.length);
+      if (onImportMediaBatch) {
+        onImportMediaBatch(chunk);
+      } else if (onSaveCategorizedMedia) {
+        chunk.forEach((m) => onSaveCategorizedMedia(m));
+      }
+    };
 
     try {
       for (const item of uncategorizedItems) {
@@ -1771,10 +1807,10 @@ export const MediaSearch: React.FC<MediaSearchProps> = React.memo(({
             item.title,
             item.type,
             item.year,
-            { maxRetries: 2, initialDelayMs: 250 }
+            { maxRetries: 1, initialDelayMs: 200, timeoutMs: 4000 }
           );
-          if (result && onSaveCategorizedMedia) {
-            onSaveCategorizedMedia({
+          if (result) {
+            pendingChunk.push({
               ...item,
               ...result,
               id: item.id,
@@ -1782,11 +1818,17 @@ export const MediaSearch: React.FC<MediaSearchProps> = React.memo(({
               status: 'categorized',
             });
             successCount++;
+            if (pendingChunk.length >= 10) {
+              flushChunk();
+            }
           }
         } catch (itemErr) {
           console.warn(`[MediaSearch] Failed to categorize "${item.title}":`, itemErr);
         }
+        // Yield to the event loop between items so the browser repaints and stays responsive
+        await new Promise((r) => setTimeout(r, 20));
       }
+      flushChunk();
       setBatchCategorizeSuccess(`Categorized ${successCount} uncategorized items successfully!`);
       setTimeout(() => setBatchCategorizeSuccess(null), 4000);
     } catch (err) {

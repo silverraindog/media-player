@@ -478,12 +478,10 @@ export const UNSORTED_FOLDER_REGEX =
   /(?:^|[\\/])(sort|unsorted|in[\s._-]?flight|downloads?|incoming|temp|staging|scratch|misc)(?:[\\/]|$)/i;
 
 export function isMediaInUnsortedPath(m: MediaMetadata): boolean {
-  const candidates = [
-    m.path,
-    m.folderPath,
-    m.recommendedFolderStructure,
-  ].filter((v): v is string => typeof v === 'string' && v.trim().length > 0);
-  return candidates.some((p) => UNSORTED_FOLDER_REGEX.test(p));
+  if (m.path && UNSORTED_FOLDER_REGEX.test(m.path)) return true;
+  if (m.folderPath && UNSORTED_FOLDER_REGEX.test(m.folderPath)) return true;
+  if (m.recommendedFolderStructure && UNSORTED_FOLDER_REGEX.test(m.recommendedFolderStructure)) return true;
+  return false;
 }
 
 export interface UnimportedUnsortedEntry {

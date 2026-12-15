@@ -476,6 +476,16 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
   const [apiLogs, setApiLogs] = useState<ApiLogItemEntry[]>([]);
   const [showLogsPanel, setShowLogsPanel] = useState(false);
   const activeTaskAbortRef = useRef<AbortController | null>(null);
+  const apiLogsBufferRef = useRef<ApiLogItemEntry[]>([]);
+  const flushLogsTimerRef = useRef<number | null>(null);
+  const showLogsPanelRef = useRef(showLogsPanel);
+  showLogsPanelRef.current = showLogsPanel;
+
+  useEffect(() => {
+    if (showLogsPanel) {
+      setApiLogs([...apiLogsBufferRef.current]);
+    }
+  }, [showLogsPanel]);
 
   const appendApiLog = useCallback((entry: CategorizerDiagnosticLog) => {
     const newEntry: ApiLogItemEntry = {
@@ -483,7 +493,17 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
       timestamp: new Date().toISOString(),
       ...entry,
     };
-    setApiLogs((prev) => [newEntry, ...prev.slice(0, 49)]);
+    apiLogsBufferRef.current = [newEntry, ...apiLogsBufferRef.current.slice(0, 49)];
+
+    // Only update React state if the logs panel is currently open, and throttle to 200ms
+    if (showLogsPanelRef.current) {
+      if (flushLogsTimerRef.current === null) {
+        flushLogsTimerRef.current = window.setTimeout(() => {
+          flushLogsTimerRef.current = null;
+          setApiLogs([...apiLogsBufferRef.current]);
+        }, 200);
+      }
+    }
   }, []);
 
   // Synchronize when initialQuery or initialType changes
@@ -592,15 +612,17 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
 
   const sourceUncatList = showAllLibraryInUncat ? mediaLibrary : incompleteItems;
 
-  // Non-blocking chunked scan of sambaTree so large trees never freeze modal open.
+  // Non-blocking chunked scan of sambaTree scoped to uncategorized tab to prevent freezing search tab.
   // Skips re-scanning mid-batch and clears retained node references when modal closes.
   useEffect(() => {
-    if (!isOpen || !Array.isArray(sambaTree) || sambaTree.length === 0) {
-      setUnimportedUnsorted((prev) =>
-        prev.folderPaths.length === 0 && prev.fileNodes.length === 0
-          ? prev
-          : { folderPaths: [], fileNodes: [] }
-      );
+    if (!isOpen || activeTabFilter !== 'uncategorized' || !Array.isArray(sambaTree) || sambaTree.length === 0) {
+      if (!isOpen) {
+        setUnimportedUnsorted((prev) =>
+          prev.folderPaths.length === 0 && prev.fileNodes.length === 0
+            ? prev
+            : { folderPaths: [], fileNodes: [] }
+        );
+      }
       return;
     }
     if (batchProcessing) return;
@@ -614,13 +636,13 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
           }
         })
         .catch(() => null);
-    }, 250);
+    }, 400);
 
     return () => {
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [isOpen, sambaTree, mediaLibrary, batchProcessing]);
+  }, [isOpen, activeTabFilter, sambaTree, mediaLibrary, batchProcessing]);
 
   // Abort any in-flight search or batch categorization when modal closes
   useEffect(() => {
@@ -665,7 +687,7 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
     scopedMissingSynCount,
     scopedMissingArtCount,
   } = useMemo(() => {
-    if (!isOpen) {
+    if (!isOpen || activeTabFilter !== 'uncategorized') {
       return {
         seriesIncompleteCount: 0,
         movieIncompleteCount: 0,
@@ -712,7 +734,7 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
       scopedMissingSynCount: missingSyn,
       scopedMissingArtCount: missingArt,
     };
-  }, [isOpen, sourceUncatList, uncatCategoryFilter, flagsById]);
+  }, [isOpen, activeTabFilter, sourceUncatList, uncatCategoryFilter, flagsById]);
 
   const batchTargetItems = useMemo(() => {
     if (!isOpen) return [] as MediaMetadata[];
@@ -906,7 +928,7 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
       try {
         let itemData = await categorizeMediaWithRetry(item.title, item.type, item.year, {
           maxRetries: 1,
-          timeoutMs: 6500,
+          timeoutMs: 4000,
           signal: batchAbort.signal,
           onDiagnosticLog: appendApiLog,
         });
@@ -914,7 +936,12 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
         if (batchAbort.signal.aborted) return;
 
         if (!itemData) {
-          const fallbackResolved = await resolveMediaWithFallback(item.title, item.type, item.year);
+          const fallbackResolved = await resolveMediaWithFallback(
+            item.title,
+            item.type,
+            item.year,
+            batchAbort.signal
+          );
           if (batchAbort.signal.aborted) return;
           appendApiLog({
             method: 'CLIENT_RESOLVER',
@@ -973,6 +1000,8 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
         if (!batchAbort.signal.aborted) {
           setBatchProgress({ current: completedCount, total: targetSnapshot.length });
         }
+        // Yield to the browser frame budget to prevent UI freezes
+        await new Promise((resolve) => setTimeout(resolve, 20));
       }
     };
 
@@ -1058,8 +1087,10 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
           const secondary = await fetchSecondaryMetadata(
             q,
             effectiveType,
-            parsedYear
+            parsedYear,
+            searchAbort.signal
           );
+          if (searchAbort.signal.aborted) return;
 
           if (secondary) {
             media = secondary;
@@ -1095,8 +1126,10 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
             const resolved = await resolveMediaWithFallback(
               q,
               effectiveType,
-              parsedYear
+              parsedYear,
+              searchAbort.signal
             );
+            if (searchAbort.signal.aborted) return;
             appendApiLog({
               method: 'CLIENT_RESOLVER',
               url: `fallback://${effectiveType}/${encodeURIComponent(q)}`,
@@ -1114,6 +1147,7 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
             }
           }
         } catch (resolverErr: any) {
+          if (searchAbort.signal.aborted) return;
           console.warn('Secondary / universal resolver warning:', resolverErr);
           appendApiLog({
             method: 'SECONDARY_FALLBACK',
@@ -1127,8 +1161,10 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
           const resolved = await resolveMediaWithFallback(
             q,
             effectiveType,
-            parsedYear
+            parsedYear,
+            searchAbort.signal
           );
+          if (searchAbort.signal.aborted) return;
           appendApiLog({
             method: 'CLIENT_RESOLVER',
             url: `fallback://${effectiveType}/${encodeURIComponent(q)}`,
@@ -1146,6 +1182,8 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
           }
         }
       }
+
+      if (searchAbort.signal.aborted) return;
 
       if (!media) {
         // Safe instant fallback: Check if query exists in media library or matching item
@@ -1175,13 +1213,16 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
       setDetectedCategories(finalizedMedia.genres || ['Drama']);
       setSelectedPrimaryCategory(finalizedMedia.genres?.[0] || 'Drama');
     } catch (err: any) {
+      if (searchAbort.signal.aborted) return;
       console.error('Web categorization search error:', err);
       try {
         const resolved = await resolveMediaWithFallback(
           q,
           effectiveType,
-          yearHint ? parseInt(yearHint, 10) : undefined
+          yearHint ? parseInt(yearHint, 10) : undefined,
+          searchAbort.signal
         );
+        if (searchAbort.signal.aborted) return;
         if (resolved) {
           appendApiLog({
             method: 'CLIENT_RESOLVER',
@@ -1221,7 +1262,9 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
         setErrorMsg(msg);
       }
     } finally {
-      setIsSearching(false);
+      if (!searchAbort.signal.aborted) {
+        setIsSearching(false);
+      }
     }
   };
 

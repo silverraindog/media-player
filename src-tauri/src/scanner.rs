@@ -94,7 +94,7 @@ pub fn scan_directory_recursive<P: AsRef<Path>>(
     let mut summary = ScanSummary::default();
 
     if !root.exists() {
-        eprintln!("[Scanner] Specified root path does not exist: {}", root.display());
+        tracing::error!("\[Scanner] Specified root path does not exist: {}", root.display());
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
             format!("Path does not exist: {}", root.display()),
@@ -143,7 +143,7 @@ pub fn scan_directory_recursive<P: AsRef<Path>>(
                 Ok(e) => e,
                 Err(err) => {
                     summary.io_errors += 1;
-                    eprintln!("[Scanner] [Read Error] Failed reading entry: {}", err);
+                    tracing::error!("[Scanner] [Read Error] Failed reading entry: {}", err);
                     continue;
                 }
             };

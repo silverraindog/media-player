@@ -10,6 +10,12 @@ use ffmpeg_light::config::FfmpegLocator;
 use ffmpeg_light::TranscodeBuilder;
 use walkdir::WalkDir;
 use tauri::AppHandle;
+use tracing;
+
+// Initialize tracing subscriber to read log level from RUST_LOG
+tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+    .init();
+
 
 mod ai;
 mod db;
@@ -1078,7 +1084,7 @@ async fn scan_and_import_volumes(
             let entry = match entry_res {
                 Ok(e) => e,
                 Err(err) => {
-                    eprintln!("[Scanner] [Permission Denied/Error] Path: {:?} | Error: {:?}", err.path().unwrap_or(std::path::Path::new("unknown")), err);
+                    tracing::error!("[Scanner] [Permission Denied/Error] Path: {:?} | Error: {:?}", err.path().unwrap_or(std::path::Path::new("unknown")), err);
                     continue;
                 }
             };
@@ -1111,7 +1117,8 @@ async fn scan_and_import_volumes(
             };
 
             if let Err(e) = db::save_media(app_handle.clone(), media_item) {
-                eprintln!("[DB] Failed to save media {}: {}", full_path, e);
+                tracing::error!("\[DB] Failed to save media {}: {}", full_path.to_string_lossy(), e);
+            tracing::error!("[DB] Failed to save media {}: {}", full_path.to_string_lossy(), e);
             } else {
                 count += 1;
             }

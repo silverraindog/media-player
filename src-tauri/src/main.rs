@@ -10,21 +10,6 @@ use ffmpeg_light::config::FfmpegLocator;
 use ffmpeg_light::TranscodeBuilder;
 use walkdir::WalkDir;
 use tauri::AppHandle;
-use tracing;
-
-// Initialize tracing subscriber to read log level from RUST_LOG
-use tracing_subscriber;
-
-fn main() {
-    tracing_subscriber::fmt::Subscriber::new()
-        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
-        .init();
-
-    // Your application code here
-}
-tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
-    .init();
-
 
 mod ai;
 mod db;
@@ -34,40 +19,20 @@ pub mod scanner;
 fn vault_purge_transcode_cache(app_handle: AppHandle, limit_gb: u64) -> Result<(), String> {
     let data_dir = db::get_data_dir(&app_handle);
     let transcode_dir = data_dir.join("transcoded");
-    let temp_dir = std::env::temp_dir();
-
-    let limit_bytes = limit_gb.saturating_mul(1024 * 1024 * 1024);
-    let mut files: Vec<(PathBuf, std::fs::Metadata)> = Vec::new();
-
-    if transcode_dir.exists() {
-        if let Ok(entries) = fs::read_dir(&transcode_dir) {
-            for entry in entries.flatten() {
-                if let Ok(meta) = entry.metadata() {
-                    if meta.is_file() {
-                        files.push((entry.path(), meta));
-                    }
-                }
-            }
-        }
-    }
-
-    if let Ok(entries) = fs::read_dir(&temp_dir) {
-        for entry in entries.flatten() {
-            let name = entry.file_name();
-            let name_str = name.to_string_lossy();
-            if name_str.starts_with("sambavault-transcode-") {
-                if let Ok(meta) = entry.metadata() {
-                    if meta.is_file() {
-                        files.push((entry.path(), meta));
-                    }
-                }
-            }
-        }
-    }
-
-    if files.is_empty() {
+    if !transcode_dir.exists() {
         return Ok(());
     }
+
+    let limit_bytes = limit_gb * 1024 * 1024 * 1024;
+
+    let mut files: Vec<(PathBuf, std::fs::Metadata)> = fs::read_dir(&transcode_dir)
+        .map_err(|e| e.to_string())?
+        .filter_map(|entry| entry.ok())
+        .filter_map(|entry| {
+            let meta = entry.metadata().ok()?;
+            Some((entry.path(), meta))
+        })
+        .collect();
 
     let total_size: u64 = files.iter().map(|(_, meta)| meta.len()).sum();
     if total_size <= limit_bytes {
@@ -83,7 +48,7 @@ fn vault_purge_transcode_cache(app_handle: AppHandle, limit_gb: u64) -> Result<(
             break;
         }
         if fs::remove_file(&path).is_ok() {
-            current_size = current_size.saturating_sub(meta.len());
+            current_size -= meta.len();
         }
     }
 
@@ -1070,8 +1035,9 @@ fn generate_media_id(path: &str) -> String {
 async fn scan_and_import_volumes(
     app_handle: tauri::AppHandle,
     mount_paths: Option<Vec<String>>,
+    mountPaths: Option<Vec<String>>,
 ) -> Result<Vec<String>, String> {
-    let paths = mount_paths.unwrap_or_default();
+    let paths = mount_paths.or(mountPaths).unwrap_or_default();
     let mut results = Vec::new();
 
     for path_str in paths {
@@ -1093,7 +1059,7 @@ async fn scan_and_import_volumes(
             let entry = match entry_res {
                 Ok(e) => e,
                 Err(err) => {
-                    tracing::error!("[Scanner] [Permission Denied/Error] Path: {:?} | Error: {:?}", err.path().unwrap_or(std::path::Path::new("unknown")), err);
+                    eprintln!("[Scanner] [Permission Denied/Error] Path: {:?} | Error: {:?}", err.path().unwrap_or(std::path::Path::new("unknown")), err);
                     continue;
                 }
             };
@@ -1126,8 +1092,7 @@ async fn scan_and_import_volumes(
             };
 
             if let Err(e) = db::save_media(app_handle.clone(), media_item) {
-                tracing::error!(r"\[DB] Failed to save media {}: {}", full_path.to_string_lossy(), e);
-            tracing::error!("[DB] Failed to save media {}: {}", full_path.to_string_lossy(), e);
+                eprintln!("[DB] Failed to save media {}: {}", full_path, e);
             } else {
                 count += 1;
             }
@@ -1135,6 +1100,11 @@ async fn scan_and_import_volumes(
         results.push(format!("Successfully imported {} items from {}", count, path_str));
     }
     Ok(results)
+}
+
+#[tauri::command]
+async fn sanitize_samba_path_command(raw_path: String) -> Result<String, String> {
+    Ok(sanitize_samba_path(&raw_path))
 }
 
 fn should_skip_walk_entry(raw_name: &std::ffi::OsStr) -> bool {
@@ -1160,17 +1130,20 @@ fn should_skip_walk_entry(raw_name: &std::ffi::OsStr) -> bool {
 async fn perform_fast_scan(
     window: tauri::Window,
     root_path: Option<String>,
+    rootPath: Option<String>,
     safe_scan: Option<bool>,
+    safeScan: Option<bool>,
     max_depth: Option<usize>,
+    maxDepth: Option<usize>,
 ) -> Result<Vec<ScannedFileItem>, String> {
-    let target = root_path.unwrap_or_default();
+    let target = root_path.or(rootPath).unwrap_or_default();
     let resolved_path = resolve_absolute_samba_path(&target);
     if !resolved_path.exists() {
         return Err(format!("Root path does not exist: {}", resolved_path.display()));
     }
 
-    let is_safe = safe_scan.unwrap_or(false);
-    let depth_limit = max_depth.unwrap_or(if is_safe { 3 } else { 30 });
+    let is_safe = safe_scan.or(safeScan).unwrap_or(false);
+    let depth_limit = max_depth.or(maxDepth).unwrap_or(if is_safe { 3 } else { 30 });
     let max_scan_items = if is_safe { 20000 } else { 500000 };
 
     let debug_enabled = std::env::var("RUST_LOG").map(|v| v == "debug" || v == "trace").unwrap_or(false)
@@ -1309,8 +1282,9 @@ async fn perform_fast_scan(
 #[tauri::command]
 async fn check_volume_mounted(
     share_name: Option<String>,
+    shareName: Option<String>,
 ) -> Result<VolumeMountInfo, String> {
-    let target_share = share_name.unwrap_or_default();
+    let target_share = share_name.or(shareName).unwrap_or_default();
     let candidate_paths = scanner::get_candidate_mount_paths(&target_share);
 
     for path in candidate_paths {
@@ -1432,9 +1406,10 @@ async fn mount_samba_share(
     password: Option<String>,
     guest: Option<bool>,
     is_guest: Option<bool>,
+    isGuest: Option<bool>,
 ) -> Result<MountActionResult, String> {
     let srv = server.or(host).unwrap_or_else(|| "127.0.0.1".to_string());
-    let is_g = is_guest.or(guest).unwrap_or(false);
+    let is_g = is_guest.or(isGuest).or(guest).unwrap_or(false);
     let port_num = port.unwrap_or(445);
 
     let smb_url = if is_g || username.as_deref().unwrap_or("").is_empty() {
@@ -1505,14 +1480,18 @@ async fn mount_samba_share(
 async fn scan_samba_volume(
     window: tauri::Window,
     share_name: Option<String>,
+    shareName: Option<String>,
     custom_path: Option<String>,
+    customPath: Option<String>,
     extensions: Option<Vec<String>>,
     safe_scan: Option<bool>,
+    safeScan: Option<bool>,
     max_depth: Option<usize>,
+    maxDepth: Option<usize>,
 ) -> Result<ScanVolumeResult, String> {
-    let target_share = share_name.unwrap_or_default();
+    let target_share = share_name.or(shareName).unwrap_or_default();
     let default_mount = Path::new("/Volumes").join(&target_share);
-    let resolved_path = if let Some(custom) = custom_path {
+    let resolved_path = if let Some(custom) = custom_path.or(customPath) {
         resolve_absolute_samba_path(&custom)
     } else {
         default_mount
@@ -1528,8 +1507,8 @@ async fn scan_samba_volume(
         });
     }
 
-    let is_safe = safe_scan.unwrap_or(false);
-    let depth_limit = max_depth.unwrap_or(if is_safe { 12 } else { 30 });
+    let is_safe = safe_scan.or(safeScan).unwrap_or(false);
+    let depth_limit = max_depth.or(maxDepth).unwrap_or(if is_safe { 12 } else { 30 });
     let max_scan_items = if is_safe { 50000 } else { 500000 };
 
     let allowed_exts: Option<HashSet<String>> = extensions.map(|exts| {
@@ -1669,17 +1648,12 @@ async fn scan_samba_volume(
     })
 }
 
-fn reap_child_in_background(mut child: std::process::Child) {
-    std::thread::spawn(move || {
-        let _ = child.wait();
-    });
-}
-
 #[tauri::command]
 async fn open_in_system_player(
     file_path: Option<String>,
+    filePath: Option<String>,
 ) -> Result<String, String> {
-    let target = file_path.unwrap_or_default();
+    let target = file_path.or(filePath).unwrap_or_default();
     #[cfg(target_os = "macos")]
     let res = Command::new("open").arg(&target).spawn();
     #[cfg(target_os = "windows")]
@@ -1688,10 +1662,7 @@ async fn open_in_system_player(
     let res = Command::new("xdg-open").arg(&target).spawn();
 
     match res {
-        Ok(child) => {
-            reap_child_in_background(child);
-            Ok(format!("Opened file in system player: {}", target))
-        }
+        Ok(_) => Ok(format!("Opened file in system player: {}", target)),
         Err(e) => Err(format!("Failed to open system player: {}", e)),
     }
 }
@@ -1699,8 +1670,9 @@ async fn open_in_system_player(
 #[tauri::command]
 async fn open_in_vlc(
     file_path: Option<String>,
+    filePath: Option<String>,
 ) -> Result<String, String> {
-    let raw = file_path.unwrap_or_default();
+    let raw = file_path.or(filePath).unwrap_or_default();
     let mut target = raw.trim().to_string();
     if target.starts_with("file://") {
         target = target.trim_start_matches("file://").to_string();
@@ -1722,10 +1694,7 @@ async fn open_in_vlc(
     let res = Command::new("vlc").arg(&target).spawn();
 
     match res {
-        Ok(child) => {
-            reap_child_in_background(child);
-            Ok("Opened in VLC".to_string())
-        }
+        Ok(_) => Ok("Opened in VLC".to_string()),
         Err(e) => Err(format!("Failed to launch VLC: {}", e)),
     }
 }
@@ -1733,8 +1702,9 @@ async fn open_in_vlc(
 #[tauri::command]
 async fn open_in_iina(
     file_path: Option<String>,
+    filePath: Option<String>,
 ) -> Result<String, String> {
-    let raw = file_path.unwrap_or_default();
+    let raw = file_path.or(filePath).unwrap_or_default();
     let mut target = raw.trim().to_string();
     if target.starts_with("file://") {
         target = target.trim_start_matches("file://").to_string();
@@ -1752,10 +1722,7 @@ async fn open_in_iina(
     ));
 
     match res {
-        Ok(child) => {
-            reap_child_in_background(child);
-            Ok("Opened in IINA".to_string())
-        }
+        Ok(_) => Ok("Opened in IINA".to_string()),
         Err(e) => Err(format!("Failed to launch IINA: {}", e)),
     }
 }

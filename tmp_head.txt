@@ -1,0 +1,20 @@
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+use std::fs;
+use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
+use std::path::{Component, Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+use ffmpeg_light::config::FfmpegLocator;
+use ffmpeg_light::TranscodeBuilder;
+use walkdir::WalkDir;
+use tauri::AppHandle;
+use tracing;
+
+// Initialize tracing subscriber to read log level from RUST_LOG
+use tracing_subscriber;
+
+fn main() {
+    tracing_subscriber::fmt::Subscriber::new()
+        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())

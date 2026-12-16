@@ -5,18 +5,21 @@ on:
     branches:
       - main
     tags:
-      - 'v*'
-      - '[0-9]+.[0-9]+.[0-9]+*'
-      - '*.*.*'
+      - "v*"
+      - "*.*.*"
+  pull_request:
+    branches:
+      - main
   workflow_dispatch:
     inputs:
       version:
-        description: 'Specific version tag to release (e.g. 0.0.1, 0.0.2). If omitted, auto-increments the latest tag.'
+        description: "Specific version tag to release (e.g. 0.0.1, 0.0.2). If omitted, auto-increments the latest tag."
         required: false
-        default: ''
+        default: ""
 
 permissions:
   contents: write
+  pull-requests: read
 
 jobs:
   determine-version:
@@ -25,6 +28,7 @@ jobs:
     outputs:
       release_version: ${{ steps.calc_ver.outputs.version }}
       release_tag: ${{ steps.calc_ver.outputs.tag }}
+      is_release: ${{ steps.calc_ver.outputs.is_release }}
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v5
@@ -40,6 +44,18 @@ jobs:
         id: calc_ver
         shell: bash
         run: |
+          # 0. Pull Request: Do NOT create git tags or publish a GitHub Release
+          if [[ "${{ github.event_name }}" == "pull_request" ]]; then
+            PR_NUM="${{ github.event.pull_request.number }}"
+            echo "version=0.0.0-pr.${PR_NUM}" >> $GITHUB_OUTPUT
+            echo "tag=pr-${PR_NUM}" >> $GITHUB_OUTPUT
+            echo "is_release=false" >> $GITHUB_OUTPUT
+            echo "Pull Request #${PR_NUM} detected: building for verification only."
+            exit 0
+          fi
+
+          echo "is_release=true" >> $GITHUB_OUTPUT
+
           # 1. Direct tag push (e.g., git push origin 0.0.1 or v0.0.1)
           if [[ "${{ github.ref_type }}" == "tag" ]]; then
             RAW_TAG="${{ github.ref_name }}"
@@ -65,13 +81,11 @@ jobs:
             exit 0
           fi
 
-          # 3. Push to main: automatically increment version tag (e.g., 0.0.1 -> 0.0.2 -> etc)
+          # 3. Push to main: automatically increment version tag (e.g., 0.0.1 -> 0.0.2)
           git fetch --tags --force origin 2>/dev/null || true
-          
-          # Find latest semver tag (either 0.0.1 or v0.0.1)
-          # We use || true to prevent grep from failing the script if no tags match
+
           LATEST_TAG=$(git tag -l | grep -E '^v?[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1 || echo "")
-          
+
           if [[ -z "$LATEST_TAG" ]]; then
             echo "No existing semver tags found. Checking package.json..."
             PKG_VER=$(node -p "try { require('./package.json').version } catch(e){'0.0.1'}" || echo "0.0.1")
@@ -99,7 +113,7 @@ jobs:
           git push origin "${NEXT_TAG}" || echo "Tag push skipped or already exists on origin"
 
   release-desktop:
-    name: Release (${{ matrix.platform }})
+    name: Build & Release (${{ matrix.platform }})
     needs: determine-version
     runs-on: ${{ matrix.os }}
     strategy:
@@ -116,8 +130,11 @@ jobs:
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
 
       - name: SonarQube Scan
+        if: matrix.platform == 'linux'
         uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
@@ -140,13 +157,11 @@ jobs:
           node scripts/sync-version.cjs "${{ needs.determine-version.outputs.release_version }}" "${{ github.sha }}" "$BUILD_DATE"
 
       - name: Generate Release Notes
+        if: needs.determine-version.outputs.is_release == 'true'
         id: notes
         shell: bash
         run: |
-          # Use a temporary file to avoid issues with special characters in bash variables
           node scripts/get-release-notes.cjs "${{ needs.determine-version.outputs.release_version }}" > release_notes.md
-          
-          # Set the output using the new environment file method for multi-line strings
           echo "release_notes<<EOF" >> $GITHUB_OUTPUT
           cat release_notes.md >> $GITHUB_OUTPUT
           echo "EOF" >> $GITHUB_OUTPUT
@@ -163,7 +178,7 @@ jobs:
       - name: Rust Cache
         uses: swatinem/rust-cache@v2
         with:
-          workspaces: './src-tauri -> target'
+          workspaces: "./src-tauri -> target"
 
       - name: Install Frontend Dependencies
         run: npm install --include=optional --force
@@ -176,14 +191,23 @@ jobs:
           fi
           node scripts/download-ffmpeg.cjs
 
+      # Runs on PRs: Builds the app to ensure everything compiles without publishing a release
+      - name: Build Desktop App (PR Check)
+        if: needs.determine-version.outputs.is_release == 'false'
+        uses: tauri-apps/tauri-action@v0
+        with:
+          projectPath: "./"
+
+      # Runs on push to main / tags / manual dispatch: Builds and publishes the GitHub Release
       - name: Build and Release Desktop App
+        if: needs.determine-version.outputs.is_release == 'true'
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           projectPath: "./"
           tagName: ${{ needs.determine-version.outputs.release_tag }}
-          releaseName: 'SambaVault ${{ needs.determine-version.outputs.release_tag }}'
+          releaseName: "SambaVault ${{ needs.determine-version.outputs.release_tag }}"
           releaseBody: ${{ steps.notes.outputs.release_notes }}
           releaseDraft: false
           prerelease: false

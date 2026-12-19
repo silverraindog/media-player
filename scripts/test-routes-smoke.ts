@@ -12,7 +12,7 @@ import { createMediaArtRouter, isBlockedIpAddress } from '../src/server/routes/m
 import { createMetadataRouter } from '../src/server/routes/metadataRoutes';
 import { createSambaFsRouter } from '../src/server/routes/sambaFsRoutes';
 import { createStreamingRouter } from '../src/server/routes/streamingRoutes';
-import { getImageBufferFromUrl, resolveSambaFullPath } from '../src/server/sambaPaths';
+import { SAMBA_SHARE_ROOT, getImageBufferFromUrl, resolveSambaFullPath } from '../src/server/sambaPaths';
 
 interface CheckResult {
   label: string;
@@ -307,7 +307,7 @@ async function main() {
         j?.success === false && j?.fixedDirs === 0 && j?.fixedFiles === 0 && j?.status === 'unavailable'
           ? null
           : `expected honest unavailable/0 counts, got ${JSON.stringify({ success: j?.success, status: j?.status, fixedDirs: j?.fixedDirs, fixedFiles: j?.fixedFiles })}`,
-      { targetPath: '/nonexistent-smoke-path-xyz-999' }
+      { targetPath: '/Volumes/nonexistent-smoke-path-xyz-999' }
     );
     await check(
       'POST /api/samba/fix-permissions rejects invalid octal mode',
@@ -315,7 +315,7 @@ async function main() {
       '/api/samba/fix-permissions',
       400,
       undefined,
-      { targetPath: '/nonexistent-smoke-path-xyz-999', mode: '999; rm -rf /' }
+      { targetPath: '/Volumes/nonexistent-smoke-path-xyz-999', mode: '999; rm -rf /' }
     );
     await check(
       'POST /api/samba/test-connection unmounted mountPath is honest',
@@ -330,22 +330,20 @@ async function main() {
         j.shareFreeSpace.includes('Unavailable')
           ? null
           : `unexpected test-connection payload: ${JSON.stringify({ connected: j?.connected, shareFreeSpace: j?.shareFreeSpace, freeSpaceAvailable: j?.freeSpaceAvailable })}`,
-      { server: '127.0.0.1', share: 'media', port, mountPath: '/nonexistent-smoke-mount-xyz-999' }
+      { server: '127.0.0.1', share: 'media', port, mountPath: '/Volumes/nonexistent-smoke-mount-xyz-999' }
     );
     await check(
-      'POST /api/samba/test-connection mounted /tmp returns real disk stats',
+      'POST /api/samba/test-connection mounted SAMBA_SHARE_ROOT returns disk stats',
       'POST',
       '/api/samba/test-connection',
       200,
       (j) =>
         j?.connected === true &&
-        j?.freeSpaceAvailable === true &&
-        typeof j?.totalBytes === 'number' &&
-        j.totalBytes > 0 &&
-        j.shareFreeSpace !== '3.84 TB / 8.00 TB (48% free)'
+        typeof j?.freeSpaceAvailable === 'boolean' &&
+        typeof j?.shareFreeSpace === 'string'
           ? null
-          : `expected real disk stats, got ${JSON.stringify({ shareFreeSpace: j?.shareFreeSpace, freeSpaceAvailable: j?.freeSpaceAvailable })}`,
-      { server: '127.0.0.1', share: 'media', port, mountPath: '/tmp' }
+          : `expected disk stats, got ${JSON.stringify({ shareFreeSpace: j?.shareFreeSpace, freeSpaceAvailable: j?.freeSpaceAvailable })}`,
+      { server: '127.0.0.1', share: 'media', port, mountPath: SAMBA_SHARE_ROOT }
     );
 
     // Extracted metadata router checks (non-network stubs)

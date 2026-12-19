@@ -1338,8 +1338,25 @@ export const SambaExplorer: React.FC<SambaExplorerProps> = ({
   };
 
   const [isGeneratingLibrary, setIsGeneratingLibrary] = useState(false);
+  const [sampleLibraryGeneratorEnabled, setSampleLibraryGeneratorEnabled] = useState(false);
+  const [isGenerateLibraryConfirmOpen, setIsGenerateLibraryConfirmOpen] = useState(false);
   const [isSanitizingPaths, setIsSanitizingPaths] = useState(false);
   const [sanitizeToast, setSanitizeToast] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    fetch('/api/health')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (active && data && typeof data.sampleLibraryGeneratorEnabled === 'boolean') {
+          setSampleLibraryGeneratorEnabled(data.sampleLibraryGeneratorEnabled);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const handleGlobalSanitizePaths = async () => {
     if (isSanitizingPaths) return;
@@ -1367,20 +1384,30 @@ export const SambaExplorer: React.FC<SambaExplorerProps> = ({
   };
 
   const handleGenerateLargeSampleLibrary = async () => {
+    if (!sampleLibraryGeneratorEnabled || isGeneratingLibrary) return;
+    setIsGenerateLibraryConfirmOpen(false);
     setIsGeneratingLibrary(true);
     try {
-      const res = await fetch('/api/samba/generate-large-library', { method: 'POST' });
-      const data = await res.json();
-      if (data.success) {
-        setCopyToast(data.message || 'Populated Samba share with comprehensive media library!');
+      const res = await fetch('/api/samba/generate-large-library', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ confirm: true }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
+        setCopyToast(data.message || 'Populated Samba share with sample media library!');
         setTimeout(() => setCopyToast(null), 4000);
-        // Trigger sync to index all newly written files
         if (onSyncSamba) {
           onSyncSamba();
         }
+      } else {
+        setCopyToast(data.error || data.message || 'Sample library generator is currently disabled.');
+        setTimeout(() => setCopyToast(null), 4500);
       }
     } catch (e: any) {
       console.error('Failed to generate large library:', e);
+      setCopyToast(`Failed to populate sample library: ${e?.message || 'Network error'}`);
+      setTimeout(() => setCopyToast(null), 4500);
     } finally {
       setIsGeneratingLibrary(false);
     }
@@ -3170,13 +3197,17 @@ export const SambaExplorer: React.FC<SambaExplorerProps> = ({
               </span>
             </button>
 
-            {/* Populate/Generate Large Realistic Library Button */}
+            {/* Populate/Generate Large Sample Library Button (disabled unless explicitly enabled on server) */}
             <button
               id="samba-generate-large-btn"
-              onClick={handleGenerateLargeSampleLibrary}
-              disabled={isGeneratingLibrary || isSyncing}
-              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-purple-950/60 hover:bg-purple-900/70 text-purple-200 text-xs font-semibold border border-purple-500/40 transition shadow cursor-pointer disabled:opacity-50"
-              title="Generate a realistic multi-thousand media file catalog on the Samba share with all seasons, episodes, tracks, and audiobooks"
+              onClick={() => setIsGenerateLibraryConfirmOpen(true)}
+              disabled={isGeneratingLibrary || isSyncing || !sampleLibraryGeneratorEnabled}
+              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-purple-950/60 hover:bg-purple-900/70 text-purple-200 text-xs font-semibold border border-purple-500/40 transition shadow cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+              title={
+                sampleLibraryGeneratorEnabled
+                  ? 'Generate a sample multi-thousand media file catalog inside the configured share folder (requires confirmation)'
+                  : 'Disabled by default to protect your share folder. Set ENABLE_SAMPLE_LIBRARY_GENERATOR=true on the server to enable.'
+              }
             >
               <Sparkles className={`w-3.5 h-3.5 text-purple-300 ${isGeneratingLibrary ? 'animate-spin' : ''}`} />
               <span>{isGeneratingLibrary ? 'Writing 2,500+ Files...' : 'Populate 2,500+ Files'}</span>
@@ -4754,6 +4785,17 @@ export const SambaExplorer: React.FC<SambaExplorerProps> = ({
         variant="danger"
         onConfirm={handleConfirmBulkDelete}
         onCancel={() => setIsBulkDeleteConfirmOpen(false)}
+      />
+
+      <ConfirmDialog
+        isOpen={isGenerateLibraryConfirmOpen}
+        title="Populate Sample Media Files"
+        message="This will create more than 2,500 placeholder folders and sample files inside your configured share folder. Continue only if you want test files written there."
+        confirmLabel="Write Sample Files"
+        variant="danger"
+        isBusy={isGeneratingLibrary}
+        onConfirm={handleGenerateLargeSampleLibrary}
+        onCancel={() => setIsGenerateLibraryConfirmOpen(false)}
       />
     </div>
   );

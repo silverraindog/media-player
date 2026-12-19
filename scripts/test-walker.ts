@@ -1,7 +1,8 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { resolveHlsSegmentFilePath, walkDirectoryRecursiveAsync } from '../server';
+import { walkDirectoryRecursiveAsync } from '../src/server/routes/sambaFsRoutes';
+import { resolveHlsSegmentFilePath } from '../src/server/routes/streamingRoutes';
 import { getDirectPlaybackUrl, nodeToMediaMetadata } from '../src/utils/mediaExtractor';
 
 // Simple minimal testing harness

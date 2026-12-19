@@ -29,10 +29,9 @@ import {
   Globe,
   Copy,
   Check,
-  Sparkles,
 } from 'lucide-react';
 import { auth, googleProvider, signInWithPopup, signOut, onAuthStateChanged, GoogleAuthProvider, User } from '../lib/firebase';
-import { fetchSubscriptions, fetchChannelUploads, getCuratedSampleFeeds, YouTubeSubscription, YouTubeVideo } from '../services/youtubeService';
+import { fetchSubscriptions, fetchChannelUploads, YouTubeSubscription, YouTubeVideo } from '../services/youtubeService';
 import { logger } from '../utils/loggerService';
 import { openExternalUrl } from '../utils/tauriBridge';
 
@@ -55,7 +54,18 @@ const YouTubeSkeleton = () => (
 
 export const YouTubeTab: React.FC = () => {
   const [currentUser, setCurrentUser] = useState<User | null>(null);
-  const [accessToken, setAccessToken] = useState<string>(() => localStorage.getItem('youtube_access_token') || '');
+  const [accessToken, setAccessToken] = useState<string>(() => {
+    try {
+      const stored = localStorage.getItem('youtube_access_token') || '';
+      if (stored === 'sample_curated_feed_active') {
+        localStorage.removeItem('youtube_access_token');
+        return '';
+      }
+      return stored;
+    } catch {
+      return '';
+    }
+  });
   const [manualToken, setManualToken] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [subscriptions, setSubscriptions] = useState<YouTubeSubscription[]>([]);
@@ -124,8 +134,8 @@ export const YouTubeTab: React.FC = () => {
         const errCode = decodeURIComponent(matchErr[1]);
         if (errCode === 'redirect_uri_mismatch' || errCode === 'invalid_request') {
           const currentUri = getSanitizedRedirectUri();
-          setErrorMsg(`Google Cloud OAuth restricted this preview domain (${errCode}). Click 'Explore Sample Feeds (No Login)' below to instantly browse verified trailers & channels.`);
-          addLog(`OAuth error (${errCode}) detected for URI: ${currentUri}. Switching to sample feeds recommendation.`, 'warning');
+          setErrorMsg(`Google Cloud OAuth rejected this redirect URI (${errCode}). Add ${currentUri} under Authorized redirect URIs or paste an access token below.`);
+          addLog(`OAuth error (${errCode}) detected for URI: ${currentUri}.`, 'warning');
         } else {
           setErrorMsg(`Google OAuth error: ${errCode}`);
           addLog(`Google OAuth error callback: ${errCode}`, 'error');
@@ -208,28 +218,11 @@ export const YouTubeTab: React.FC = () => {
     }
   };
 
-  const loadCuratedSampleFeeds = () => {
-    setIsLoading(true);
-    setErrorMsg(null);
-    try {
-      const { subscriptions: sampleSubs, videos: sampleVids } = getCuratedSampleFeeds();
-      setSubscriptions(sampleSubs);
-      setRecentVideos(sampleVids);
-      setAccessToken('sample_curated_feed_active');
-      localStorage.setItem('youtube_access_token', 'sample_curated_feed_active');
-      addLog('Loaded curated Movie & TV Trailer YouTube feeds (Rotten Tomatoes Movieclips, Warner Bros, Universal Pictures, IGN)! No Google OAuth login required.', 'info');
-      logger.info('Loaded curated sample YouTube channels and trailers without OAuth login.', 'Auth');
-    } finally {
-      setIsLoading(false);
-    }
-  };
-
   const handleFirebaseGoogleSignIn = async () => {
     setErrorMsg(null);
     setIsLoading(true);
 
     try {
-      console.log('[YouTubeTab] Launching Firebase Popup Sign-in...');
       const result = await signInWithPopup(auth, googleProvider);
       const credential = GoogleAuthProvider.credentialFromResult(result);
       const token = credential?.accessToken;
@@ -240,8 +233,8 @@ export const YouTubeTab: React.FC = () => {
         fetchYouTubeData(token);
         addLog('Successfully signed in with Firebase Google Auth!', 'info');
       } else {
-        addLog('Signed in to Firebase. Loading channel feeds...', 'info');
-        loadCuratedSampleFeeds();
+        setErrorMsg('Signed in with Google, but no YouTube read-only access token was returned. Re-authorize in your browser or paste a valid OAuth access token.');
+        addLog('Signed in without a YouTube OAuth access token.', 'warning');
       }
     } catch (e: any) {
       console.warn('[YouTubeTab] Firebase Auth popup result:', e);
@@ -251,10 +244,11 @@ export const YouTubeTab: React.FC = () => {
         e?.code === 'auth/popup-closed-by-user';
 
       if (isCancelled) {
-        addLog('Popup window was closed or blocked. Activating sample feeds fallback.', 'warning');
-        setErrorMsg('Sign-in popup was blocked or closed. You can explore sample trailer channels right now or paste an access token.');
+        addLog('Sign-in popup was closed or blocked.', 'warning');
+        setPopupBlocked(true);
+        setErrorMsg('Sign-in popup was blocked or closed. Use "Authorize in Default Browser" or paste a YouTube OAuth access token below.');
       } else {
-        setErrorMsg(`Google Sign-in encountered an issue (${e?.code || e?.message || e}). Click 'Explore Sample Channels' to browse immediately without Google OAuth.`);
+        setErrorMsg(`Google Sign-in failed (${e?.code || e?.message || e}). Verify your OAuth redirect URI or paste an access token below.`);
       }
     } finally {
       setIsLoading(false);
@@ -294,6 +288,10 @@ export const YouTubeTab: React.FC = () => {
   };
 
   const fetchYouTubeData = async (token: string) => {
+    if (!token) {
+      setErrorMsg('A valid YouTube OAuth access token is required to sync subscriptions.');
+      return;
+    }
     setIsLoading(true);
     setErrorMsg(null);
     addLog('Starting YouTube data sync...', 'info');
@@ -498,8 +496,8 @@ export const YouTubeTab: React.FC = () => {
           )}
 
           <div className="pt-1 flex flex-col gap-3">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              {!isTauriEnv && (
+            {!isTauriEnv && (
+              <div className="grid grid-cols-1 gap-2.5">
                 <button
                   onClick={handleFirebaseGoogleSignIn}
                   disabled={isLoading}
@@ -507,19 +505,8 @@ export const YouTubeTab: React.FC = () => {
                 >
                   <LogIn className="w-4 h-4" /> {isLoading ? 'Opening Sign In...' : 'Sign In with Google'}
                 </button>
-              )}
-
-              <button
-                type="button"
-                onClick={loadCuratedSampleFeeds}
-                disabled={isLoading}
-                className="py-3 px-4 rounded-xl bg-slate-800 hover:bg-slate-700 text-amber-300 font-bold text-xs transition border border-amber-500/30 shadow-md cursor-pointer flex items-center justify-center gap-2"
-                title="Browse Movie & TV trailers and channels immediately without Google OAuth login"
-              >
-                <Sparkles className="w-4 h-4 text-amber-400" />
-                <span>Explore Sample Feeds (No Login)</span>
-              </button>
-            </div>
+              </div>
+            )}
 
             <div className="relative flex py-1 items-center">
               <div className="flex-grow border-t border-slate-800"></div>
@@ -640,7 +627,7 @@ export const YouTubeTab: React.FC = () => {
 
               <button
                 onClick={() => fetchYouTubeData(accessToken)}
-                disabled={isLoading}
+                disabled={isLoading || !accessToken}
                 className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold transition border border-slate-700 cursor-pointer disabled:opacity-50"
                 title="Sync Now"
               >
@@ -683,21 +670,24 @@ export const YouTubeTab: React.FC = () => {
                   >
                     {/* Thumbnail Cover */}
                     <div className="relative aspect-video overflow-hidden bg-slate-950">
-                      <img
-                        src={thumb || 'https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?w=600&auto=format&fit=crop&q=80'}
-                        alt={video.snippet.title}
-                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
-                        onError={(e) => {
-                          (e.target as HTMLImageElement).src = 'https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?w=600&auto=format&fit=crop&q=80';
-                        }}
-                      />
+                      {thumb ? (
+                        <img
+                          src={thumb}
+                          alt={video.snippet.title}
+                          className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
+                        />
+                      ) : (
+                        <div className="w-full h-full flex items-center justify-center bg-slate-900 text-slate-600">
+                          <Youtube className="w-10 h-10" />
+                        </div>
+                      )}
                       <div className="absolute inset-0 bg-gradient-to-t from-slate-950 via-transparent to-transparent opacity-80" />
 
                       {/* Play Button Overlay */}
                       {videoId && (
                         <div className="absolute inset-0 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity bg-black/40 backdrop-blur-[2px]">
                           <button
-                            onClick={() => setActiveVideoUrl(`https://www.youtube.com/embed/${videoId}?autoplay=1`)}
+                            onClick={() => setActiveVideoUrl(`https://www.youtube.com/embed/${encodeURIComponent(videoId)}?autoplay=1`)}
                             className="w-12 h-12 rounded-full bg-red-600 text-white flex items-center justify-center shadow-2xl hover:scale-110 transition cursor-pointer"
                             title="Play Video"
                           >
@@ -728,7 +718,7 @@ export const YouTubeTab: React.FC = () => {
                       <div className="flex items-center justify-between pt-2 border-t border-slate-800 text-xs">
                         {videoId ? (
                           <a
-                            href={`https://www.youtube.com/watch?v=${videoId}`}
+                            href={`https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}`}
                             target="_blank"
                             rel="noopener noreferrer"
                             className="flex items-center gap-1.5 text-slate-400 hover:text-white transition text-[11px]"
@@ -742,7 +732,7 @@ export const YouTubeTab: React.FC = () => {
 
                         {videoId && (
                           <button
-                            onClick={() => setActiveVideoUrl(`https://www.youtube.com/embed/${videoId}?autoplay=1`)}
+                            onClick={() => setActiveVideoUrl(`https://www.youtube.com/embed/${encodeURIComponent(videoId)}?autoplay=1`)}
                             className="px-3 py-1 rounded-lg bg-red-600 hover:bg-red-500 text-white font-bold text-[11px] flex items-center gap-1 transition cursor-pointer shadow-md shadow-red-600/30"
                           >
                             <Play className="w-3 h-3 fill-white" />

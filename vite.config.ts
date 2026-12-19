@@ -12,8 +12,16 @@ export default defineConfig({
       output: {
         manualChunks(id) {
           if (!id.includes('node_modules')) return;
+          if (
+            id.includes('/node_modules/react/') ||
+            id.includes('/node_modules/react-dom/') ||
+            id.includes('/node_modules/scheduler/')
+          ) {
+            return 'vendor-react';
+          }
+          if (id.includes('/node_modules/react-window/')) return 'vendor-virtual';
           if (id.includes('firebase')) return 'vendor-firebase';
-          if (id.includes('recharts') || id.includes('d3-')) return 'vendor-charts';
+          if (id.includes('recharts') || id.includes('d3-') || id.includes('/node_modules/d3/')) return 'vendor-charts';
           if (id.includes('hls.js')) return 'vendor-hls';
           if (id.includes('vconsole')) return 'vendor-vconsole';
           if (id.includes('jszip')) return 'vendor-jszip';

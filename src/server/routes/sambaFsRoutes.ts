@@ -5,12 +5,21 @@ import path from 'path';
 import { renameVaultMediaFile } from '../database';
 import {
   SAMBA_SHARE_ROOT,
-  stripVirtualFranchiseSuffix,
+  SambaPathAccessError,
+  assertAllowedSambaPath,
+  buildAllowedMediaCandidates,
+  canonicalizePathForAccessCheck,
+  containsUnsafeTraversal,
+  getImageBufferFromUrl,
+  isAllowedSambaPath,
+  isPathWithinRoot,
+  isSampleLibraryGeneratorEnabled,
+  resolveAllowedMediaFile,
+  resolveSambaFullPath,
+  sanitizeSambaPath,
   sanitizeSambaSegment,
   sanitizeTauriPath,
-  sanitizeSambaPath,
-  resolveSambaFullPath,
-  getImageBufferFromUrl,
+  stripVirtualFranchiseSuffix,
 } from '../sambaPaths';
 
 export interface SambaFsRouterDeps {
@@ -306,6 +315,7 @@ export async function walkDirectoryRecursiveAsync(
   const workerCount = Math.max(1, Math.min(32, options.concurrency ?? 12));
   const includeHidden = Boolean(options.includeHidden);
   const followSymlinks = options.followSymlinks !== false;
+  const canonicalRoot = canonicalizePathForAccessCheck(dir);
   const allowedExtSet =
     Array.isArray(options.allowedExtensions) && options.allowedExtensions.length > 0
       ? new Set(options.allowedExtensions.map((e) => String(e).trim().toLowerCase().replace(/^\./, '')).filter(Boolean))
@@ -425,8 +435,31 @@ export async function walkDirectoryRecursiveAsync(
         // CRITICAL for SMB/CIFS/NFS/FUSE: d_type may be DT_UNKNOWN where both isDirectory() and isFile() are false!
         const needsStat = isFile || isSymlink || (!isDirectory && !isFile);
         if (needsStat) {
-          if (isSymlink && !followSymlinks) {
+          let effectiveSymlink = isSymlink;
+          if (!effectiveSymlink && !isDirectory && !isFile) {
+            try {
+              const lst = await fs.promises.lstat(fullPath);
+              effectiveSymlink = lst.isSymbolicLink();
+            } catch {
+              return null;
+            }
+          }
+          if (effectiveSymlink && !followSymlinks) {
             return null;
+          }
+          if (effectiveSymlink) {
+            try {
+              const realTarget = await fs.promises.realpath(fullPath);
+              if (!isPathWithinRoot(realTarget, canonicalRoot)) {
+                stats.skippedSystemEntries++;
+                if (debugWalk) {
+                  console.warn(`[SambaOSWalk][SymlinkEscape] Skipping symlink outside root: "${fullPath}" -> "${realTarget}"`);
+                }
+                return null;
+              }
+            } catch {
+              return null;
+            }
           }
           try {
             const st = await fs.promises.stat(fullPath);
@@ -548,33 +581,16 @@ router.post('/api/samba/check-path', async (req: Request, res: Response) => {
 
   try {
     const cleanStripped = stripVirtualFranchiseSuffix(clean);
-    const getShareRelative = (p: string) => {
-      let rel = p;
-      rel = rel.replace(/^(?:smb:)?\/{2,}[^/]+\/[^/]+(?:\/|$)/i, '');
-      rel = rel.replace(/^\/?(?:Volumes|mnt|media)\/[^/]+(?:\/|$)/i, '');
-      rel = rel.replace(/^[a-zA-Z]:\/?/, '');
-      return rel.replace(/^[/\\]+/, '');
-    };
-    const rel = getShareRelative(clean);
-    const relStripped = getShareRelative(cleanStripped);
-
-    const candidates = Array.from(new Set([
-      clean,
-      resolvedPath,
-      cleanStripped,
-      path.resolve(cleanStripped),
-      resolveSambaFullPath(clean),
-      resolveSambaFullPath(cleanStripped),
-      rel ? path.join(SAMBA_SHARE_ROOT, rel) : '',
-      relStripped ? path.join(SAMBA_SHARE_ROOT, relStripped) : '',
-      path.join(SAMBA_SHARE_ROOT, clean.replace(/^[/\\]+/, '')),
-      path.join(SAMBA_SHARE_ROOT, cleanStripped.replace(/^[/\\]+/, '')),
-      path.join('/Volumes', clean.replace(/^[/\\]+/, '')),
-      path.join('/mnt', clean.replace(/^[/\\]+/, '')),
-      path.join('/media', clean.replace(/^[/\\]+/, '')),
-    ])).filter(Boolean);
-
-    let target = clean;
+    const primary = buildAllowedMediaCandidates(clean, { rejectDotfiles: true });
+    const stripped = buildAllowedMediaCandidates(cleanStripped, { rejectDotfiles: true });
+    if (primary.hadDisallowedInput || stripped.hadDisallowedInput) {
+      return res.status(403).json({
+        exists: false,
+        error: 'Access denied: path is outside allowed media roots or targets a hidden file.',
+      });
+    }
+    const candidates = Array.from(new Set([...primary.candidates, ...stripped.candidates]));
+    let target = candidates[0] || resolvedPath;
     let exists = false;
     for (const cand of candidates) {
       if (fs.existsSync(cand)) {
@@ -754,12 +770,21 @@ router.post('/api/samba/verbose-path-resolution', async (req: Request, res: Resp
     sanitizedOut.push('Stripped non-printable control characters');
   }
 
-  // Raw path check (without sanitization)
-  const rawPathExists = fs.existsSync(rawInput);
-
-  // Normalized path
+  // Normalized path restricted to allowed roots
   const normalizedString = rawInput.trim().replace(/^file:\/\//, '').replace(/\\/g, '/');
-  const stdPath = path.resolve(normalizedString);
+  if (containsUnsafeTraversal(rawInput) || containsUnsafeTraversal(normalizedString)) {
+    return res.status(403).json({ error: 'Access denied: unsafe path traversal is not allowed.' });
+  }
+  const candidateStd = path.isAbsolute(normalizedString)
+    ? path.resolve(normalizedString)
+    : resolveSambaFullPath(normalizedString);
+  let stdPath: string;
+  try {
+    stdPath = assertAllowedSambaPath(candidateStd, { rejectDotfiles: true });
+  } catch (err: any) {
+    return res.status(err instanceof SambaPathAccessError ? err.statusCode : 403).json({ error: err?.message || 'Access denied.' });
+  }
+  const rawPathExists = isAllowedSambaPath(rawInput, { rejectDotfiles: true }) ? fs.existsSync(rawInput) : false;
   const normalizedPathExists = fs.existsSync(stdPath);
 
   let isDir = false;
@@ -768,7 +793,7 @@ router.post('/api/samba/verbose-path-resolution', async (req: Request, res: Resp
   let fileCount = 0;
   let error: string | null = null;
   const parentPath = path.dirname(stdPath);
-  const parentExists = fs.existsSync(parentPath);
+  const parentExists = isAllowedSambaPath(parentPath, { rejectDotfiles: true }) ? fs.existsSync(parentPath) : false;
 
   if (normalizedPathExists) {
     try {
@@ -825,8 +850,16 @@ router.post('/api/samba/debug-path-resolution', async (req: Request, res: Respon
     .join(' ');
 
   const clean = target_path.trim().replace(/^file:\/\//, '').replace(/\\/g, '/');
-  const resolved_path = path.resolve(clean);
-
+  if (containsUnsafeTraversal(target_path) || containsUnsafeTraversal(clean)) {
+    return res.status(403).json({ error: 'Access denied: unsafe path traversal is not allowed.' });
+  }
+  const candidateResolved = path.isAbsolute(clean) ? path.resolve(clean) : resolveSambaFullPath(clean);
+  let resolved_path: string;
+  try {
+    resolved_path = assertAllowedSambaPath(candidateResolved, { rejectDotfiles: true });
+  } catch (err: any) {
+    return res.status(err instanceof SambaPathAccessError ? err.statusCode : 403).json({ error: err?.message || 'Access denied.' });
+  }
   let exists = false;
   let is_dir = false;
   let is_file = false;
@@ -851,17 +884,20 @@ router.post('/api/samba/debug-path-resolution', async (req: Request, res: Respon
   }
 
   const parent_path = path.dirname(resolved_path);
-  const parent_exists = fs.existsSync(parent_path);
+  const parentAllowed = isAllowedSambaPath(parent_path, { rejectDotfiles: true });
+  const parent_exists = parentAllowed ? fs.existsSync(parent_path) : false;
   diagnostic_notes.push(`Parent directory '${parent_path}': exists=${parent_exists}`);
 
-  const inspected_dir = is_dir ? resolved_path : (parent_exists ? parent_path : '/');
-  diagnostic_notes.push(`Executing fs.readdir on '${inspected_dir}'`);
-
+  const inspected_dir = is_dir ? resolved_path : (parent_exists ? parent_path : '');
   const artifacts: any[] = [];
   let file_count = 0;
-
   try {
-    const entries = fs.readdirSync(inspected_dir, { withFileTypes: true });
+    if (!inspected_dir) {
+      read_dir_error = 'No accessible parent directory inside allowed media roots.';
+    } else {
+      diagnostic_notes.push(`Executing fs.readdir on '${inspected_dir}'`);
+    }
+    const entries = inspected_dir ? fs.readdirSync(inspected_dir, { withFileTypes: true }).filter((e) => !e.name.startsWith('.')) : [];
     file_count = entries.length;
 
     for (const ent of entries) {
@@ -943,21 +979,27 @@ router.post('/api/samba/debug-path-resolution', async (req: Request, res: Respon
 // Explicit fs.access diagnostic endpoint
 router.post('/api/samba/fs-access', async (req: Request, res: Response) => {
   try {
-    const { path: checkPath, mode } = req.body;
+    const { path: checkPath, mode } = req.body || {};
     if (!checkPath || typeof checkPath !== 'string') {
       return res.status(400).json({ success: false, error: 'Path is required' });
     }
-
     const rawInput = checkPath;
     const clean = checkPath.trim().replace(/^file:\/\//, '');
-    const resolvedPath = path.resolve(clean);
-
-    let target = clean;
-    let exists = fs.existsSync(clean);
-    if (!exists && fs.existsSync(resolvedPath)) {
-      target = resolvedPath;
-      exists = true;
+    if (containsUnsafeTraversal(rawInput) || containsUnsafeTraversal(clean)) {
+      return res.status(403).json({ success: false, error: 'Access denied: unsafe path traversal is not allowed.' });
     }
+    const candidatePath = path.isAbsolute(clean) ? path.resolve(clean) : resolveSambaFullPath(clean);
+    let resolvedPath: string;
+    try {
+      resolvedPath = assertAllowedSambaPath(candidatePath, { rejectDotfiles: true });
+    } catch (err: any) {
+      return res.status(err instanceof SambaPathAccessError ? err.statusCode : 403).json({
+        success: false,
+        error: err?.message || 'Access denied.',
+      });
+    }
+    let target = resolvedPath;
+    let exists = fs.existsSync(resolvedPath);
 
     let isDirectory = false;
     let fileCount = 0;
@@ -1040,33 +1082,26 @@ router.post('/api/samba/fs-access', async (req: Request, res: Response) => {
 // Probe Samba Stream endpoint (attempts to read first 1MB / test byte range read)
 router.post('/api/samba/probe-stream', async (req: Request, res: Response) => {
   try {
-    const { path: rawPath, server, share } = req.body;
-    if (!rawPath) {
+    const { path: rawPath } = req.body || {};
+    if (!rawPath || typeof rawPath !== 'string') {
       return res.status(400).json({ success: false, error: 'path is required' });
     }
 
-    const cleanRaw = rawPath.replace(/\\/g, '/');
-    const candidateRoots = [
-      cleanRaw,
-      resolveSambaFullPath(cleanRaw),
-      path.join(SAMBA_SHARE_ROOT, cleanRaw),
-      path.join('/Volumes', cleanRaw.replace(/^[/\\]+/, '')),
-      path.join('/mnt', cleanRaw.replace(/^[/\\]+/, '')),
-    ];
-
-    let foundPath = '';
+    const resolved = resolveAllowedMediaFile(rawPath, { allowDirectorySearch: false });
+    if (resolved.hadDisallowedInput) {
+      return res.status(403).json({
+        success: false,
+        error: 'Access denied: path is outside allowed media roots or targets a hidden file.',
+      });
+    }
+    const candidateRoots = resolved.candidates;
+    let foundPath = resolved.filePath || '';
     let fileSize = 0;
-
-    for (const root of candidateRoots) {
-      if (fs.existsSync(root)) {
-        try {
-          const stat = fs.statSync(root);
-          if (stat.isFile()) {
-            foundPath = root;
-            fileSize = stat.size;
-            break;
-          }
-        } catch (e) {}
+    if (foundPath) {
+      try {
+        fileSize = fs.statSync(foundPath).size;
+      } catch {
+        foundPath = '';
       }
     }
 
@@ -1119,10 +1154,13 @@ router.post('/api/samba/write-artwork', async (req: Request, res: Response) => {
       return res.status(400).json({ error: 'folderPath or mediaTitle is required' });
     }
 
+    if (containsUnsafeTraversal(String(folderPath || '')) || containsUnsafeTraversal(String(mediaTitle || ''))) {
+      return res.status(403).json({ error: 'Access denied: unsafe path traversal is not allowed.' });
+    }
     const defaultRoot = type === 'movie' ? 'Movies' : type === 'series' ? 'TV Shows' : 'Music';
     const fallbackPath = `${defaultRoot}/${mediaTitle || 'Unknown'}`;
     const sanitizedRelPath = sanitizeSambaPath(folderPath || fallbackPath);
-    const resolvedDir = resolveSambaFullPath(sanitizedRelPath);
+    const resolvedDir = assertAllowedSambaPath(resolveSambaFullPath(sanitizedRelPath), { rejectDotfiles: true });
 
     // Ensure target folder exists on the Samba filesystem
     if (!fs.existsSync(resolvedDir)) {
@@ -1192,6 +1230,9 @@ router.post('/api/samba/write-artwork', async (req: Request, res: Response) => {
         : `Files attempted, verification incomplete`,
     });
   } catch (err: any) {
+    if (err instanceof SambaPathAccessError) {
+      return res.status(err.statusCode).json({ error: err.message });
+    }
     console.error('Failed writing artwork to Samba:', err);
     return res.status(500).json({ error: 'Failed to write artwork to Samba share', details: err?.message });
   }
@@ -1207,8 +1248,16 @@ router.all(['/api/samba/verify-file'], async (req: Request, res: Response) => {
       return res.status(400).json({ error: 'folderPath parameter is required' });
     }
 
+    if (typeof folderPath !== 'string' || containsUnsafeTraversal(folderPath)) {
+      return res.status(403).json({ error: 'Access denied: unsafe folderPath.' });
+    }
     const sanitizedRelPath = sanitizeSambaPath(folderPath);
-    const resolvedDir = resolveSambaFullPath(sanitizedRelPath);
+    let resolvedDir: string;
+    try {
+      resolvedDir = assertAllowedSambaPath(resolveSambaFullPath(sanitizedRelPath), { rejectDotfiles: true });
+    } catch (err: any) {
+      return res.status(err instanceof SambaPathAccessError ? err.statusCode : 403).json({ error: err?.message || 'Access denied.' });
+    }
 
     const folderExists = fs.existsSync(resolvedDir);
     const targetFiles: string[] = Array.isArray(filenamesParam)
@@ -1266,8 +1315,12 @@ router.post('/api/samba/batch-verify', async (req: Request, res: Response) => {
 
     for (const folderPath of folderPaths) {
       try {
+        if (typeof folderPath !== 'string' || containsUnsafeTraversal(folderPath)) {
+          results[String(folderPath)] = { folderExists: false, hasAnyArtwork: false, files: {} };
+          continue;
+        }
         const sanitizedRelPath = sanitizeSambaPath(folderPath);
-        const resolvedDir = resolveSambaFullPath(sanitizedRelPath);
+        const resolvedDir = assertAllowedSambaPath(resolveSambaFullPath(sanitizedRelPath), { rejectDotfiles: true });
         const folderExists = fs.existsSync(resolvedDir);
 
         const fileStatuses: Record<string, boolean> = {};
@@ -1314,12 +1367,34 @@ router.post('/api/samba/batch-verify', async (req: Request, res: Response) => {
 router.post(['/api/samba/rename-item', '/api/samba/quick-rename'], async (req: Request, res: Response) => {
   try {
     const { oldPath, newName, mediaId } = req.body || {};
-    if (!oldPath || !newName) {
+    if (!oldPath || !newName || typeof oldPath !== 'string' || typeof newName !== 'string') {
       return res.status(400).json({ error: 'oldPath and newName parameters are required' });
+    }
+    if (
+      containsUnsafeTraversal(oldPath) ||
+      containsUnsafeTraversal(newName) ||
+      buildAllowedMediaCandidates(oldPath, { rejectDotfiles: true }).hadDisallowedInput
+    ) {
+      return res.status(403).json({
+        success: false,
+        physicalRenamed: false,
+        physicalCreated: false,
+        error: 'Access denied: path is outside allowed media roots or targets a hidden file.',
+      });
     }
 
     const sanitizedOldRelPath = sanitizeSambaPath(oldPath);
-    const oldFullPath = resolveSambaFullPath(sanitizedOldRelPath);
+    let oldFullPath: string;
+    try {
+      oldFullPath = assertAllowedSambaPath(resolveSambaFullPath(sanitizedOldRelPath), { rejectDotfiles: true });
+    } catch (err: any) {
+      return res.status(err instanceof SambaPathAccessError ? err.statusCode : 403).json({
+        success: false,
+        physicalRenamed: false,
+        physicalCreated: false,
+        error: err?.message || 'Access denied.',
+      });
+    }
 
     // Determine target directory and clean target filename
     const oldDir = path.dirname(sanitizedOldRelPath);
@@ -1330,7 +1405,17 @@ router.post(['/api/samba/rename-item', '/api/samba/quick-rename'], async (req: R
     }
 
     const newRelPath = oldDir && oldDir !== '.' ? `${oldDir}/${cleanNewName}` : cleanNewName;
-    const newFullPath = resolveSambaFullPath(newRelPath);
+    let newFullPath: string;
+    try {
+      newFullPath = assertAllowedSambaPath(resolveSambaFullPath(newRelPath), { rejectDotfiles: true });
+    } catch (err: any) {
+      return res.status(err instanceof SambaPathAccessError ? err.statusCode : 403).json({
+        success: false,
+        physicalRenamed: false,
+        physicalCreated: false,
+        error: err?.message || 'Access denied.',
+      });
+    }
 
     let physicalRenamed = false;
     let physicalCreated = false;
@@ -1413,6 +1498,18 @@ router.all(['/api/samba/whoami', '/api/samba/who-am-i'], (req: Request, res: Res
     ])).filter(Boolean);
 
     testPaths.forEach((p) => {
+      if (containsUnsafeTraversal(p) || !isAllowedSambaPath(p, { rejectDotfiles: true })) {
+        pathAudits.push({
+          path: p,
+          exists: false,
+          readable: false,
+          writable: false,
+          executable: false,
+          itemCount: 0,
+          error: 'Outside allowed media roots',
+        });
+        return;
+      }
       const exists = fs.existsSync(p);
       let readable = false;
       let writable = false;
@@ -1509,7 +1606,18 @@ router.post('/api/samba/diagnostic-walk', async (req: Request, res: Response) =>
     }
 
     const targetPath = rawPath.trim();
-    const resolvedPath = resolveSambaFullPath('', targetPath);
+    if (containsUnsafeTraversal(targetPath)) {
+      return res.status(403).json({ success: false, error: 'Access denied: unsafe path traversal is not allowed.' });
+    }
+    let resolvedPath: string;
+    try {
+      resolvedPath = assertAllowedSambaPath(resolveSambaFullPath('', targetPath), { rejectDotfiles: true });
+    } catch (err: any) {
+      return res.status(err instanceof SambaPathAccessError ? err.statusCode : 403).json({
+        success: false,
+        error: err?.message || 'Access denied.',
+      });
+    }
     const userInfo = typeof os !== 'undefined' && os.userInfo ? os.userInfo() : { username: 'unknown' };
     const euid = typeof process.getuid === 'function' ? process.getuid() : -1;
     const egid = typeof process.getgid === 'function' ? process.getgid() : -1;
@@ -1656,6 +1764,16 @@ router.all('/api/samba/user-info', (req: Request, res: Response) => {
     }
 
     mountsToCheck.forEach((m) => {
+      if (typeof m !== 'string' || containsUnsafeTraversal(m) || !isAllowedSambaPath(m, { rejectDotfiles: true })) {
+        customMountsStatus[String(m)] = {
+          exists: false,
+          readable: false,
+          writable: false,
+          fileCount: 0,
+          error: 'Outside allowed media roots',
+        };
+        return;
+      }
       const exists = fs.existsSync(m);
       let readable = false;
       let writable = false;
@@ -1722,7 +1840,18 @@ router.all('/api/samba/scan-volume', async (req: Request, res: Response) => {
       : defaultMaxItems;
     const concurrency = Number(req.body?.concurrency) || 12;
 
-    let targetRoot = resolveSambaFullPath(customSharePath || '', customMountPath);
+    if (containsUnsafeTraversal(String(customSharePath || '')) || containsUnsafeTraversal(String(customMountPath || ''))) {
+      return res.status(403).json({ success: false, error: 'Access denied: unsafe path traversal is not allowed.' });
+    }
+    let targetRoot: string;
+    try {
+      targetRoot = assertAllowedSambaPath(resolveSambaFullPath(customSharePath || '', customMountPath), { rejectDotfiles: true });
+    } catch (err: any) {
+      return res.status(err instanceof SambaPathAccessError ? err.statusCode : 403).json({
+        success: false,
+        error: err?.message || 'Access denied.',
+      });
+    }
     let fallbackUsed = false;
     const requestedTarget = targetRoot;
 
@@ -1802,13 +1931,29 @@ router.all('/api/samba/scan-volume', async (req: Request, res: Response) => {
   }
 });
 
-// Endpoint to generate large realistic Samba share structure with thousands of files
+// Endpoint to generate sample Samba share structure (disabled unless explicitly enabled via env + confirm:true)
 router.post('/api/samba/generate-large-library', async (req: Request, res: Response) => {
   try {
+    if (!isSampleLibraryGeneratorEnabled()) {
+      return res.status(403).json({
+        success: false,
+        error: 'Sample library generator is disabled. Set ENABLE_SAMPLE_LIBRARY_GENERATOR=true on the server to enable it.',
+      });
+    }
+    if (req.body?.confirm !== true) {
+      return res.status(400).json({
+        success: false,
+        error: 'Explicit confirmation ({ confirm: true }) is required to generate sample library files.',
+      });
+    }
+
+    const canonicalRoot = canonicalizePathForAccessCheck(SAMBA_SHARE_ROOT);
     const allSampleFiles = getComprehensiveSampleFilePaths();
     let createdCount = 0;
     allSampleFiles.forEach((rel) => {
-      const full = path.join(SAMBA_SHARE_ROOT, rel);
+      if (containsUnsafeTraversal(rel)) return;
+      const full = path.resolve(canonicalRoot, rel);
+      if (!isPathWithinRoot(full, canonicalRoot)) return;
       const dir = path.dirname(full);
       if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
       if (!fs.existsSync(full)) {
@@ -1819,13 +1964,13 @@ router.post('/api/samba/generate-large-library', async (req: Request, res: Respo
       }
     });
 
-    const { items } = await walkDirectoryRecursiveAsync(SAMBA_SHARE_ROOT, SAMBA_SHARE_ROOT);
+    const { items } = await walkDirectoryRecursiveAsync(canonicalRoot, canonicalRoot);
 
     return res.json({
       success: true,
       message: `Generated library in Samba share with ${items.length} total items (${createdCount} new files written).`,
-      totalFiles: items.filter(i => !i.is_dir).length,
-      totalDirectories: items.filter(i => i.is_dir).length,
+      totalFiles: items.filter((i) => !i.is_dir).length,
+      totalDirectories: items.filter((i) => i.is_dir).length,
       totalItems: items.length,
     });
   } catch (err: any) {
@@ -1833,41 +1978,52 @@ router.post('/api/samba/generate-large-library', async (req: Request, res: Respo
   }
 });
 
-// Shallow Non-Recursive QuickScan Endpoint for Top-Level Samba Directories
-router.all('/api/samba/quick-scan', (req: Request, res: Response) => {
+// Strictly read-only shallow non-recursive QuickScan endpoint for top-level Samba directories
+const handleQuickScan = (req: Request, res: Response) => {
   const startTime = Date.now();
   try {
     const customSharePath = (req.body?.sharePath || req.query?.sharePath) as string | undefined;
-    const targetRoot = customSharePath ? resolveSambaFullPath(customSharePath) : SAMBA_SHARE_ROOT;
-
-    // Ensure root exists
-    if (!fs.existsSync(targetRoot)) {
-      fs.mkdirSync(targetRoot, { recursive: true });
+    if (customSharePath && (typeof customSharePath !== 'string' || containsUnsafeTraversal(customSharePath))) {
+      return res.status(403).json({
+        success: false,
+        error: 'Access denied: unsafe sharePath is not allowed.',
+      });
     }
 
-    // Default high-level category folders to ensure initialized
-    const standardCategories = [
-      'Movies',
-      'Series',
-      'TV Shows',
-      'Music',
-      'Audio books',
-      'Books',
-      'Documentaries',
-      'Anime',
-      'Franchises',
-      'Home Videos',
-      'Downloads',
-    ];
+    const rawTarget = customSharePath ? resolveSambaFullPath(customSharePath) : SAMBA_SHARE_ROOT;
+    let targetRoot: string;
+    try {
+      targetRoot = assertAllowedSambaPath(rawTarget, { rejectDotfiles: true });
+    } catch (err: any) {
+      return res.status(err instanceof SambaPathAccessError ? err.statusCode : 403).json({
+        success: false,
+        error: err?.message || 'Access denied.',
+      });
+    }
 
-    standardCategories.forEach((cat) => {
-      const catPath = path.join(targetRoot, cat);
-      if (!fs.existsSync(catPath)) {
-        try {
-          fs.mkdirSync(catPath, { recursive: true });
-        } catch (_) {}
-      }
-    });
+    if (!fs.existsSync(targetRoot)) {
+      return res.status(404).json({
+        success: false,
+        exists: false,
+        isMounted: false,
+        scanMode: 'shallow',
+        scanDepth: 1,
+        topLevelDirectories: [],
+        totalFolders: 0,
+        durationMs: Date.now() - startTime,
+        timestamp: Date.now(),
+        error: `Share path is not mounted or does not exist: "${customSharePath || targetRoot}". QuickScan is read-only and does not create folders.`,
+      });
+    }
+
+    if (!fs.statSync(targetRoot).isDirectory()) {
+      return res.status(400).json({
+        success: false,
+        exists: true,
+        isMounted: true,
+        error: 'QuickScan target path must be a directory.',
+      });
+    }
 
     // Read top-level entries non-recursively (depth: 1)
     const entries = fs.readdirSync(targetRoot, { withFileTypes: true });
@@ -1918,7 +2074,9 @@ router.all('/api/samba/quick-scan', (req: Request, res: Response) => {
       details: err?.message,
     });
   }
-});
+};
+router.get('/api/samba/quick-scan', handleQuickScan);
+router.post('/api/samba/quick-scan', handleQuickScan);
 
 // Recursive Media Finder & Metadata Sync for any Samba share structure
 router.post('/api/samba/sync-scan', async (req: Request, res: Response) => {

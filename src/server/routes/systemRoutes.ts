@@ -70,10 +70,10 @@ systemRouter.post('/api/system/open-security-privacy', async (_req: Request, res
       });
     }
 
-    const { exec } = await import('child_process');
-    exec('open "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"', (err) => {
+    const { execFile } = await import('child_process');
+    execFile('open', ['x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles'], (err) => {
       if (err) {
-        exec('open "/System/Library/PreferencePanes/Security.prefPane"');
+        execFile('open', ['/System/Library/PreferencePanes/Security.prefPane'], () => {});
       }
     });
 
@@ -96,7 +96,7 @@ systemRouter.post('/api/system/request-full-disk-access', async (_req: Request, 
       });
     }
 
-    const { exec } = await import('child_process');
+    const { execFile } = await import('child_process');
     const home = os.homedir();
 
     // Attempt TCC probe read
@@ -105,13 +105,14 @@ systemRouter.post('/api/system/request-full-disk-access', async (_req: Request, 
     } catch {}
 
     // Present osascript native permission dialog and launch System Settings
-    const script = `display dialog "SambaVault requests Full Disk Access to read network shares and mounted volumes under /Volumes." buttons {"Cancel", "Allow & Open Settings"} default button "Allow & Open Settings" with title "SambaVault Full Disk Access Permission" with icon caution`;
+    const script =
+      'display dialog "SambaVault requests Full Disk Access to read network shares and mounted volumes under /Volumes." buttons {"Cancel", "Allow & Open Settings"} default button "Allow & Open Settings" with title "SambaVault Full Disk Access Permission" with icon caution';
 
-    exec(`osascript -e '${script}'`, (_err, stdout) => {
+    execFile('osascript', ['-e', script], (_err, stdout) => {
       if (stdout && stdout.includes('Cancel')) {
         return res.json({ success: false, message: 'User cancelled permission request.' });
       }
-      exec('open "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"');
+      execFile('open', ['x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles'], () => {});
       res.json({
         success: true,
         message: 'Permission requested. App registered in macOS TCC and opened System Settings > Full Disk Access.',

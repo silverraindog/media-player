@@ -8,10 +8,13 @@ import { Transform } from 'stream';
 import { ExternalUrlValidationError, validateExternalImageUrl } from './mediaArtRoutes';
 import {
   SAMBA_SHARE_ROOT,
-  stripVirtualFranchiseSuffix,
-  sanitizeTauriPath,
-  sanitizeSambaPath,
+  SambaPathAccessError,
+  buildAllowedMediaCandidates,
+  resolveAllowedMediaFile,
   resolveSambaFullPath,
+  sanitizeSambaPath,
+  sanitizeTauriPath,
+  stripVirtualFranchiseSuffix,
 } from '../sambaPaths';
 
 export function resolveFfmpegBinary(): string {
@@ -492,231 +495,39 @@ router.get('/api/samba/stream', async (req: Request, res: Response) => {
     const episodeQuery = req.query.episode !== undefined ? parseInt(req.query.episode as string, 10) : undefined;
     const fileQuery = ((req.query.file || '') as string).trim();
 
-    // 1. Sanitize rawPath by stripping local protocols while preserving absolute filesystem paths
-    let cleanRaw = sanitizeTauriPath(rawPath);
+    const resolved = resolveAllowedMediaFile(rawPath, {
+      fileQuery,
+      season: Number.isFinite(seasonQuery) ? seasonQuery : undefined,
+      episode: Number.isFinite(episodeQuery) ? episodeQuery : undefined,
+      allowDirectorySearch: true,
+      maxDepth: 10,
+    });
 
-    // Strip virtual franchise series suffixes like "/Glee (Main Series)" -> "/Glee"
-    const stripVirtual = (p: string) => {
-      return p
-        .replace(/\/([^/]+)\/\1\s+\((?:Main Series|\d{4})\)(?=\/|$)/gi, '/$1')
-        .replace(/\/([^/]+)\s+\(Main Series\)(?=\/|$)/gi, '/$1');
-    };
-    const cleanRawStripped = stripVirtual(cleanRaw);
-
-    // Extract relative path within Samba share
-    const getShareRelative = (p: string) => {
-      let rel = p;
-      rel = rel.replace(/^(?:smb:)?\/{2,}[^/]+\/[^/]+(?:\/|$)/i, '');
-      rel = rel.replace(/^\/?(?:Volumes|mnt|media)\/[^/]+(?:\/|$)/i, '');
-      rel = rel.replace(/^[a-zA-Z]:\/?/, '');
-      return rel.replace(/^[/\\]+/, '');
-    };
-
-    const relPath = getShareRelative(cleanRaw);
-    const relPathStripped = getShareRelative(cleanRawStripped);
-
-    // Candidate search roots
-    const candidateRoots = Array.from(new Set([
-      cleanRaw,
-      cleanRawStripped,
-      resolveSambaFullPath(cleanRaw),
-      resolveSambaFullPath(cleanRawStripped),
-      relPath ? path.join(SAMBA_SHARE_ROOT, relPath) : '',
-      relPathStripped ? path.join(SAMBA_SHARE_ROOT, relPathStripped) : '',
-      path.join(SAMBA_SHARE_ROOT, cleanRaw.replace(/^[/\\]+/, '')),
-      path.join('/Volumes', cleanRaw.replace(/^[/\\]+/, '')),
-      path.join('/mnt', cleanRaw.replace(/^[/\\]+/, '')),
-    ])).filter(Boolean);
-
-    // Also check subdirectories of /Volumes or /mnt if they exist
-    try {
-      if (fs.existsSync('/Volumes')) {
-        const mounted = fs.readdirSync('/Volumes');
-        for (const m of mounted) {
-          if (!m.startsWith('.')) {
-            candidateRoots.push(path.join('/Volumes', m, cleanRaw.replace(/^[/\\]+/, '')));
-            if (relPathStripped) candidateRoots.push(path.join('/Volumes', m, relPathStripped));
-          }
-        }
-      }
-    } catch (e) {}
-
-    const videoAudioExtensions = new Set([
-      '.mkv', '.mp4', '.m4v', '.webm', '.avi', '.mov', '.ts', '.m2ts', '.wmv', '.flv',
-      '.mp3', '.flac', '.m4a', '.wav', '.aac', '.ogg', '.opus',
-    ]);
-
-    let fullPath = '';
-
-    // 1. Direct file check across candidate roots
-    for (const root of candidateRoots) {
-      if (fs.existsSync(root)) {
-        try {
-          const stat = fs.statSync(root);
-          if (stat.isFile()) {
-            const rootName = path.basename(root);
-            if (rootName.startsWith('._')) {
-              const siblingPath = path.join(path.dirname(root), rootName.slice(2));
-              if (!fs.existsSync(siblingPath) || !fs.statSync(siblingPath).isFile()) continue;
-              fullPath = siblingPath;
-            } else {
-              fullPath = root;
-            }
-            console.log(`[Samba Stream Proxy] Resolved direct file: ${fullPath}`);
-            break;
-          }
-        } catch (e) {}
-      }
+    if (resolved.hadDisallowedInput) {
+      return res.status(403).json({
+        error: 'Access denied: requested media path is outside allowed media roots or targets a hidden file.',
+        requestedPath: rawPath,
+      });
     }
 
-    // 2. If path is a directory, find matching episode or media file inside
-    if (!fullPath) {
-      for (const root of candidateRoots) {
-        if (fs.existsSync(root)) {
-          try {
-            const stat = fs.statSync(root);
-            if (stat.isDirectory()) {
-              console.log(`[Samba Stream Proxy] Searching directory: ${root}`);
-              // Helper to scan directory for media files
-              const findInDir = (dirPath: string, depth = 0): string | null => {
-                if (depth > 10) return null;
-                const entries = fs.readdirSync(dirPath, { withFileTypes: true });
-
-                // If specific filename requested
-                if (fileQuery) {
-                  const requestedName = fileQuery.replace(/^\._/, '');
-                  for (const entry of entries) {
-                    if (!entry.name.startsWith('._') && entry.isFile() && entry.name.toLowerCase() === requestedName.toLowerCase()) {
-                      return path.join(dirPath, entry.name);
-                    }
-                  }
-                }
-
-                // If season & episode requested
-                if (seasonQuery !== undefined && episodeQuery !== undefined) {
-                  // Patterns: S01E02, s1e2, 1x02, E02, Episode 2, etc.
-                  const sPad = String(seasonQuery).padStart(2, '0');
-                  const ePad = String(episodeQuery).padStart(2, '0');
-                  const epPatterns = [
-                    new RegExp(`[sS]0?${seasonQuery}[eE]0?${episodeQuery}\\b`, 'i'),
-                    new RegExp(`\\b${seasonQuery}x0?${episodeQuery}\\b`, 'i'),
-                    new RegExp(`[eE]0?${episodeQuery}\\b`, 'i'),
-                    new RegExp(`episode[ ._-]*0?${episodeQuery}\\b`, 'i'),
-                    new RegExp(`ep[ ._-]*0?${episodeQuery}\\b`, 'i'),
-                  ];
-
-                  // First check files in this directory
-                  for (const entry of entries) {
-                    if (entry.isFile() && !entry.name.startsWith('._')) {
-                      const ext = path.extname(entry.name).toLowerCase();
-                      if (videoAudioExtensions.has(ext)) {
-                        for (const pat of epPatterns) {
-                          if (pat.test(entry.name)) {
-                            return path.join(dirPath, entry.name);
-                          }
-                        }
-                      }
-                    }
-                  }
-
-                  // Check season subfolder (e.g. "Season 01", "Season 1", "S01")
-                  for (const entry of entries) {
-                    if (entry.isDirectory()) {
-                      const lower = entry.name.toLowerCase();
-                      if (
-                        lower.includes(`season ${seasonQuery}`) ||
-                        lower.includes(`season ${sPad}`) ||
-                        lower.includes(`season${seasonQuery}`) ||
-                        lower.includes(`season${sPad}`) ||
-                        lower === `s${seasonQuery}` ||
-                        lower === `s${sPad}`
-                      ) {
-                        const foundInSeason = findInDir(path.join(dirPath, entry.name), depth + 1);
-                        if (foundInSeason) return foundInSeason;
-                      }
-                    }
-                  }
-                }
-
-                // Fallback: Return first video/audio file found
-                for (const entry of entries) {
-                  if (entry.isFile() && !entry.name.startsWith('._')) {
-                    const ext = path.extname(entry.name).toLowerCase();
-                    if (videoAudioExtensions.has(ext)) {
-                      return path.join(dirPath, entry.name);
-                    }
-                  }
-                }
-
-                // Check subdirectories
-                for (const entry of entries) {
-                  if (entry.isDirectory() && !entry.name.startsWith('.')) {
-                    const found = findInDir(path.join(dirPath, entry.name), depth + 1);
-                    if (found) return found;
-                  }
-                }
-
-                return null;
-              };
-
-              const found = findInDir(root);
-              if (found) {
-                fullPath = found;
-                break;
-              }
-            }
-          } catch (e) {}
-        }
-      }
-    }
-
+    let fullPath = resolved.filePath || '';
 
     if (!fullPath || !fs.existsSync(fullPath)) {
-      const searchedRoots = candidateRoots.slice(0, 4).map((p) => `"${p}"`).join(', ');
+      const searchedRoots = resolved.candidates.slice(0, 4).map((p) => `"${p}"`).join(', ');
       console.warn(`[Samba Stream Proxy] File not found or mounted for: "${rawPath}". Searched candidate roots: ${searchedRoots}`);
       return res.status(404).json({
-        error: `Media file not found or storage volume is not mounted: "${rawPath}". Searched candidate paths: ${searchedRoots}. Ensure the Samba share is mounted or provide an accessible local path.`,
+        error: `Media file not found or storage volume is not mounted: "${rawPath}". Ensure the Samba share is mounted or configure SAMBA_ALLOWED_ROOTS.`,
         requestedPath: rawPath,
-        searchedLocations: candidateRoots.slice(0, 4),
+        searchedLocations: resolved.candidates.slice(0, 4),
       });
     }
 
     const stat = fs.statSync(fullPath);
-    if (stat.isDirectory()) {
-      // If fullPath is still a directory, scan it recursively for the first playable media file
-      const foundPlayable = (() => {
-        const scan = (dirPath: string, depth = 0): string | null => {
-          if (depth > 10) return null;
-          try {
-            const entries = fs.readdirSync(dirPath, { withFileTypes: true });
-            for (const entry of entries) {
-              if (entry.isFile() && !entry.name.startsWith('._')) {
-                const ext = path.extname(entry.name).toLowerCase();
-                if (videoAudioExtensions.has(ext)) {
-                  return path.join(dirPath, entry.name);
-                }
-              }
-            }
-            for (const entry of entries) {
-              if (entry.isDirectory() && !entry.name.startsWith('.')) {
-                const found = scan(path.join(dirPath, entry.name), depth + 1);
-                if (found) return found;
-              }
-            }
-          } catch (e) {}
-          return null;
-        };
-        return scan(fullPath);
-      })();
-
-      if (foundPlayable && fs.existsSync(foundPlayable) && fs.statSync(foundPlayable).isFile()) {
-        fullPath = foundPlayable;
-      } else {
-        return res.status(404).json({
-          error: 'Directory contains no playable media files',
-          requestedPath: rawPath,
-        });
-      }
+    if (!stat.isFile()) {
+      return res.status(404).json({
+        error: 'Directory contains no playable media files',
+        requestedPath: rawPath,
+      });
     }
 
     if (!fullPath || !fs.existsSync(fullPath)) {
@@ -1236,10 +1047,10 @@ function streamFfmpegOutputToResponse(
 
 router.post('/api/samba/transcode/prune', (req: Request, res: Response) => {
   try {
-    const { currentTime } = req.body;
+    const { currentTime } = req.body || {};
     const tmpDir = os.tmpdir();
     const files = fs.readdirSync(tmpDir);
-    const protectedPaths = new Set<string>([path.join(tmpDir, 'sambavault_master_preview.mp4')]);
+    const protectedPaths = new Set<string>();
     for (const session of activeHlsStreamSessions.values()) {
       protectedPaths.add(session.sessionDir);
       protectedPaths.add(session.filePath);
@@ -1258,7 +1069,8 @@ router.post('/api/samba/transcode/prune', (req: Request, res: Response) => {
         const fullPath = path.join(tmpDir, file);
         if (protectedPaths.has(fullPath)) continue;
         try {
-          const stat = fs.statSync(fullPath);
+          const stat = fs.lstatSync(fullPath);
+          if (stat.isSymbolicLink()) continue;
           if (Date.now() - stat.mtimeMs > 5 * 60 * 1000) {
             if (stat.isDirectory()) {
               fs.rmSync(fullPath, { recursive: true, force: true });
@@ -1283,29 +1095,16 @@ router.get('/api/samba/transcode', (req: Request, res: Response) => {
       return res.status(400).json({ error: 'path query parameter is required' });
     }
 
-    let cleanRaw = sanitizeTauriPath(rawPath);
-
-    const candidateRoots = Array.from(new Set([
-      cleanRaw,
-      path.resolve(cleanRaw),
-      resolveSambaFullPath(cleanRaw),
-      path.join(SAMBA_SHARE_ROOT, cleanRaw.replace(/^[/\\]+/, '')),
-      path.join('/Volumes', cleanRaw.replace(/^[/\\]+/, '')),
-      path.join('/mnt', cleanRaw.replace(/^[/\\]+/, '')),
-    ])).filter(Boolean);
-
-    let fullPath = '';
-    for (const root of candidateRoots) {
-      if (fs.existsSync(root)) {
-        try {
-          const stat = fs.statSync(root);
-          if (stat.isFile() && stat.size > 256) {
-            fullPath = root;
-            break;
-          }
-        } catch {}
-      }
+    const resolved = resolveAllowedMediaFile(rawPath, {
+      minFileBytes: 256,
+      allowDirectorySearch: false,
+    });
+    if (resolved.hadDisallowedInput) {
+      return res.status(403).json({
+        error: 'Access denied: requested media path is outside allowed media roots or targets a hidden file.',
+      });
     }
+    const fullPath = resolved.filePath || '';
 
     if (!fullPath || !fs.existsSync(fullPath)) {
       return res.status(404).json({ error: `Transcode source file not found for path: "${rawPath}"` });
@@ -1877,6 +1676,9 @@ router.get('/api/media/stream/:id/probe', async (req: Request, res: Response) =>
       streamUrl: `/api/media/stream/${encodeURIComponent(req.params.id)}?path=${encodeURIComponent(resolvedPath)}`,
     });
   } catch (err: any) {
+    if (err instanceof SambaPathAccessError) {
+      return res.status(err.statusCode).json({ error: err.message });
+    }
     console.error('[FFmpeg Probe API Error]:', err);
     res.status(500).json({ error: 'FFprobe analysis failed', details: err?.message });
   }
@@ -1920,6 +1722,9 @@ router.post('/api/media/stream/:id/stop', (req: Request, res: Response) => {
     }
     res.json({ success: true, stoppedSessions: stoppedCount, message: `Terminated FFmpeg stream session for media ${id}` });
   } catch (err: any) {
+    if (err instanceof SambaPathAccessError) {
+      return res.status(err.statusCode).json({ error: err.message });
+    }
     res.status(500).json({ error: 'Failed to stop stream', details: err?.message });
   }
 });
@@ -2045,7 +1850,15 @@ const handleHlsMasterStream = async (req: Request, res: Response) => {
     const forceTranscode = req.query.forceTranscode === 'true';
     const audioTrack = parseInt((req.query.audioTrack as string) || '0', 10);
 
-    const resolvedPath = resolveStreamSourceFile(rawPath, req.query);
+    let resolvedPath: string | null = null;
+    try {
+      resolvedPath = resolveStreamSourceFile(rawPath, req.query);
+    } catch (err: any) {
+      if (err instanceof SambaPathAccessError) {
+        return res.status(err.statusCode).json({ error: err.message });
+      }
+      throw err;
+    }
     if (!resolvedPath || !fs.existsSync(resolvedPath)) {
       return res.status(404).json({
         error: `Media file not found or volume unmounted for path "${rawPath}"`,

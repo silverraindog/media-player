@@ -585,7 +585,7 @@ Do NOT include any text, logos, or titles in the image. High-contrast, vibrant l
         let verifiedOnDisk = false;
 
         const targetRelPath = mediaPath || `${type === 'series' ? 'TV Shows' : type === 'album' ? 'Music' : 'Movies'}/${title}`;
-        if (targetRelPath) {
+        if (targetRelPath && !String(targetRelPath).includes('\0') && !/(?:^|[/\\])\.\.(?:$|[/\\])/.test(String(targetRelPath))) {
           try {
             const resolvedDir = resolveSambaFullPath(targetRelPath);
             if (!fs.existsSync(resolvedDir)) {
@@ -617,7 +617,7 @@ Do NOT include any text, logos, or titles in the image. High-contrast, vibrant l
       if (chosenUrl) {
         let verifiedOnDisk = false;
         const targetRelPath = mediaPath || `${type === 'series' ? 'TV Shows' : type === 'album' ? 'Music' : 'Movies'}/${title}`;
-        if (targetRelPath) {
+        if (targetRelPath && !String(targetRelPath).includes('\0') && !/(?:^|[/\\])\.\.(?:$|[/\\])/.test(String(targetRelPath))) {
           try {
             const resolvedDir = resolveSambaFullPath(targetRelPath);
             if (!fs.existsSync(resolvedDir)) {

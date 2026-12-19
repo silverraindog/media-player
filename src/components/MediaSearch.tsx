@@ -57,8 +57,12 @@ import { VirtualizedMediaGrid } from './VirtualizedMediaGrid';
 import { LazyThumbnail } from './LazyThumbnail';
 import { RecentlyAddedShelf } from './media/RecentlyAddedShelf';
 import { MediaSearchSidebar } from './media/MediaSearchSidebar';
-import { GenreAffinityModal } from './media/GenreAffinityModal';
-import { FranchiseCollectionModal } from './media/FranchiseCollectionModal';
+const GenreAffinityModal = lazy(() =>
+  import('./media/GenreAffinityModal').then((m) => ({ default: m.GenreAffinityModal }))
+);
+const FranchiseCollectionModal = lazy(() =>
+  import('./media/FranchiseCollectionModal').then((m) => ({ default: m.FranchiseCollectionModal }))
+);
 import { mainThreadProfiler } from '../utils/performanceProfiler';
 
 const WebSearchCategorizerModal = lazy(() =>
@@ -3222,12 +3226,16 @@ export const MediaSearch: React.FC<MediaSearchProps> = React.memo(({
         </main>
       </div>
 
-      <GenreAffinityModal
-        isOpen={showAffinityBreakdownModal}
-        topAffinityGenres={topAffinityGenres}
-        totalWatchEventsCount={totalWatchEventsCount}
-        onClose={() => setShowAffinityBreakdownModal(false)}
-      />
+      {showAffinityBreakdownModal && (
+        <Suspense fallback={null}>
+          <GenreAffinityModal
+            isOpen={showAffinityBreakdownModal}
+            topAffinityGenres={topAffinityGenres}
+            totalWatchEventsCount={totalWatchEventsCount}
+            onClose={() => setShowAffinityBreakdownModal(false)}
+          />
+        </Suspense>
+      )}
 
       {/* Bulk Subtitles Fetcher Modal (lazy-mounted when opened) */}
       {isBulkSubtitlesModalOpen && (
@@ -3241,12 +3249,16 @@ export const MediaSearch: React.FC<MediaSearchProps> = React.memo(({
         </Suspense>
       )}
 
-      <FranchiseCollectionModal
-        collection={selectedUniverseModal}
-        onClose={() => setSelectedUniverseModal(null)}
-        onOpenDetails={onOpenDetails}
-        onPlayMedia={onPlayMedia}
-      />
+      {selectedUniverseModal && (
+        <Suspense fallback={null}>
+          <FranchiseCollectionModal
+            collection={selectedUniverseModal}
+            onClose={() => setSelectedUniverseModal(null)}
+            onOpenDetails={onOpenDetails}
+            onPlayMedia={onPlayMedia}
+          />
+        </Suspense>
+      )}
     </div>
   );
 });

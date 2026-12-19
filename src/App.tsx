@@ -17,13 +17,12 @@ import {
   TrackMetadata,
   TranscodeConfig,
 } from './types';
-import { CURATED_MEDIA_DATABASE } from './data/curatedMedia';
 import { Header } from './components/Header';
 import { MenuBar } from './components/MenuBar';
-import { MediaSearch } from './components/MediaSearch';
 import { ErrorBoundary } from './components/ErrorBoundary';
 
-// Lazy-load non-default tabs and heavy modals/overlays so initial boot only parses Header, MenuBar, and MediaSearch
+// Lazy-load tabs and heavy modals/overlays so the initial entry bundle stays lean
+const MediaSearch = lazy(() => import('./components/MediaSearch').then((m) => ({ default: m.MediaSearch })));
 const CollectionsTab = lazy(() => import('./components/CollectionsTab').then((m) => ({ default: m.CollectionsTab })));
 const MusicTab = lazy(() => import('./components/MusicTab').then((m) => ({ default: m.MusicTab })));
 const WatchlistTab = lazy(() => import('./components/WatchlistTab').then((m) => ({ default: m.WatchlistTab })));
@@ -76,16 +75,13 @@ import {
 } from './utils/tauriBridge';
 import { normalizeFranchiseHierarchy } from './utils/franchiseHierarchy';
 import { extractCollectionFromPath } from './utils/collections';
-import { generateMetadataFile } from './utils/nfoGenerator';
 import { logger } from './utils/loggerService';
-import { localDbFallback } from './utils/localDatabaseFallback';
 import { apiCall } from './lib/api';
 import { sqliteBatchWriter } from './services/sqliteBatchWriter';
 import { loadAppPersistenceState, saveAppPersistenceState } from './utils/persistence';
 import { checkFullDiskAccess, FullDiskAccessStatus, openMacOSSecurityPrivacy } from './utils/permissionsManager';
 import { mediaLibraryReducer } from './reducers/mediaLibraryReducer';
 import { createMediaLibrarySelectors } from './selectors/mediaLibrarySelectors';
-import { mediaScannerWorkerPool } from './workers/mediaScannerWorkerPool';
 import { backgroundSyncService } from './services/backgroundSyncService';
 import {
   buildVaultStatePatch,
@@ -165,7 +161,7 @@ function readStorageJson<T>(key: string, fallback: T): T {
   }
 }
 
-const CURATED_MEDIA_IDS = new Set(CURATED_MEDIA_DATABASE.map((m) => m.id));
+let loadedWorkerPool: { terminateAll: () => void } | null = null;
 
 function stripDeadBlobUrls(item: MediaMetadata): MediaMetadata {
   const cleaned: MediaMetadata = { ...item };
@@ -240,10 +236,7 @@ function hydrateMediaRecord(row: any): MediaMetadata | null {
 }
 
 function initMediaLibrary(): MediaMetadata[] {
-  const wasReset = localStorage.getItem('sambavault_db_reset') === 'true';
-  const stored = readStorageJson<MediaMetadata[]>('sambavault_media_library_v2', []);
-  if (wasReset) return stored;
-  return stored.length > 0 ? stored : CURATED_MEDIA_DATABASE;
+  return readStorageJson<MediaMetadata[]>('sambavault_media_library_v2', []);
 }
 
 export default function App() {
@@ -520,17 +513,32 @@ export default function App() {
         diskLibraryRaw.forEach(addMerged);
         dbHydratedItems.forEach(addMerged);
         cachedWriterItems.forEach(addMerged);
-        localStored.forEach((item) => {
-          if (!item || !item.id || removedSet.has(item.id)) return;
-          const isImportedOrCustom =
-            !CURATED_MEDIA_IDS.has(item.id) ||
-            item.id.startsWith('imported-') ||
-            item.id.startsWith('batch-imported-') ||
-            item.id.startsWith('folder-');
-          if (isImportedOrCustom || mergedMap.size === 0) {
-            addMerged(item);
+        let curatedCatalog: MediaMetadata[] | null = null;
+        const getCuratedCatalog = async (): Promise<MediaMetadata[]> => {
+          if (!curatedCatalog) {
+            const mod = await import('./data/curatedMedia');
+            curatedCatalog = mod.CURATED_MEDIA_DATABASE;
           }
-        });
+          return curatedCatalog;
+        };
+
+        if (localStored.length > 0) {
+          const curatedIds =
+            mergedMap.size > 0
+              ? new Set((await getCuratedCatalog()).map((m) => m.id))
+              : new Set<string>();
+          localStored.forEach((item) => {
+            if (!item || !item.id || removedSet.has(item.id)) return;
+            const isImportedOrCustom =
+              !curatedIds.has(item.id) ||
+              item.id.startsWith('imported-') ||
+              item.id.startsWith('batch-imported-') ||
+              item.id.startsWith('folder-');
+            if (isImportedOrCustom || mergedMap.size === 0) {
+              addMerged(item);
+            }
+          });
+        }
 
         if (mergedMap.size > 0) {
           const mergedList = Array.from(mergedMap.values());
@@ -542,6 +550,8 @@ export default function App() {
           }
         } else if (wasReset) {
           dispatchMediaLibrary({ type: 'HYDRATE', items: [] });
+        } else {
+          dispatchMediaLibrary({ type: 'HYDRATE', items: await getCuratedCatalog() });
         }
 
         if (st) {
@@ -959,7 +969,7 @@ export default function App() {
         URL.revokeObjectURL(blobUrl);
       }
       createdBlobUrlsRef.current.clear();
-      mediaScannerWorkerPool.terminateAll();
+      loadedWorkerPool?.terminateAll();
       backgroundSyncService.stop();
     };
   }, []);
@@ -1026,6 +1036,7 @@ export default function App() {
           body: JSON.stringify(collection),
         });
       } catch {
+        const { localDbFallback } = await import('./utils/localDatabaseFallback');
         localDbFallback.saveCollection(collection);
       }
       showToast(`Collection "${collection.name}" saved.`);
@@ -1053,6 +1064,7 @@ export default function App() {
           body: JSON.stringify(collection),
         });
       } catch {
+        const { localDbFallback } = await import('./utils/localDatabaseFallback');
         localDbFallback.saveCollection(collection);
       }
       showToast(`Collection "${collection.name}" updated.`);
@@ -1075,6 +1087,7 @@ export default function App() {
           method: 'DELETE',
         });
       } catch {
+        const { localDbFallback } = await import('./utils/localDatabaseFallback');
         localDbFallback.deleteCollection(id);
       }
       showToast('Collection removed.');
@@ -1158,6 +1171,8 @@ export default function App() {
         return { path: relPath, rel_path: relPath, name: entry.name, is_dir: false };
       });
 
+      const { mediaScannerWorkerPool } = await import('./workers/mediaScannerWorkerPool');
+      loadedWorkerPool = mediaScannerWorkerPool;
       const parsedBatch = await mediaScannerWorkerPool.parseRawFilesWithPool(rawInputs, '');
       const importedItems: MediaMetadata[] = [];
 
@@ -1478,7 +1493,10 @@ export default function App() {
 
   const handlePushToSamba = useCallback(
     async (media: MediaMetadata, customXml?: string) => {
-      const nfoXml = customXml || media.nfoContent || generateMetadataFile(media);
+      const nfoXml =
+        customXml ||
+        media.nfoContent ||
+        (await import('./utils/nfoGenerator')).generateMetadataFile(media);
       const targetFolder = media.recommendedFolderStructure || media.folderPath || `Media/${media.title}`;
       try {
         await fetch('/api/samba/push-metadata', {
@@ -1734,32 +1752,34 @@ export default function App() {
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6">
         {activeTab === 'search' && (
           <ErrorBoundary tabName="Search & Metadata">
-            <MediaSearch
-              mediaLibrary={mediaLibrary}
-              sambaTree={sambaTree}
-              customCollections={customCollections}
-              onPushToSamba={handlePushSingleMedia}
-              onOpenDetails={handleOpenDetails}
-              onOpenInNfoStudio={handleOpenInNfoStudio}
-              onPlayMedia={handlePlayMedia}
-              sambaConfig={sambaConfig}
-              onImportFiles={handleImportFiles}
-              onTriggerLocalImport={handleTriggerLocalImport}
-              onSyncFromSamba={handleScanRootSamba}
-              onOpenManualMatch={handleOpenManualMatchFromChild}
-              onSaveCategorizedMedia={handleSaveCategorizedMedia}
-              onImportMediaBatch={handleImportMediaBatch}
-              isSyncing={isSyncing}
-              scanRootPath={selectedScanRootPath}
-              selectedMediaType={selectedSearchMediaType}
-              onSelectMediaType={setSelectedSearchMediaType}
-              onOpenApiDebugger={handleOpenApiDebugger}
-              onOpenClassifierModal={handleOpenClassifier}
-              onOpenCollectionsTab={handleOpenCollectionsTab}
-              enableVirtualization={true}
-              onIndexedDbSearch={queryIndexedSqliteMedia}
-              initialWatchlistIds={initialWatchlistIds}
-            />
+            <Suspense fallback={TabLoadingFallback}>
+              <MediaSearch
+                mediaLibrary={mediaLibrary}
+                sambaTree={sambaTree}
+                customCollections={customCollections}
+                onPushToSamba={handlePushSingleMedia}
+                onOpenDetails={handleOpenDetails}
+                onOpenInNfoStudio={handleOpenInNfoStudio}
+                onPlayMedia={handlePlayMedia}
+                sambaConfig={sambaConfig}
+                onImportFiles={handleImportFiles}
+                onTriggerLocalImport={handleTriggerLocalImport}
+                onSyncFromSamba={handleScanRootSamba}
+                onOpenManualMatch={handleOpenManualMatchFromChild}
+                onSaveCategorizedMedia={handleSaveCategorizedMedia}
+                onImportMediaBatch={handleImportMediaBatch}
+                isSyncing={isSyncing}
+                scanRootPath={selectedScanRootPath}
+                selectedMediaType={selectedSearchMediaType}
+                onSelectMediaType={setSelectedSearchMediaType}
+                onOpenApiDebugger={handleOpenApiDebugger}
+                onOpenClassifierModal={handleOpenClassifier}
+                onOpenCollectionsTab={handleOpenCollectionsTab}
+                enableVirtualization={true}
+                onIndexedDbSearch={queryIndexedSqliteMedia}
+                initialWatchlistIds={initialWatchlistIds}
+              />
+            </Suspense>
           </ErrorBoundary>
         )}
 

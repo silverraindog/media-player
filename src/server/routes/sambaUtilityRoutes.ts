@@ -2,6 +2,7 @@ import { Router, Request, Response } from 'express';
 import fs from 'fs';
 import net from 'net';
 import path from 'path';
+import { containsUnsafeTraversal, isAllowedSambaPath } from '../sambaPaths';
 
 export const sambaUtilityRouter = Router();
 
@@ -25,6 +26,17 @@ function inspectLocalMount(candidatePath: string): {
   totalBytes?: number;
 } {
   try {
+    if (
+      candidatePath &&
+      (containsUnsafeTraversal(candidatePath) || !isAllowedSambaPath(candidatePath, { rejectDotfiles: true }))
+    ) {
+      return {
+        shareFreeSpace: 'Unavailable (outside allowed media roots)',
+        freeSpaceAvailable: false,
+        permissions: 'unknown (outside allowed media roots)',
+        mountPathChecked: candidatePath,
+      };
+    }
     if (candidatePath && fs.existsSync(candidatePath)) {
       let permissions = 'read-only';
       try {
@@ -326,7 +338,10 @@ sambaUtilityRouter.post('/api/samba/verify-paths', (req: Request, res: Response)
 
     for (const rawPath of paths) {
       if (!rawPath || typeof rawPath !== 'string') continue;
-      const cleanPath = path.normalize(rawPath.trim().replace(/^file:\/\//, ''));
+      const trimmed = rawPath.trim().replace(/^file:\/\//, '');
+      if (containsUnsafeTraversal(trimmed)) continue;
+      const cleanPath = path.resolve(trimmed);
+      if (!isAllowedSambaPath(cleanPath, { rejectDotfiles: true })) continue;
       try {
         if (fs.existsSync(cleanPath)) {
           const stat = fs.statSync(cleanPath);
@@ -397,9 +412,17 @@ sambaUtilityRouter.post('/api/samba/fix-permissions', async (req: Request, res: 
     let unavailablePaths = 0;
     let skippedEntries = 0;
 
+    let disallowedPaths = 0;
     for (let idx = 0; idx < pathsToFix.length; idx++) {
-      const cleanPath = path.resolve(pathsToFix[idx]);
+      const rawTarget = pathsToFix[idx];
+      const cleanPath = path.resolve(rawTarget);
       logs.push(`\n[${idx + 1}/${pathsToFix.length}] Processing path: "${cleanPath}"`);
+      if (containsUnsafeTraversal(rawTarget) || !isAllowedSambaPath(cleanPath, { rejectDotfiles: true })) {
+        disallowedPaths++;
+        failedPaths++;
+        logs.push(`  [DENIED] Path is outside allowed media roots: "${cleanPath}". No permissions were modified.`);
+        continue;
+      }
 
       let fixedDirs = 0;
       let fixedFiles = 0;
@@ -408,7 +431,10 @@ sambaUtilityRouter.post('/api/samba/fix-permissions', async (req: Request, res: 
       if (fs.existsSync(cleanPath)) {
         try {
           const rootStat = fs.lstatSync(cleanPath);
-          if (rootStat.isDirectory()) {
+          if (rootStat.isSymbolicLink()) {
+            pathSkipped++;
+            logs.push(`  [SKIP] Refusing to modify symbolic link: ${cleanPath}`);
+          } else if (rootStat.isDirectory()) {
             fs.chmodSync(cleanPath, dirMode);
             logs.push(`  [OK] Updated root directory permissions: ${cleanPath}`);
             fixedDirs++;
@@ -417,7 +443,15 @@ sambaUtilityRouter.post('/api/samba/fix-permissions', async (req: Request, res: 
               try {
                 const entries = fs.readdirSync(dir, { withFileTypes: true });
                 for (const entry of entries) {
+                  if (entry.isSymbolicLink()) {
+                    pathSkipped++;
+                    continue;
+                  }
                   const full = path.join(dir, entry.name);
+                  if (!isAllowedSambaPath(full, { rejectDotfiles: true })) {
+                    pathSkipped++;
+                    continue;
+                  }
                   try {
                     if (entry.isDirectory()) {
                       fs.chmodSync(full, dirMode);
@@ -493,6 +527,22 @@ sambaUtilityRouter.post('/api/samba/fix-permissions', async (req: Request, res: 
       : `Permission fix failed (${failedPaths} failed, ${unavailablePaths} unavailable). See logs for manual commands.`;
 
     logs.push(`\n[${status.toUpperCase()}] ${message}`);
+
+    if (disallowedPaths === pathsToFix.length) {
+      return res.status(403).json({
+        success: false,
+        status: 'denied',
+        error: 'Access denied: all requested paths are outside allowed media roots.',
+        message: 'No permissions were changed because the requested paths are outside allowed media roots.',
+        targetPaths: pathsToFix,
+        fixedDirs: 0,
+        fixedFiles: 0,
+        failedPaths,
+        unavailablePaths,
+        skippedEntries,
+        logs,
+      });
+    }
 
     return res.json({
       success: allSucceeded,
@@ -661,7 +711,12 @@ sambaUtilityRouter.post('/api/samba/network-diagnostics', async (req: Request, r
       }
     } catch {}
 
-    if (!isMounted && fs.existsSync(mountPath)) {
+    if (
+      !isMounted &&
+      !containsUnsafeTraversal(mountPath) &&
+      isAllowedSambaPath(mountPath, { rejectDotfiles: true }) &&
+      fs.existsSync(mountPath)
+    ) {
       isMounted = true;
       smbSource = 'Local Filesystem Mount Point';
       if (detectedSmbVersion.startsWith('Unknown')) {

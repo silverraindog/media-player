@@ -1,5 +1,4 @@
 import { invoke } from '@tauri-apps/api/tauri';
-import { localDbFallback } from '../utils/localDatabaseFallback';
 import { applyVaultStatePatch, isVaultStatePatch } from '../utils/vaultStateDiff';
 
 export const isTauri = typeof window !== 'undefined' && Boolean(
@@ -189,6 +188,7 @@ export async function apiCall<T>(endpoint: string, options: any = {}): Promise<T
     if (options.body && typeof options.body === 'string') {
       try { bodyObj = JSON.parse(options.body); } catch {}
     }
+    const { localDbFallback } = await import('../utils/localDatabaseFallback');
     const fallbackResponse = localDbFallback.handleDbRequestFallback(
       endpoint,
       (options.method || 'GET').toUpperCase(),

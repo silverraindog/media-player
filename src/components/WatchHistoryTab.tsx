@@ -21,6 +21,7 @@ import {
   Download,
   Upload,
   FileJson,
+  X,
 } from 'lucide-react';
 import { WatchHistoryItem, WatchHistoryStats, MediaType } from '../types';
 
@@ -38,6 +39,7 @@ export const WatchHistoryTab: React.FC<WatchHistoryTabProps> = ({ onOpenDetails 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const [isClearConfirmOpen, setIsClearConfirmOpen] = useState(false);
+  const [importNotice, setImportNotice] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
   const handleExportProgress = () => {
     const payload = {
@@ -60,25 +62,43 @@ export const WatchHistoryTab: React.FC<WatchHistoryTabProps> = ({ onOpenDetails 
   const handleImportProgressFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    setImportNotice(null);
     try {
       const text = await file.text();
       const parsed = JSON.parse(text);
-      if (parsed.historyItems && Array.isArray(parsed.historyItems)) {
+      if (parsed && Array.isArray(parsed.historyItems)) {
+        let importedCount = 0;
+        let failedCount = 0;
         for (const item of parsed.historyItems) {
-          await fetch('/api/db/history', {
+          const res = await fetch('/api/db/history', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(item),
           });
+          if (res.ok) {
+            importedCount++;
+          } else {
+            failedCount++;
+          }
         }
         await fetchHistory();
-        alert(`Successfully imported ${parsed.historyItems.length} watch progress records!`);
+        if (failedCount > 0) {
+          setImportNotice({
+            type: 'error',
+            message: `Imported ${importedCount} of ${parsed.historyItems.length} watch progress records (${failedCount} failed).`,
+          });
+        } else {
+          setImportNotice({
+            type: 'success',
+            message: `Successfully imported ${importedCount} watch progress record${importedCount === 1 ? '' : 's'}.`,
+          });
+        }
       } else {
-        alert('Invalid sync file structure.');
+        setImportNotice({ type: 'error', message: 'Invalid sync file structure. Expected a historyItems array.' });
       }
     } catch (err) {
       console.error('Failed to import watch progress:', err);
-      alert('Failed to parse JSON sync file.');
+      setImportNotice({ type: 'error', message: 'Failed to parse JSON sync file. Please choose a valid export.' });
     } finally {
       if (e.target) e.target.value = '';
     }
@@ -123,7 +143,7 @@ export const WatchHistoryTab: React.FC<WatchHistoryTabProps> = ({ onOpenDetails 
   const handleDeleteItem = async (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
     try {
-      const res = await fetch(`/api/db/history/${id}`, { method: 'DELETE' });
+      const res = await fetch(`/api/db/history/${encodeURIComponent(id)}`, { method: 'DELETE' });
       const data = await res.json();
       if (data.success) {
         setHistoryItems((prev) => prev.filter((item) => item.id !== id));
@@ -177,6 +197,33 @@ export const WatchHistoryTab: React.FC<WatchHistoryTabProps> = ({ onOpenDetails 
 
   return (
     <div className="flex-1 bg-slate-950 p-6 md:p-8 space-y-8 overflow-y-auto">
+      {importNotice && (
+        <div
+          role={importNotice.type === 'error' ? 'alert' : 'status'}
+          className={`flex items-center justify-between gap-3 rounded-xl border px-4 py-3 text-sm ${
+            importNotice.type === 'success'
+              ? 'bg-emerald-950/50 border-emerald-500/40 text-emerald-200'
+              : 'bg-rose-950/50 border-rose-500/40 text-rose-200'
+          }`}
+        >
+          <div className="flex items-center gap-2.5">
+            {importNotice.type === 'success' ? (
+              <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+            ) : (
+              <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+            )}
+            <span>{importNotice.message}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setImportNotice(null)}
+            aria-label="Dismiss notice"
+            className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800/70 transition cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
       {/* Header Banner */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 bg-gradient-to-r from-indigo-950/80 via-slate-900 to-slate-900 border border-indigo-900/40 rounded-2xl p-6 shadow-xl">
         <div className="space-y-1">

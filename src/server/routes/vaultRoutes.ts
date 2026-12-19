@@ -3,6 +3,9 @@ import {
   getPersistentStorageInfo,
   getVaultStateFromDisk,
   saveVaultStateToDisk,
+  globalSanitizeVaultPaths,
+  runVaultIntegrityCheck,
+  cleanVaultIntegrityIssues,
 } from '../database';
 import { isVaultStatePatch } from '../../utils/vaultStateDiff';
 
@@ -39,7 +42,7 @@ vaultRouter.get('/api/vault/state', (_req: Request, res: Response) => {
 const handleSaveVaultState = (req: Request, res: Response) => {
   try {
     const payload = req.body;
-    if (!payload || typeof payload !== 'object') {
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
       return res.status(400).json({ error: 'Invalid vault state payload' });
     }
     const saved = saveVaultStateToDisk(payload);
@@ -100,3 +103,45 @@ vaultRouter.post('/api/vault/backup/restore', (req: Request, res: Response) => {
     res.status(500).json({ error: 'Failed to restore vault backup', message: err?.message });
   }
 });
+
+// Global Path Sanitizer endpoint: bulk sweep of SQLite database and vault state for %20 and double slashes
+vaultRouter.post('/api/vault/sanitize-paths', async (_req: Request, res: Response) => {
+  try {
+    const result = await globalSanitizeVaultPaths();
+    res.json(result);
+  } catch (error: any) {
+    console.error('Error in global path sanitization:', error);
+    res.status(500).json({ error: 'Failed to sanitize paths', message: error?.message });
+  }
+});
+
+// Library Integrity Check endpoint: scans SQLite vault for broken paths & orphaned metadata
+vaultRouter.post('/api/vault/integrity-check', async (req: Request, res: Response) => {
+  try {
+    const { mountPath } = req.body || {};
+    const report = await runVaultIntegrityCheck({
+      mountPath: typeof mountPath === 'string' ? mountPath : undefined,
+    });
+    res.json({ success: true, report });
+  } catch (error: any) {
+    console.error('Error running SQLite vault integrity check:', error);
+    res.status(500).json({ error: 'Failed to run library integrity check', message: error?.message });
+  }
+});
+
+// Library Integrity Cleanup endpoint: purges orphaned metadata, prunes dangling refs, removes broken media records
+vaultRouter.post('/api/vault/integrity-cleanup', async (req: Request, res: Response) => {
+  try {
+    const { removeAllOrphans, removeBrokenMediaIds, clearStaleBlobUrls } = req.body || {};
+    const result = await cleanVaultIntegrityIssues({
+      removeAllOrphans: Boolean(removeAllOrphans),
+      removeBrokenMediaIds: Array.isArray(removeBrokenMediaIds) ? removeBrokenMediaIds : undefined,
+      clearStaleBlobUrls: Boolean(clearStaleBlobUrls),
+    });
+    res.json(result);
+  } catch (error: any) {
+    console.error('Error cleaning SQLite vault integrity issues:', error);
+    res.status(500).json({ error: 'Failed to clean integrity issues', message: error?.message });
+  }
+});
+

@@ -200,11 +200,15 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
       // Intercept any path containing 'asset:/' or 'localhost' and completely strip out everything prior to true root
       const raw = pathOverride || activeFilePath;
       const pathToUse = extractCleanLocalPath(raw, sambaConfig?.share || 'media');
-      console.log('[MediaPlayerModal] Attempting native file fallback with sanitized local path:', pathToUse);
+      if (import.meta.env.DEV) {
+        console.log('[MediaPlayerModal] Attempting native file fallback with sanitized local path:', pathToUse);
+      }
 
       const isNetwork = pathToUse.toLowerCase().startsWith('/volumes/') || pathToUse.startsWith('//') || pathToUse.startsWith('\\\\');
       if (isNetwork) {
-        console.log('[MediaPlayerModal] Network path detected in fallback, using async Express range streaming to avoid Tauri asset protocol blocking...');
+        if (import.meta.env.DEV) {
+          console.log('[MediaPlayerModal] Network path detected in fallback, using async Express range streaming to avoid Tauri asset protocol blocking...');
+        }
         const streamEndpoint = `/api/samba/stream?path=${encodeURIComponent(pathToUse)}`;
         const isTauriContainer = typeof window !== 'undefined' && (
           window.location.protocol === 'tauri:' ||
@@ -463,7 +467,9 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
     };
 
     if (isNetworkPath(activeFilePath) || isNetworkPath(cleanLocalPath)) {
-      console.log('[MediaPlayerModal] Network share detected, bypassing Tauri asset_protocol_handler to avoid main-thread block_on deadlock. Offloading to Express stream proxy:', cleanLocalPath);
+      if (import.meta.env.DEV) {
+        console.log('[MediaPlayerModal] Network share detected, bypassing Tauri asset_protocol_handler to avoid main-thread block_on deadlock. Offloading to Express stream proxy:', cleanLocalPath);
+      }
       // Immediately return standard proxy streaming path to offload I/O operations asynchronously to Express backend
       const relativeProxy = `/api/samba/stream?path=${encodeURIComponent(cleanLocalPath)}`;
       if (typeof window !== 'undefined' && (
@@ -496,12 +502,18 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
           (window as any).convertFileSrc;
 
         if (typeof convert === 'function') {
-          console.log('[Tauri Protocol Inspector] [INPUT] Clean Local Path for transform:', cleanLocalPath);
+          if (import.meta.env.DEV) {
+            console.log('[Tauri Protocol Inspector] [INPUT] Clean Local Path for transform:', cleanLocalPath);
+          }
           const convertedUrl = convert(cleanLocalPath);
-          console.log('[Tauri Protocol Inspector] [OUTPUT] Resulting Asset URL:', convertedUrl);
+          if (import.meta.env.DEV) {
+            console.log('[Tauri Protocol Inspector] [OUTPUT] Resulting Asset URL:', convertedUrl);
+          }
           
           if (convertedUrl && (convertedUrl.includes('asset:') || convertedUrl.includes('tauri:'))) {
-             console.log('[Tauri Protocol Inspector] [VALIDATION] Transformation succeeded for:', convertedUrl);
+             if (import.meta.env.DEV) {
+               console.log('[Tauri Protocol Inspector] [VALIDATION] Transformation succeeded for:', convertedUrl);
+             }
           } else {
              console.error('[Tauri Protocol Inspector] [VALIDATION] Transformation returned unexpected URL format:', convertedUrl);
           }
@@ -523,7 +535,9 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
           if (!response.ok) {
             console.error('[MediaPlayerModal] Diagnostic: Asset URL might be blocked by CORS or origin-check:', streamUrl, 'Status:', response.status);
           } else {
-            console.log('[MediaPlayerModal] Diagnostic: Asset URL is accessible:', streamUrl);
+            if (import.meta.env.DEV) {
+              console.log('[MediaPlayerModal] Diagnostic: Asset URL is accessible:', streamUrl);
+            }
           }
         })
         .catch(err => {
@@ -703,7 +717,9 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
         error: !is206 && res.status !== 200 ? `Express returned HTTP ${res.status} (${res.statusText || 'Error'})` : null,
         rawHeaders: Object.fromEntries(res.headers.entries()),
       });
-      console.log('[Network Stream Inspector] Raw Headers:', Object.fromEntries(res.headers.entries()));
+      if (import.meta.env.DEV) {
+        console.log('[Network Stream Inspector] Raw Headers:', Object.fromEntries(res.headers.entries()));
+      }
     } catch (err: any) {
       const elapsed = Math.round(performance.now() - start);
       setNetworkStats({
@@ -758,7 +774,9 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
 
     // Pre-playback & Error Monitoring console log:
     const schemeLabel = isBlob ? (incorrectBlobUsage ? 'blob: (INCORRECT / FAILED)' : 'blob:') : isAsset ? (isMalformedAsset ? 'asset:/ (MALFORMED)' : 'asset:/ (Valid)') : isHttp ? 'http(s)://' : 'other';
-    console.log(`[Video Source Monitor] 🎬 RESOLVED VIDEO SRC: "${domSrc}" | Scheme: ${schemeLabel} | Malformed: ${isMalformedAsset} | ErrorCode: ${videoErrorCode || 'None'} (${isSrcNotSupported ? 'MEDIA_ERR_SRC_NOT_SUPPORTED' : 'OK'})`);
+    if (import.meta.env.DEV) {
+      console.log(`[Video Source Monitor] 🎬 RESOLVED VIDEO SRC: "${domSrc}" | Scheme: ${schemeLabel} | Malformed: ${isMalformedAsset} | ErrorCode: ${videoErrorCode || 'None'} (${isSrcNotSupported ? 'MEDIA_ERR_SRC_NOT_SUPPORTED' : 'OK'})`);
+    }
 
     const notes: string[] = [];
     let status: 'healthy' | 'warning' | 'error' = 'healthy';
@@ -1041,7 +1059,9 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
     const handlePlaying = () => {
       stallStartTimeRef.current = null;
       lastTimeAdvanceRef.current = Date.now();
-      console.log(`[Video Event] ▶️ PLAYING event fired on video src "${el.src}"`);
+      if (import.meta.env.DEV) {
+        console.log(`[Video Event] ▶️ PLAYING event fired on video src "${el.src}"`);
+      }
       inspectBufferHealth();
     };
 
@@ -1569,7 +1589,9 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
                           <button
                             onClick={() => {
                               const fixed = extractCleanLocalPath(pathHealth?.result || activeFilePath, sambaConfig?.share || 'media');
-                              console.log('[Protocol Debugger] Re-sanitized local path:', fixed);
+                              if (import.meta.env.DEV) {
+                                console.log('[Protocol Debugger] Re-sanitized local path:', fixed);
+                              }
                               handleNativeFallback(fixed);
                             }}
                             className="w-full px-2 py-1 bg-amber-700 hover:bg-amber-600 text-white rounded font-medium text-xs transition-colors"
@@ -1787,7 +1809,9 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
                             <button
                               onClick={() => {
                                 const sanitized = extractCleanLocalPath(videoSrcReport.domSrc || activeFilePath, sambaConfig?.share || 'media');
-                                console.log('[DOM Src Inspector] Stripping prefixes and forcing clean Express stream proxy:', sanitized);
+                                if (import.meta.env.DEV) {
+                                  console.log('[DOM Src Inspector] Stripping prefixes and forcing clean Express stream proxy:', sanitized);
+                                }
                                 setFallbackPlaybackUrl(null);
                                 setPlayerEngine('direct');
                                 setPlaybackError(null);
@@ -2000,7 +2024,9 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
                       <button
                         onClick={() => {
                           const sanitized = extractCleanLocalPath(activeFilePath, sambaConfig?.share || 'media');
-                          console.log('[Diagnostic Validator] Re-sanitized path:', sanitized);
+                          if (import.meta.env.DEV) {
+                            console.log('[Diagnostic Validator] Re-sanitized path:', sanitized);
+                          }
                           handleNativeFallback(sanitized);
                         }}
                         className="mt-1 px-2.5 py-1 bg-amber-700 hover:bg-amber-600 text-white rounded text-xs font-medium transition-colors"

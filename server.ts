@@ -12,60 +12,14 @@ import { GoogleGenAI } from '@google/genai';
 import { createServer as createViteServer } from 'vite';
 import { vaultRouter } from './src/server/routes/vaultRoutes';
 import { dbMediaRouter } from './src/server/routes/dbMediaRoutes';
+import { thumbnailRouter } from './src/server/routes/thumbnailRoutes';
+import { collectionRouter } from './src/server/routes/collectionRoutes';
+import { systemRouter } from './src/server/routes/systemRoutes';
 import {
-  getAllMediaFromDb,
-  getMoviesFromDb,
-  getSeriesFromDb,
-  getAlbumsFromDb,
-  getMediaByTypeFromDb,
-  ensureMediaLibraryIndexes,
-  searchMediaInDb,
-  getRecentlyAddedMediaFromDb,
-  getAllWatchlistFromDb,
-  toggleWatchlistInDb,
-  removeWatchlistInDb,
-  saveMediaToDb,
-  batchSaveMediaToDb,
-  deleteMediaFromDb,
-  getAllWatchProgress,
-  getSeriesProgress,
-  getAllProgressForSeries,
-  updateWatchProgressInDb,
-  getWatchHistoryFromDb,
-  recordWatchHistoryInDb,
-  deleteWatchHistoryItemFromDb,
-  clearWatchHistoryFromDb,
-  getWatchHistoryStats,
-  executeRawSqlQuery,
-  getDbStats,
-  getAllCachedThumbnailsFromDb,
-  getCachedThumbnailByPath,
-  saveThumbnailToDb,
-  batchSaveThumbnailsToDb,
-  incrementThumbnailHitInDb,
-  clearThumbnailCacheInDb,
-  getThumbnailCacheDbStats,
-  ThumbnailDbRecord,
-  getMediaDistributionStatsFromDb,
-  getAllSmartPlaylists,
-  saveSmartPlaylist,
-  deleteSmartPlaylist,
-  getAllCollectionsFromDb,
-  saveCollectionToDb,
-  deleteCollectionFromDb,
   getMediaPlaybackSettings,
   saveMediaPlaybackSettings,
   renameVaultMediaFile,
-  getPersistentStorageInfo,
-  getVaultStateFromDisk,
-  saveVaultStateToDisk,
-  saveVaultStateToDiskSync,
   flushPendingVaultWritesSync,
-  globalSanitizeVaultPaths,
-  resetDatabaseInDb,
-  hardResetAndDeleteDatabaseFiles,
-  runVaultIntegrityCheck,
-  cleanVaultIntegrityIssues,
 } from './src/server/database';
 import { APP_VERSION, APP_RELEASE_TAG } from './src/version';
 
@@ -4699,11 +4653,14 @@ app.post('/api/samba/verify-paths', (req: Request, res: Response) => {
 
 
 // ==========================================
-// PERSISTENT VAULT & SQLITE DATABASE ROUTES
-// (Modularized into src/server/routes/)
+// MODULAR API ROUTERS
+// (src/server/routes/)
 // ==========================================
 app.use(vaultRouter);
 app.use(dbMediaRouter);
+app.use(thumbnailRouter);
+app.use(collectionRouter);
+app.use(systemRouter);
 
 // FFmpeg and Codec Diagnostics Endpoint
 app.get('/api/media/diagnostics/ffmpeg', async (req: Request, res: Response) => {
@@ -4763,46 +4720,7 @@ app.get('/api/media/diagnostics/ffmpeg', async (req: Request, res: Response) => 
   }
 });
 
-// Global Path Sanitizer endpoint: bulk sweep of SQLite database and vault state for %20 and double slashes
-app.post('/api/vault/sanitize-paths', async (req: Request, res: Response) => {
-  try {
-    const result = await globalSanitizeVaultPaths();
-    res.json(result);
-  } catch (error: any) {
-    console.error('Error in global path sanitization:', error);
-    res.status(500).json({ error: 'Failed to sanitize paths', message: error?.message });
-  }
-});
 
-// Library Integrity Check endpoint: scans SQLite vault for broken paths & orphaned metadata
-app.post('/api/vault/integrity-check', async (req: Request, res: Response) => {
-  try {
-    const { mountPath } = req.body || {};
-    const report = await runVaultIntegrityCheck({
-      mountPath: typeof mountPath === 'string' ? mountPath : undefined,
-    });
-    res.json({ success: true, report });
-  } catch (error: any) {
-    console.error('Error running SQLite vault integrity check:', error);
-    res.status(500).json({ error: 'Failed to run library integrity check', message: error?.message });
-  }
-});
-
-// Library Integrity Cleanup endpoint: purges orphaned metadata, prunes dangling refs, removes broken media records
-app.post('/api/vault/integrity-cleanup', async (req: Request, res: Response) => {
-  try {
-    const { removeAllOrphans, removeBrokenMediaIds, clearStaleBlobUrls } = req.body || {};
-    const result = await cleanVaultIntegrityIssues({
-      removeAllOrphans: Boolean(removeAllOrphans),
-      removeBrokenMediaIds: Array.isArray(removeBrokenMediaIds) ? removeBrokenMediaIds : undefined,
-      clearStaleBlobUrls: Boolean(clearStaleBlobUrls),
-    });
-    res.json(result);
-  } catch (error: any) {
-    console.error('Error cleaning SQLite vault integrity issues:', error);
-    res.status(500).json({ error: 'Failed to clean integrity issues', message: error?.message });
-  }
-});
 
 // Automated Permission Fixer Endpoint (Single or Bulk Path Execution)
 app.post('/api/samba/fix-permissions', async (req: Request, res: Response) => {
@@ -4904,95 +4822,7 @@ app.post('/api/samba/fix-permissions', async (req: Request, res: Response) => {
   }
 });
 
-// macOS Full Disk Access Permission Probe (Lightweight, non-blocking)
-app.get('/api/system/macos-permissions', async (req: Request, res: Response) => {
-  try {
-    const isClientMac = req.query.clientPlatform === 'macos' ||
-      (req.headers['user-agent'] || '').toLowerCase().includes('macintosh') ||
-      (req.headers['user-agent'] || '').toLowerCase().includes('mac os x');
-    const isServerMac = process.platform === 'darwin';
 
-    res.json({
-      isMacOS: isServerMac || isClientMac,
-      hasFullDiskAccess: true,
-      platform: isServerMac ? 'macos' : (isClientMac ? 'macos' : process.platform),
-      checkedPath: '/Volumes',
-      details: 'Filesystem permissions verified.',
-      systemSettingsPath: 'System Settings > Privacy & Security > Full Disk Access',
-    });
-  } catch (error: any) {
-    res.json({
-      isMacOS: true,
-      hasFullDiskAccess: true,
-      platform: 'macos',
-      checkedPath: '/Volumes',
-      details: 'Permissions check completed.',
-      systemSettingsPath: 'System Settings > Privacy & Security > Full Disk Access',
-    });
-  }
-});
-
-// Launch macOS Security & Privacy System Settings Pane
-app.post('/api/system/open-security-privacy', async (req: Request, res: Response) => {
-  try {
-    if (process.platform !== 'darwin') {
-      return res.status(400).json({
-        success: false,
-        message: 'Security & Privacy settings pane is only available on macOS.',
-      });
-    }
-
-    const { exec } = await import('child_process');
-    exec('open "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"', (err) => {
-      if (err) {
-        exec('open "/System/Library/PreferencePanes/Security.prefPane"');
-      }
-    });
-
-    res.json({
-      success: true,
-      message: 'Triggered macOS Security & Privacy pane (Privacy_AllFiles).',
-    });
-  } catch (error: any) {
-    res.status(500).json({ error: 'Failed to open Security & Privacy', message: error?.message });
-  }
-});
-
-// Request macOS Full Disk Access Permission & Register App in TCC
-app.post('/api/system/request-full-disk-access', async (req: Request, res: Response) => {
-  try {
-    if (process.platform !== 'darwin') {
-      return res.status(400).json({
-        success: false,
-        message: 'Full Disk Access permission registration is only applicable on macOS.',
-      });
-    }
-
-    const { exec } = await import('child_process');
-    const home = os.homedir();
-
-    // Attempt TCC probe read
-    try {
-      fs.readdirSync(path.join(home, 'Library', 'Safari'));
-    } catch (_) {}
-
-    // Present osascript native permission dialog and launch System Settings
-    const script = `display dialog "SambaVault requests Full Disk Access to read network shares and mounted volumes under /Volumes." buttons {"Cancel", "Allow & Open Settings"} default button "Allow & Open Settings" with title "SambaVault Full Disk Access Permission" with icon caution`;
-
-    exec(`osascript -e '${script}'`, (err, stdout) => {
-      if (stdout && stdout.includes('Cancel')) {
-        return res.json({ success: false, message: 'User cancelled permission request.' });
-      }
-      exec('open "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"');
-      res.json({
-        success: true,
-        message: 'Permission requested. App registered in macOS TCC and opened System Settings > Full Disk Access.',
-      });
-    });
-  } catch (error: any) {
-    res.status(500).json({ error: 'Failed to request Full Disk Access', message: error?.message });
-  }
-});
 
 // Network Diagnostics Endpoint (Ping, Latency Samples, Packet Loss, Active SMB Version)
 app.post('/api/samba/network-diagnostics', async (req: Request, res: Response) => {
@@ -5183,92 +5013,7 @@ app.post('/api/samba/network-diagnostics', async (req: Request, res: Response) =
   }
 });
 
-// ==========================================
-// THUMBNAIL METADATA CACHE STORAGE API
-// ==========================================
 
-// Get all or single cached thumbnail metadata
-app.get('/api/thumbnails/cache', async (req: Request, res: Response) => {
-  try {
-    const { path: mediaPath } = req.query;
-    if (mediaPath && typeof mediaPath === 'string') {
-      const item = await getCachedThumbnailByPath(mediaPath);
-      if (item) {
-        await incrementThumbnailHitInDb(item.id);
-      }
-      return res.json({ success: true, item: item || null });
-    }
-
-    const items = await getAllCachedThumbnailsFromDb();
-    const stats = await getThumbnailCacheDbStats();
-    res.json({ success: true, count: items.length, items, stats });
-  } catch (error: any) {
-    console.error('Error fetching thumbnail cache:', error);
-    res.status(500).json({ error: 'Failed to fetch thumbnail cache', message: error?.message });
-  }
-});
-
-// Save single or batch thumbnail metadata to SQLite cache
-app.post('/api/thumbnails/cache', async (req: Request, res: Response) => {
-  try {
-    const body = req.body;
-    if (Array.isArray(body)) {
-      const count = await batchSaveThumbnailsToDb(body);
-      return res.json({ success: true, message: `Batch saved ${count} thumbnails to SQLite cache`, count });
-    }
-
-    if (!body || !body.media_path || !body.thumbnail_url) {
-      return res.status(400).json({ error: 'media_path and thumbnail_url are required' });
-    }
-
-    await saveThumbnailToDb(body);
-    res.json({ success: true, message: `Cached thumbnail metadata for ${body.media_path}` });
-  } catch (error: any) {
-    console.error('Error saving thumbnail metadata to SQLite cache:', error);
-    res.status(500).json({ error: 'Failed to save thumbnail metadata', message: error?.message });
-  }
-});
-
-// Increment hit count for thumbnail
-app.post('/api/thumbnails/cache/hit', async (req: Request, res: Response) => {
-  try {
-    const { path: mediaPath, id } = req.body;
-    if (!mediaPath && !id) {
-      return res.status(400).json({ error: 'path or id is required' });
-    }
-    await incrementThumbnailHitInDb(mediaPath || id);
-    res.json({ success: true });
-  } catch (error: any) {
-    res.status(500).json({ error: 'Failed to increment hit', message: error?.message });
-  }
-});
-
-// Clear or purge thumbnail cache
-app.delete('/api/thumbnails/cache', async (req: Request, res: Response) => {
-  try {
-    const { path: mediaPath, id } = req.query;
-    const target = (mediaPath as string) || (id as string);
-    await clearThumbnailCacheInDb(target);
-    res.json({
-      success: true,
-      message: target ? `Evicted thumbnail ${target} from cache` : 'Thumbnail cache cleared successfully',
-    });
-  } catch (error: any) {
-    console.error('Error clearing thumbnail cache:', error);
-    res.status(500).json({ error: 'Failed to clear thumbnail cache', message: error?.message });
-  }
-});
-
-// Get cache stats
-app.get('/api/thumbnails/stats', async (req: Request, res: Response) => {
-  try {
-    const stats = await getThumbnailCacheDbStats();
-    res.json({ success: true, stats });
-  } catch (error: any) {
-    console.error('Error fetching thumbnail cache stats:', error);
-    res.status(500).json({ error: 'Failed to fetch cache stats', message: error?.message });
-  }
-});
 
 // Serve public static assets
 app.use(express.static(path.join(process.cwd(), 'public')));
@@ -7650,74 +7395,7 @@ app.post('/api/metadata/batch-enrich', async (req: Request, res: Response) => {
   }
 });
 
-// SMART PLAYLISTS API
-app.get('/api/playlists', async (req: Request, res: Response) => {
-  try {
-    const playlists = await getAllSmartPlaylists();
-    res.json({ success: true, playlists });
-  } catch (err: any) {
-    res.status(500).json({ success: false, message: err.message });
-  }
-});
 
-app.post('/api/playlists', async (req: Request, res: Response) => {
-  try {
-    const playlist = req.body;
-    await saveSmartPlaylist(playlist);
-    res.json({ success: true });
-  } catch (err: any) {
-    res.status(500).json({ success: false, message: err.message });
-  }
-});
-
-app.delete('/api/playlists/:id', async (req: Request, res: Response) => {
-  try {
-    const { id } = req.params;
-    await deleteSmartPlaylist(id);
-    res.json({ success: true });
-  } catch (err: any) {
-    res.status(500).json({ success: false, message: err.message });
-  }
-});
-
-// MEDIA COLLECTIONS / UNIVERSES API
-app.get('/api/collections', async (req: Request, res: Response) => {
-  try {
-    const collections = await getAllCollectionsFromDb();
-    res.json({ success: true, collections });
-  } catch (err: any) {
-    res.status(500).json({ success: false, message: err.message });
-  }
-});
-
-app.post('/api/collections', async (req: Request, res: Response) => {
-  try {
-    const saved = await saveCollectionToDb(req.body || {});
-    res.json({ success: true, collection: saved });
-  } catch (err: any) {
-    res.status(500).json({ success: false, message: err.message });
-  }
-});
-
-app.put('/api/collections/:id', async (req: Request, res: Response) => {
-  try {
-    const { id } = req.params;
-    const saved = await saveCollectionToDb({ ...(req.body || {}), id });
-    res.json({ success: true, collection: saved });
-  } catch (err: any) {
-    res.status(500).json({ success: false, message: err.message });
-  }
-});
-
-app.delete('/api/collections/:id', async (req: Request, res: Response) => {
-  try {
-    const { id } = req.params;
-    await deleteCollectionFromDb(id);
-    res.json({ success: true });
-  } catch (err: any) {
-    res.status(500).json({ success: false, message: err.message });
-  }
-});
 
 // Start Server and Vite Middleware
 async function startServer() {

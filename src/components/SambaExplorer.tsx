@@ -1520,7 +1520,6 @@ export const SambaExplorer: React.FC<SambaExplorerProps> = ({
 
     // CONFIRM RECEIPT of file download stream for media (SPECIFIC LOG EVENT)
     logger.info(`[SambaExplorer] Triggering file download stream for media: "${node.name}"`, 'Samba');
-    console.log(`[SambaExplorer] CONFIRM RECEIPT of file download stream for media: "${node.name}" (Path: ${node.path})`);
 
     // Optimistically update UI download state to downloading
     setDownloadStates((prev) => ({ ...prev, [node.path]: 'downloading' }));

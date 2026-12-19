@@ -64,8 +64,10 @@ dbMediaRouter.get(['/api/db/media', '/api/media', '/api/media/all', '/api/db/med
   try {
     const typeParam = typeof req.query.type === 'string' ? req.query.type : undefined;
     const searchParam = typeof req.query.search === 'string' ? req.query.search : undefined;
-    const limitParam = req.query.limit !== undefined ? parseInt(String(req.query.limit), 10) : undefined;
-    const offsetParam = req.query.offset !== undefined ? parseInt(String(req.query.offset), 10) : undefined;
+    const rawLimit = req.query.limit !== undefined ? parseInt(String(req.query.limit), 10) : undefined;
+    const rawOffset = req.query.offset !== undefined ? parseInt(String(req.query.offset), 10) : undefined;
+    const limitParam = rawLimit !== undefined && Number.isFinite(rawLimit) ? Math.max(1, Math.min(rawLimit, 500)) : undefined;
+    const offsetParam = rawOffset !== undefined && Number.isFinite(rawOffset) ? Math.max(0, rawOffset) : undefined;
     const ensureIndexes = req.query.ensureIndexes === '1' || req.query.ensureIndexes === 'true';
 
     let indexes: string[] | undefined;
@@ -79,8 +81,8 @@ dbMediaRouter.get(['/api/db/media', '/api/media', '/api/media/all', '/api/db/med
         ? await searchMediaInDb({
             mediaType: typeParam,
             search: searchParam,
-            limit: Number.isFinite(limitParam) ? limitParam : undefined,
-            offset: Number.isFinite(offsetParam) ? offsetParam : undefined,
+            limit: limitParam,
+            offset: offsetParam,
           })
         : typeParam
         ? await getMediaByTypeFromDb(typeParam)
@@ -136,7 +138,8 @@ dbMediaRouter.get(['/api/media/music', '/api/media/albums', '/api/db/media/music
 // Get top recently added media items from SQLite DB
 dbMediaRouter.get('/api/db/media/recent', async (req: Request, res: Response) => {
   try {
-    const limit = parseInt(req.query.limit as string) || 10;
+    const rawLimit = parseInt(String(req.query.limit ?? ''), 10);
+    const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(rawLimit, 50)) : 10;
     const items = await getRecentlyAddedMediaFromDb(limit);
     res.json({ success: true, items, count: items.length });
   } catch (error: any) {
@@ -358,9 +361,10 @@ dbMediaRouter.post('/api/db/progress', async (req: Request, res: Response) => {
 // Get watch history log
 dbMediaRouter.get('/api/db/history', async (req: Request, res: Response) => {
   try {
-    const limit = req.query.limit ? Number(req.query.limit) : 100;
-    const mediaType = req.query.mediaType as string;
-    const search = req.query.search as string;
+    const rawLimit = req.query.limit !== undefined ? parseInt(String(req.query.limit), 10) : 100;
+    const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(rawLimit, 500)) : 100;
+    const mediaType = typeof req.query.mediaType === 'string' ? req.query.mediaType : undefined;
+    const search = typeof req.query.search === 'string' ? req.query.search : undefined;
     const history = await getWatchHistoryFromDb({ limit, mediaType, search });
     res.json({ success: true, history, count: history.length });
   } catch (error: any) {
@@ -417,8 +421,8 @@ dbMediaRouter.delete('/api/db/history', async (_req: Request, res: Response) => 
 // Run custom SQL query in SQLite for data exploration
 dbMediaRouter.post('/api/db/query', async (req: Request, res: Response) => {
   try {
-    const { sql } = req.body;
-    if (!sql) {
+    const { sql } = req.body || {};
+    if (typeof sql !== 'string' || !sql.trim()) {
       return res.status(400).json({ error: 'SQL statement is required' });
     }
     const result = await executeRawSqlQuery(sql);

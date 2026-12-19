@@ -1773,6 +1773,7 @@ export const MediaSearch: React.FC<MediaSearchProps> = React.memo(({
     filesArray: File[],
     dataTransfer?: DataTransfer
   ) => {
+    if (!import.meta.env.DEV) return;
     const inspectedFiles = filesArray.map((file, index) => {
       const ownProps: Record<string, any> = {};
       try {

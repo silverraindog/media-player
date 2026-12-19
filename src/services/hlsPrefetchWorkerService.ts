@@ -60,6 +60,13 @@ function trimCache(cache) {
       remainingCount -= 1;
     }
 
+    const activeUrls = new Set(keys.map((key) => key.url));
+    for (const cachedUrl of cachedSizes.keys()) {
+      if (!activeUrls.has(cachedUrl)) {
+        cachedSizes.delete(cachedUrl);
+      }
+    }
+
     if (toDelete.length > 0) {
       await Promise.all(toDelete.map((key) => cache.delete(key)));
     }

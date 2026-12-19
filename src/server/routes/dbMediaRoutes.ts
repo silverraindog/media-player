@@ -418,18 +418,25 @@ dbMediaRouter.delete('/api/db/history', async (_req: Request, res: Response) => 
   }
 });
 
-// Run custom SQL query in SQLite for data exploration
+// Run custom SQL query in SQLite for data exploration (read-only by default)
 dbMediaRouter.post('/api/db/query', async (req: Request, res: Response) => {
   try {
-    const { sql } = req.body || {};
+    const { sql, allowWrite } = req.body || {};
     if (typeof sql !== 'string' || !sql.trim()) {
-      return res.status(400).json({ error: 'SQL statement is required' });
+      return res.status(400).json({ success: false, error: 'SQL statement is required' });
     }
-    const result = await executeRawSqlQuery(sql);
-    res.json({ success: true, result });
+    const result = await executeRawSqlQuery(sql, { allowWrite: allowWrite === true });
+    return res.json({ success: true, result });
   } catch (error: any) {
+    if (error?.code === 'SQL_WRITE_FORBIDDEN') {
+      return res.status(403).json({
+        success: false,
+        error: 'Read-only SQL mode',
+        message: error.message,
+      });
+    }
     console.error('SQLite query execution error:', error);
-    res.status(400).json({ error: 'Query execution failed', message: error?.message });
+    return res.status(400).json({ success: false, error: 'Query execution failed', message: error?.message });
   }
 });
 

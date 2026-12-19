@@ -2,8 +2,34 @@ import { Router, Request, Response } from 'express';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { APP_VERSION, APP_RELEASE_TAG } from '../../version';
 
 export const systemRouter = Router();
+
+// System Version & Build Info
+systemRouter.get('/api/system/version', (_req: Request, res: Response) => {
+  const versionPath = path.join(process.cwd(), 'public', 'version.json');
+  let buildInfo = { version: APP_RELEASE_TAG, commit: 'unknown', buildDate: new Date().toISOString() };
+
+  if (fs.existsSync(versionPath)) {
+    try {
+      const data = JSON.parse(fs.readFileSync(versionPath, 'utf8'));
+      buildInfo = { ...buildInfo, ...data };
+    } catch (e) {
+      console.warn('Could not parse version.json:', e);
+    }
+  }
+
+  res.json({
+    success: true,
+    data: {
+      ...buildInfo,
+      appVersion: APP_VERSION,
+      releaseTag: APP_RELEASE_TAG,
+      environment: process.env.NODE_ENV || 'development',
+    },
+  });
+});
 
 // macOS Full Disk Access Permission Probe (Lightweight, non-blocking)
 systemRouter.get('/api/system/macos-permissions', async (req: Request, res: Response) => {

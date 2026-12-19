@@ -1001,7 +1001,7 @@ export const SqliteVault: React.FC<SqliteVaultProps> = ({ onOpenDetails, onRefre
               value={customSql}
               onChange={(e) => setCustomSql(e.target.value)}
               className="w-full bg-slate-950 border border-slate-800 rounded-xl p-3 font-mono text-xs text-cyan-300 focus:outline-none focus:border-indigo-500"
-              placeholder="Enter SQL statement, e.g. SELECT * FROM media_items;"
+              placeholder="Enter read-only SQL query (SELECT, WITH, EXPLAIN, or read-only PRAGMA), e.g. SELECT * FROM media_items;"
             />
 
             <button

@@ -5,6 +5,10 @@ import { dbMediaRouter } from '../src/server/routes/dbMediaRoutes';
 import { thumbnailRouter } from '../src/server/routes/thumbnailRoutes';
 import { collectionRouter } from '../src/server/routes/collectionRoutes';
 import { systemRouter } from '../src/server/routes/systemRoutes';
+import { sambaUtilityRouter } from '../src/server/routes/sambaUtilityRoutes';
+import { mediaSettingsRouter } from '../src/server/routes/mediaSettingsRoutes';
+import { createMediaArtRouter, isBlockedIpAddress } from '../src/server/routes/mediaArtRoutes';
+import { createMetadataRouter } from '../src/server/routes/metadataRoutes';
 
 interface CheckResult {
   label: string;
@@ -39,6 +43,35 @@ async function main() {
   app.use(thumbnailRouter);
   app.use(collectionRouter);
   app.use(systemRouter);
+  app.use(sambaUtilityRouter);
+  app.use(mediaSettingsRouter);
+  app.use(
+    createMediaArtRouter({
+      fetchMediaArt: async () => ({ posterUrl: null, fanartUrl: null, source: 'stub' }),
+      fetchFromOMDb: async () => ({ Response: 'False' }),
+      getGenAI: () => null,
+      resolveSambaFullPath: (rel) => `/tmp/sambavault-smoke-unused/${rel}`,
+      getImageBufferFromUrl: async () => null,
+    })
+  );
+  app.use(
+    createMetadataRouter({
+      resolveMediaKnowledge: (title, type = 'movie', year = 2024) => ({
+        title,
+        type,
+        year,
+        overview: `${title} stub overview`,
+        primaryCategory: 'Drama',
+        genres: ['Drama'],
+        rating: 8.0,
+      }),
+      fetchMediaArt: async () => ({ posterUrl: null, fanartUrl: null, source: 'stub' }),
+      fetchFromOMDb: async () => null,
+      fetchSecondaryMetadataFromTVMazeOrTMDB: async () => null,
+      callGeminiWithTimeout: async () => null,
+      getGenAI: () => null,
+    })
+  );
 
   const server = http.createServer(app);
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -89,6 +122,26 @@ async function main() {
     await check('GET /api/system/macos-permissions', 'GET', '/api/system/macos-permissions', 200, (j) =>
       typeof j?.isMacOS === 'boolean' ? null : 'missing isMacOS boolean'
     );
+    await check('GET /api/system/version', 'GET', '/api/system/version', 200, (j) =>
+      j?.success === true && typeof j?.data?.appVersion === 'string' ? null : 'missing appVersion'
+    );
+    await check('GET /api/db/media?limit=0&offset=-10', 'GET', '/api/db/media?limit=0&offset=-10', 200, (j) =>
+      j?.success === true && Array.isArray(j.items) ? null : 'missing items array'
+    );
+    await check('GET /api/samba/supported-extensions', 'GET', '/api/samba/supported-extensions', 200, (j) =>
+      j?.success === true && j?.totalExtensions > 0 && Array.isArray(j.allExtensions) ? null : 'missing extensions'
+    );
+    await check(
+      'POST /api/samba/classify-folders sample',
+      'POST',
+      '/api/samba/classify-folders',
+      200,
+      (j) => (j?.success === true && j?.totalFolders === 2 ? null : `expected 2 folders, got ${j?.totalFolders}`),
+      { items: ['Movies/Matrix.mkv', 'TV Shows/Lost/S01E01.mkv'] }
+    );
+    await check('GET /api/media/settings/:id', 'GET', '/api/media/settings/smoke-nonexistent', 200, (j) =>
+      j?.success === true ? null : 'missing success:true'
+    );
 
     // Validation 400 checks (non-mutating)
     await check('POST /api/vault/state invalid payload', 'POST', '/api/vault/state', 400, undefined, []);
@@ -97,6 +150,213 @@ async function main() {
     await check('POST /api/thumbnails/cache/hit missing fields', 'POST', '/api/thumbnails/cache/hit', 400, undefined, {});
     await check('POST /api/playlists missing id/name', 'POST', '/api/playlists', 400, undefined, { rules: [] });
     await check('POST /api/collections missing name', 'POST', '/api/collections', 400, undefined, {});
+    await check('POST /api/samba/test-connection missing fields', 'POST', '/api/samba/test-connection', 400, undefined, {});
+    await check('POST /api/samba/classify-folders empty items', 'POST', '/api/samba/classify-folders', 400, undefined, { items: [] });
+    await check('POST /api/samba/verify-paths non-array', 'POST', '/api/samba/verify-paths', 400, undefined, { paths: '/tmp' });
+    await check('GET /api/media/image-proxy missing url', 'GET', '/api/media/image-proxy', 400);
+    await check('GET /api/media/download-art missing url', 'GET', '/api/media/download-art', 400);
+    await check('POST /api/media/fetch-art missing title', 'POST', '/api/media/fetch-art', 400, undefined, {});
+    await check('POST /api/media/omdb-cast missing title', 'POST', '/api/media/omdb-cast', 400, undefined, {});
+    await check('POST /api/media/generate-fanart missing title', 'POST', '/api/media/generate-fanart', 400, undefined, {});
+
+    // Image proxy / download-art URL hardening checks
+    await check(
+      'GET /api/media/image-proxy blocks file://',
+      'GET',
+      `/api/media/image-proxy?url=${encodeURIComponent('file:///etc/passwd')}`,
+      400
+    );
+    await check(
+      'GET /api/media/image-proxy blocks loopback 127.0.0.1',
+      'GET',
+      `/api/media/image-proxy?url=${encodeURIComponent('http://127.0.0.1:3000/test.png')}`,
+      400
+    );
+    await check(
+      'GET /api/media/image-proxy blocks localhost',
+      'GET',
+      `/api/media/image-proxy?url=${encodeURIComponent('http://localhost:3000/test.png')}`,
+      400
+    );
+    await check(
+      'GET /api/media/image-proxy blocks link-local metadata IP',
+      'GET',
+      `/api/media/image-proxy?url=${encodeURIComponent('http://169.254.169.254/latest/meta-data')}`,
+      400
+    );
+    await check(
+      'GET /api/media/image-proxy blocks private RFC1918 IP',
+      'GET',
+      `/api/media/image-proxy?url=${encodeURIComponent('http://192.168.1.1/poster.jpg')}`,
+      400
+    );
+    await check(
+      'GET /api/media/image-proxy blocks IPv6 loopback',
+      'GET',
+      `/api/media/image-proxy?url=${encodeURIComponent('http://[::1]:3000/poster.jpg')}`,
+      400
+    );
+    await check(
+      'GET /api/media/download-art blocks ftp://',
+      'GET',
+      `/api/media/download-art?url=${encodeURIComponent('ftp://example.com/a.jpg')}`,
+      400
+    );
+    await check(
+      'GET /api/media/download-art blocks embedded credentials',
+      'GET',
+      `/api/media/download-art?url=${encodeURIComponent('https://user:pass@93.184.216.34/a.jpg')}`,
+      400
+    );
+    await check(
+      'GET /api/media/image-proxy blocks invalid data:image',
+      'GET',
+      `/api/media/image-proxy?url=${encodeURIComponent('data:image/png;notbase64')}`,
+      400
+    );
+
+    const ipChecks: Array<[string, boolean]> = [
+      ['10.0.0.1', true],
+      ['172.16.5.4', true],
+      ['172.32.0.1', false],
+      ['::ffff:127.0.0.1', true],
+      ['::ffff:169.254.169.254', true],
+      ['::ffff:8.8.8.8', false],
+      ['fe80::1', true],
+      ['fc00::1', true],
+      ['2606:4700:4700::1111', false],
+    ];
+    const badIp = ipChecks.find(([ip, expected]) => isBlockedIpAddress(ip) !== expected);
+    results.push({
+      label: 'isBlockedIpAddress IPv4/IPv6 matrix',
+      passed: !badIp,
+      status: !badIp ? 200 : 500,
+      detail: badIp ? `mismatch for ${badIp[0]} (expected blocked=${badIp[1]})` : undefined,
+    });
+
+    // SQL query read-only guard checks
+    await check(
+      'POST /api/db/query allows read-only SELECT',
+      'POST',
+      '/api/db/query',
+      200,
+      (j) => (j?.success === true && j?.result?.values?.[0]?.[0] === 1 ? null : 'unexpected SELECT result'),
+      { sql: 'SELECT 1 AS ok' }
+    );
+    await check(
+      'POST /api/db/query allows commented SELECT with semicolon in string',
+      'POST',
+      '/api/db/query',
+      200,
+      (j) => (j?.success === true ? null : 'expected success'),
+      { sql: "/* ok */ SELECT 'a; DROP TABLE x' AS txt;" }
+    );
+    await check(
+      'POST /api/db/query allows read-only PRAGMA table_info',
+      'POST',
+      '/api/db/query',
+      200,
+      (j) => (j?.success === true ? null : 'expected success'),
+      { sql: 'PRAGMA table_info(media_items)' }
+    );
+    await check(
+      'POST /api/db/query blocks DELETE by default',
+      'POST',
+      '/api/db/query',
+      403,
+      undefined,
+      { sql: 'DELETE FROM media_items' }
+    );
+    await check(
+      'POST /api/db/query blocks multi-statement DROP',
+      'POST',
+      '/api/db/query',
+      403,
+      undefined,
+      { sql: 'SELECT 1; DROP TABLE media_items;' }
+    );
+    await check(
+      'POST /api/db/query blocks PRAGMA assignment',
+      'POST',
+      '/api/db/query',
+      403,
+      undefined,
+      { sql: 'PRAGMA user_version = 42' }
+    );
+
+    // Honest Samba utility endpoint checks
+    await check(
+      'POST /api/samba/fix-permissions missing path returns 0/false',
+      'POST',
+      '/api/samba/fix-permissions',
+      200,
+      (j) =>
+        j?.success === false && j?.fixedDirs === 0 && j?.fixedFiles === 0 && j?.status === 'unavailable'
+          ? null
+          : `expected honest unavailable/0 counts, got ${JSON.stringify({ success: j?.success, status: j?.status, fixedDirs: j?.fixedDirs, fixedFiles: j?.fixedFiles })}`,
+      { targetPath: '/nonexistent-smoke-path-xyz-999' }
+    );
+    await check(
+      'POST /api/samba/fix-permissions rejects invalid octal mode',
+      'POST',
+      '/api/samba/fix-permissions',
+      400,
+      undefined,
+      { targetPath: '/nonexistent-smoke-path-xyz-999', mode: '999; rm -rf /' }
+    );
+    await check(
+      'POST /api/samba/test-connection unmounted mountPath is honest',
+      'POST',
+      '/api/samba/test-connection',
+      200,
+      (j) =>
+        j?.connected === true &&
+        j?.success === true &&
+        j?.freeSpaceAvailable === false &&
+        typeof j?.shareFreeSpace === 'string' &&
+        j.shareFreeSpace.includes('Unavailable')
+          ? null
+          : `unexpected test-connection payload: ${JSON.stringify({ connected: j?.connected, shareFreeSpace: j?.shareFreeSpace, freeSpaceAvailable: j?.freeSpaceAvailable })}`,
+      { server: '127.0.0.1', share: 'media', port, mountPath: '/nonexistent-smoke-mount-xyz-999' }
+    );
+    await check(
+      'POST /api/samba/test-connection mounted /tmp returns real disk stats',
+      'POST',
+      '/api/samba/test-connection',
+      200,
+      (j) =>
+        j?.connected === true &&
+        j?.freeSpaceAvailable === true &&
+        typeof j?.totalBytes === 'number' &&
+        j.totalBytes > 0 &&
+        j.shareFreeSpace !== '3.84 TB / 8.00 TB (48% free)'
+          ? null
+          : `expected real disk stats, got ${JSON.stringify({ shareFreeSpace: j?.shareFreeSpace, freeSpaceAvailable: j?.freeSpaceAvailable })}`,
+      { server: '127.0.0.1', share: 'media', port, mountPath: '/tmp' }
+    );
+
+    // Extracted metadata router checks (non-network stubs)
+    await check('POST /api/metadata/search missing query', 'POST', '/api/metadata/search', 400, undefined, {});
+    await check('POST /api/metadata/categorize missing name', 'POST', '/api/metadata/categorize', 400, undefined, {});
+    await check('POST /api/metadata/secondary-fallback missing name', 'POST', '/api/metadata/secondary-fallback', 400, undefined, {});
+    await check('POST /api/metadata/batch-categorize empty items', 'POST', '/api/metadata/batch-categorize', 400, undefined, { items: [] });
+    await check('POST /api/metadata/parse-filename missing filenames', 'POST', '/api/metadata/parse-filename', 400, undefined, {});
+    await check(
+      'POST /api/metadata/parse-filename instant regex',
+      'POST',
+      '/api/metadata/parse-filename',
+      200,
+      (j) =>
+        j?.success === true &&
+        j?.results?.[0]?.detectedType === 'series' &&
+        j?.results?.[0]?.detectedSeason === 1 &&
+        j?.results?.[0]?.detectedEpisode === 2
+          ? null
+          : `unexpected parse-filename result`,
+      { filenames: ['Breaking.Bad.S01E02.1080p.BluRay.x264.mkv'] }
+    );
+    await check('POST /api/metadata/generate-synopsis missing title', 'POST', '/api/metadata/generate-synopsis', 400, undefined, {});
+    await check('POST /api/metadata/batch-enrich non-array items', 'POST', '/api/metadata/batch-enrich', 400, undefined, { items: 'bad' });
   } finally {
     await new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
   }

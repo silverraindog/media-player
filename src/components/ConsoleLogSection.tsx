@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo, Suspense, lazy } from 'react';
 import {
   Terminal,
   Copy,
@@ -21,7 +21,10 @@ import {
 } from 'lucide-react';
 import { SyncLog, DeepRefreshJobState } from '../types';
 import { SyncHealthDashboard } from './SyncHealthDashboard';
-import { VerbosePathResolutionModal } from './VerbosePathResolutionModal';
+import { ErrorBoundary } from './ErrorBoundary';
+const VerbosePathResolutionModal = lazy(() =>
+  import('./VerbosePathResolutionModal').then((m) => ({ default: m.VerbosePathResolutionModal }))
+);
 
 interface ConsoleLogSectionProps {
   logs: SyncLog[];
@@ -53,18 +56,19 @@ export const ConsoleLogSection: React.FC<ConsoleLogSectionProps> = ({
   const [showPipelineDetails, setShowPipelineDetails] = useState(true);
   const [isVerboseInspectorOpen, setIsVerboseInspectorOpen] = useState(false);
 
-  const failedLogsIn24h = logs.filter((l) => {
-    const isFailed =
-      l.status === 'error' ||
-      l.details.toLowerCase().includes('fail') ||
-      l.details.toLowerCase().includes('error');
-    if (!isFailed) return false;
-    const logTime = new Date(l.timestamp).getTime();
-    if (!isNaN(logTime)) {
-      return Date.now() - logTime <= 24 * 60 * 60 * 1000;
-    }
-    return true;
-  });
+  const failedLogsIn24h = useMemo(() => {
+    const cutoff = Date.now() - 24 * 60 * 60 * 1000;
+    return logs.filter((l) => {
+      const detailsLower = l.details.toLowerCase();
+      const isFailed =
+        l.status === 'error' ||
+        detailsLower.includes('fail') ||
+        detailsLower.includes('error');
+      if (!isFailed) return false;
+      const logTime = new Date(l.timestamp).getTime();
+      return isNaN(logTime) || logTime >= cutoff;
+    });
+  }, [logs]);
   const failedLogsCount = failedLogsIn24h.length;
 
   const handleRetryFailed = async () => {
@@ -82,20 +86,24 @@ export const ConsoleLogSection: React.FC<ConsoleLogSectionProps> = ({
     await onDeepRefresh();
   };
 
-  const filteredLogs = logs.filter((log) => {
-    const matchesType =
-      filterType === 'all' ||
-      log.status === filterType ||
-      log.type === filterType ||
-      (filterType === 'deep_refresh' && log.type === 'deep_refresh') ||
-      (filterType === 'metadata-missing' && (log.status === 'metadata-missing' || log.details.includes('metadata-missing')));
-
-    const matchesSearch =
-      log.title.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      log.details.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      log.timestamp.toLowerCase().includes(searchTerm.toLowerCase());
-    return matchesType && matchesSearch;
-  });
+  const filteredLogs = useMemo(() => {
+    const needle = searchTerm.toLowerCase();
+    return logs.filter((log) => {
+      const matchesType =
+        filterType === 'all' ||
+        log.status === filterType ||
+        log.type === filterType ||
+        (filterType === 'deep_refresh' && log.type === 'deep_refresh') ||
+        (filterType === 'metadata-missing' && (log.status === 'metadata-missing' || log.details.includes('metadata-missing')));
+      if (!matchesType) return false;
+      if (!needle) return true;
+      return (
+        log.title.toLowerCase().includes(needle) ||
+        log.details.toLowerCase().includes(needle) ||
+        log.timestamp.toLowerCase().includes(needle)
+      );
+    });
+  }, [logs, filterType, searchTerm]);
 
   const handleCopyLogs = () => {
     const text = filteredLogs
@@ -445,11 +453,15 @@ export const ConsoleLogSection: React.FC<ConsoleLogSectionProps> = ({
       </div>
 
       {isVerboseInspectorOpen && (
-        <VerbosePathResolutionModal
-          isOpen={isVerboseInspectorOpen}
-          onClose={() => setIsVerboseInspectorOpen(false)}
-          initialPath="/Volumes/media"
-        />
+        <ErrorBoundary tabName="Path Resolution Logs">
+          <Suspense fallback={null}>
+            <VerbosePathResolutionModal
+              isOpen={isVerboseInspectorOpen}
+              onClose={() => setIsVerboseInspectorOpen(false)}
+              initialPath="/Volumes/media"
+            />
+          </Suspense>
+        </ErrorBoundary>
       )}
     </div>
   );

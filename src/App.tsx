@@ -409,6 +409,7 @@ export default function App() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          allowWrite: true,
           sql: [
             'CREATE INDEX IF NOT EXISTS idx_media_items_title ON media_items(title);',
             'CREATE INDEX IF NOT EXISTS idx_media_items_type ON media_items(media_type);',

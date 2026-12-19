@@ -128,6 +128,7 @@ const DebugPathResolutionModal = lazy(() =>
 import { sanitizationTracker } from '../utils/sanitizationTracker';
 import { pathDebugLogger } from '../utils/debugPathLogger';
 import { logger } from '../utils/loggerService';
+import { ErrorBoundary } from './ErrorBoundary';
 import {
   probeLocalNetwork,
   checkLocalFileAvailability,
@@ -4758,26 +4759,28 @@ export const SambaExplorer: React.FC<SambaExplorerProps> = ({
 
       {/* Batch Renamer Modal (lazy-mounted only when open) */}
       {isBatchRenamerOpen && (
-        <Suspense fallback={null}>
-          <BatchRenamerModal
-            isOpen={isBatchRenamerOpen}
-            onClose={() => setIsBatchRenamerOpen(false)}
-            nodes={sambaTree}
-            onApplyRename={(renamedMap) => {
-              const updateTreeNames = (nodes: SambaShareNode[]): SambaShareNode[] => {
-                return nodes.map((n) => {
-                  const newName = renamedMap[n.id];
-                  return {
-                    ...n,
-                    name: newName || n.name,
-                    children: n.children ? updateTreeNames(n.children) : undefined,
-                  };
-                });
-              };
-              setSambaTree(updateTreeNames(sambaTree));
-            }}
-          />
-        </Suspense>
+        <ErrorBoundary tabName="Batch Renamer">
+          <Suspense fallback={null}>
+            <BatchRenamerModal
+              isOpen={isBatchRenamerOpen}
+              onClose={() => setIsBatchRenamerOpen(false)}
+              nodes={sambaTree}
+              onApplyRename={(renamedMap) => {
+                const updateTreeNames = (nodes: SambaShareNode[]): SambaShareNode[] => {
+                  return nodes.map((n) => {
+                    const newName = renamedMap[n.id];
+                    return {
+                      ...n,
+                      name: newName || n.name,
+                      children: n.children ? updateTreeNames(n.children) : undefined,
+                    };
+                  });
+                };
+                setSambaTree(updateTreeNames(sambaTree));
+              }}
+            />
+          </Suspense>
+        </ErrorBoundary>
       )}
 
       {/* Preview Mode Floating Card Tooltip */}
@@ -5139,36 +5142,42 @@ export const SambaExplorer: React.FC<SambaExplorerProps> = ({
 
       {/* Scan Statistics Overlay */}
       {showStatsOverlay && statsData && (
-        <Suspense fallback={null}>
-          <ScanResultsOverlay
-            isOpen={showStatsOverlay}
-            onClose={() => setShowStatsOverlay(false)}
-            stats={statsData}
-          />
-        </Suspense>
+        <ErrorBoundary tabName="Scan Statistics">
+          <Suspense fallback={null}>
+            <ScanResultsOverlay
+              isOpen={showStatsOverlay}
+              onClose={() => setShowStatsOverlay(false)}
+              stats={statsData}
+            />
+          </Suspense>
+        </ErrorBoundary>
       )}
 
       {/* JSON Path & Scan Inspector Modal */}
       {isPathInspectorOpen && (
-        <Suspense fallback={null}>
-          <JsonPathInspectorModal
-            isOpen={isPathInspectorOpen}
-            onClose={() => setIsPathInspectorOpen(false)}
-          />
-        </Suspense>
+        <ErrorBoundary tabName="Path Inspector">
+          <Suspense fallback={null}>
+            <JsonPathInspectorModal
+              isOpen={isPathInspectorOpen}
+              onClose={() => setIsPathInspectorOpen(false)}
+            />
+          </Suspense>
+        </ErrorBoundary>
       )}
 
       {/* Path Integrity Diagnostic Modal */}
       {isIntegrityModalOpen && (
-        <Suspense fallback={null}>
-          <PathIntegrityDiagnosticModal
-            isOpen={isIntegrityModalOpen}
-            onClose={() => setIsIntegrityModalOpen(false)}
-            sambaTree={sambaTree}
-            sambaConfig={sambaConfig}
-            setSambaTree={setSambaTree}
-          />
-        </Suspense>
+        <ErrorBoundary tabName="Path Integrity Diagnostics">
+          <Suspense fallback={null}>
+            <PathIntegrityDiagnosticModal
+              isOpen={isIntegrityModalOpen}
+              onClose={() => setIsIntegrityModalOpen(false)}
+              sambaTree={sambaTree}
+              sambaConfig={sambaConfig}
+              setSambaTree={setSambaTree}
+            />
+          </Suspense>
+        </ErrorBoundary>
       )}
 
       {/* Bulk Move Destination Picker Modal */}
@@ -5269,36 +5278,42 @@ export const SambaExplorer: React.FC<SambaExplorerProps> = ({
 
       {/* Sanitization History Panel */}
       {isSanitizationHistoryOpen && (
-        <Suspense fallback={null}>
-          <SanitizationHistoryPanel
-            isOpen={isSanitizationHistoryOpen}
-            onClose={() => setIsSanitizationHistoryOpen(false)}
-            sambaTree={sambaTree}
-          />
-        </Suspense>
+        <ErrorBoundary tabName="Sanitization History">
+          <Suspense fallback={null}>
+            <SanitizationHistoryPanel
+              isOpen={isSanitizationHistoryOpen}
+              onClose={() => setIsSanitizationHistoryOpen(false)}
+              sambaTree={sambaTree}
+            />
+          </Suspense>
+        </ErrorBoundary>
       )}
 
       {/* Verbose Path Resolution Log Modal */}
       {isVerboseResolutionOpen && (
-        <Suspense fallback={null}>
-          <VerbosePathResolutionModal
-            isOpen={isVerboseResolutionOpen}
-            onClose={() => setIsVerboseResolutionOpen(false)}
-            initialPath={verboseSelectedPath || customScanPath || `/Volumes/${sambaConfig.share || 'media'}`}
-            defaultShare={sambaConfig.share || 'media'}
-          />
-        </Suspense>
+        <ErrorBoundary tabName="Path Resolution Logs">
+          <Suspense fallback={null}>
+            <VerbosePathResolutionModal
+              isOpen={isVerboseResolutionOpen}
+              onClose={() => setIsVerboseResolutionOpen(false)}
+              initialPath={verboseSelectedPath || customScanPath || `/Volumes/${sambaConfig.share || 'media'}`}
+              defaultShare={sambaConfig.share || 'media'}
+            />
+          </Suspense>
+        </ErrorBoundary>
       )}
 
       {/* Rust Diagnostic: debug_path_resolution Modal */}
       {isDebugResolutionOpen && (
-        <Suspense fallback={null}>
-          <DebugPathResolutionModal
-            isOpen={isDebugResolutionOpen}
-            onClose={() => setIsDebugResolutionOpen(false)}
-            targetPath={debugSelectedPath || customScanPath || `/Volumes/${sambaConfig.share || 'media'}`}
-          />
-        </Suspense>
+        <ErrorBoundary tabName="Debug Path Resolution">
+          <Suspense fallback={null}>
+            <DebugPathResolutionModal
+              isOpen={isDebugResolutionOpen}
+              onClose={() => setIsDebugResolutionOpen(false)}
+              targetPath={debugSelectedPath || customScanPath || `/Volumes/${sambaConfig.share || 'media'}`}
+            />
+          </Suspense>
+        </ErrorBoundary>
       )}
     </div>
   );

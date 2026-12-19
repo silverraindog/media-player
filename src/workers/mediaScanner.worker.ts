@@ -2,6 +2,7 @@
 import {
   MediaMetadata,
   MediaScanExtensionConfig,
+  SambaShareNode,
 } from '../types';
 import {
   DEFAULT_MEDIA_SCAN_CONFIG,
@@ -40,6 +41,14 @@ export type ScannerWorkerRequest =
         effectivePrefix: string;
         config?: MediaScanExtensionConfig;
       };
+    }
+  | {
+      id: number;
+      type: 'BUILD_TREE_FROM_ITEMS';
+      payload: {
+        items: RawScannedItemInput[];
+        effectivePrefix: string;
+      };
     };
 
 export type ScannerWorkerResponse =
@@ -71,6 +80,15 @@ export type ScannerWorkerResponse =
         mediaType: 'movie' | 'series' | 'album';
       }>;
       processedCount: number;
+      durationMs: number;
+    }
+  | {
+      id: number;
+      ok: true;
+      type: 'BUILD_TREE_RESULT';
+      roots: SambaShareNode[];
+      fileCount: number;
+      folderCount: number;
       durationMs: number;
     }
   | {
@@ -137,6 +155,71 @@ ctx.onmessage = (event: MessageEvent<ScannerWorkerRequest>) => {
         type: 'PARSE_RAW_RESULT',
         parsedEntries,
         processedCount: files.length,
+        durationMs: performance.now() - startedAt,
+      };
+      ctx.postMessage(resp);
+      return;
+    }
+    if (req.type === 'BUILD_TREE_FROM_ITEMS') {
+      const { items, effectivePrefix } = req.payload;
+      const nodeMap = new Map<string, SambaShareNode>();
+      const roots: SambaShareNode[] = [];
+      let fileCount = 0;
+      let folderCount = 0;
+
+      const ensureFolderPath = (segments: string[], fullPathPrefix: string) => {
+        let parentList = roots;
+        let accRel = '';
+        for (let s = 0; s < segments.length; s++) {
+          const seg = segments[s];
+          accRel = accRel ? `${accRel}/${seg}` : seg;
+          let folderNode = nodeMap.get(accRel);
+          if (!folderNode) {
+            folderNode = {
+              id: `folder-${accRel.replace(/[^a-zA-Z0-9]/g, '-')}`,
+              name: seg,
+              path: fullPathPrefix ? `${fullPathPrefix}/${accRel}` : accRel,
+              type: 'folder',
+              children: [],
+            };
+            nodeMap.set(accRel, folderNode);
+            parentList.push(folderNode);
+          }
+          if (!folderNode.children) folderNode.children = [];
+          parentList = folderNode.children;
+        }
+        return parentList;
+      };
+
+      for (let i = 0; i < items.length; i++) {
+        const item = items[i];
+        const cleanRel = (item.rel_path || item.name || '').replace(/\\/g, '/').replace(/^\/+/, '');
+        if (!cleanRel) continue;
+        const parts = cleanRel.split('/').filter(Boolean);
+        if (item.is_dir) {
+          folderCount++;
+          ensureFolderPath(parts, effectivePrefix);
+        } else {
+          fileCount++;
+          const parentSegments = parts.slice(0, -1);
+          const targetList = parentSegments.length > 0 ? ensureFolderPath(parentSegments, effectivePrefix) : roots;
+          targetList.push({
+            id: `file-${cleanRel.replace(/[^a-zA-Z0-9]/g, '-')}`,
+            name: item.name || parts[parts.length - 1],
+            path: item.path || `${effectivePrefix}/${cleanRel}`,
+            type: 'file',
+            size: item.size_str,
+          });
+        }
+      }
+
+      const resp: ScannerWorkerResponse = {
+        id: req.id,
+        ok: true,
+        type: 'BUILD_TREE_RESULT',
+        roots,
+        fileCount,
+        folderCount,
         durationMs: performance.now() - startedAt,
       };
       ctx.postMessage(resp);

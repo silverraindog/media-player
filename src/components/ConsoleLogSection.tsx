@@ -20,7 +20,9 @@ import {
   AlertCircle,
 } from 'lucide-react';
 import { SyncLog, DeepRefreshJobState } from '../types';
-import { SyncHealthDashboard } from './SyncHealthDashboard';
+const SyncHealthDashboard = lazy(() =>
+  import('./SyncHealthDashboard').then((m) => ({ default: m.SyncHealthDashboard }))
+);
 import { ErrorBoundary } from './ErrorBoundary';
 const PathDiagnosticsHubModal = lazy(() =>
   import('./PathDiagnosticsHubModal').then((m) => ({ default: m.PathDiagnosticsHubModal }))
@@ -327,7 +329,9 @@ export const ConsoleLogSection: React.FC<ConsoleLogSectionProps> = ({
       )}
 
       {/* Sync Health Trend Visualization */}
-      <SyncHealthDashboard logs={logs} />
+      <Suspense fallback={<div className="h-28 rounded-2xl bg-slate-900/60 border border-slate-800 animate-pulse" />}>
+        <SyncHealthDashboard logs={logs} />
+      </Suspense>
 
       {/* Filter and Search Bar */}
       <div className="flex flex-col md:flex-row items-stretch md:items-center justify-between gap-4 py-3 border-y border-slate-800/50">

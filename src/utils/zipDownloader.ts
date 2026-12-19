@@ -1,4 +1,3 @@
-import JSZip from 'jszip';
 import { MediaMetadata, SambaShareNode } from '../types';
 import { generateMetadataFile, generateEpisodeNfo } from './nfoGenerator';
 
@@ -59,6 +58,7 @@ export async function downloadMediaArtwork(imageUrl: string, filename: string = 
 }
 
 export async function downloadMediaBundleZip(media: MediaMetadata): Promise<void> {
+  const { default: JSZip } = await import('jszip');
   const zip = new JSZip();
   const folderName = `${media.title.replace(/[/\\?%*:|"<>]/g, '_')} (${media.year})`;
   const root = zip.folder(folderName);
@@ -175,6 +175,7 @@ export function downloadTextFile(filename: string, text: string): void {
 }
 
 export async function downloadBulkMediaBundlesZip(nodes: SambaShareNode[]): Promise<void> {
+  const { default: JSZip } = await import('jszip');
   const zip = new JSZip();
 
   for (const node of nodes) {

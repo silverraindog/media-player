@@ -1,6 +1,7 @@
 import { MediaMetadata, MediaType, SambaShareNode, SeasonMetadata } from '../types';
 import { CURATED_MEDIA_DATABASE } from '../data/curatedMedia';
 import { resolveMediaWithFallback } from './clientMediaResolver';
+import { metadataSearchWorkerClient } from '../services/metadataSearchWorkerClient';
 
 export interface SmartSearchSuggestion {
   id: string;
@@ -145,6 +146,7 @@ function calculateSimilarity(s1: string, s2: string): number {
  */
 class GlobalSearchIndexerService {
   private indexedItemsMap = new Map<string, MediaMetadata>();
+  private indexedByIdMap = new Map<string, MediaMetadata>();
   private aliasLookupMap = new Map<string, string>();
   private telemetry: IndexerTelemetry = {
     status: 'idle',
@@ -158,6 +160,7 @@ class GlobalSearchIndexerService {
   private listeners: Set<() => void> = new Set();
   private backgroundTaskTimer: any = null;
   private indexingGeneration = 0;
+  private indexingAbortController: AbortController | null = null;
   private lastIndexedLibraryRef: MediaMetadata[] | null = null;
   private lastIndexedTreeRef: SambaShareNode[] | null = null;
   private searchCache = new Map<string, { suggestions: SmartSearchSuggestion[]; bestMatch: MediaMetadata | null }>();
@@ -200,6 +203,10 @@ class GlobalSearchIndexerService {
     }
 
     if (this.backgroundTaskTimer) clearTimeout(this.backgroundTaskTimer);
+    if (this.indexingAbortController) {
+      this.indexingAbortController.abort();
+      this.indexingAbortController = null;
+    }
     this.telemetry.status = 'indexing';
     const generation = ++this.indexingGeneration;
 
@@ -225,7 +232,10 @@ class GlobalSearchIndexerService {
     generation: number
   ) {
     const startTime = performance.now();
+    const abortController = new AbortController();
+    this.indexingAbortController = abortController;
     const nextIndexedMap = new Map<string, MediaMetadata>();
+    const nextByIdMap = new Map<string, MediaMetadata>();
     const CHUNK_SIZE = 350;
     let ops = 0;
 
@@ -237,6 +247,7 @@ class GlobalSearchIndexerService {
       const item = mediaLibrary[i];
       if (!item || !item.title) continue;
       nextIndexedMap.set(item.title.toLowerCase(), item);
+      nextByIdMap.set(item.id, item);
       if (item.originalTitle) {
         nextIndexedMap.set(item.originalTitle.toLowerCase(), item);
       }
@@ -253,6 +264,9 @@ class GlobalSearchIndexerService {
       if (!nextIndexedMap.has(lower)) {
         nextIndexedMap.set(lower, item);
       }
+      if (!nextByIdMap.has(item.id)) {
+        nextByIdMap.set(item.id, item);
+      }
     }
 
     // 3. Index Samba Tree nodes iteratively in non-blocking chunks
@@ -262,6 +276,7 @@ class GlobalSearchIndexerService {
       const node = stack.pop()!;
       if (node.matchedMedia?.title) {
         nextIndexedMap.set(node.matchedMedia.title.toLowerCase(), node.matchedMedia);
+        nextByIdMap.set(node.matchedMedia.id, node.matchedMedia);
       }
       if (Array.isArray(node.children) && node.children.length > 0) {
         for (let i = 0; i < node.children.length; i++) {
@@ -277,12 +292,30 @@ class GlobalSearchIndexerService {
     if (generation !== this.indexingGeneration) return;
 
     this.indexedItemsMap = nextIndexedMap;
+    this.indexedByIdMap = nextByIdMap;
     this.searchCache.clear();
     this.telemetry.status = 'ready';
     this.telemetry.totalIndexedItems = this.indexedItemsMap.size;
     this.telemetry.lastIndexedAt = Date.now();
     this.telemetry.lastQueryTimeMs = Math.round(performance.now() - startTime);
     this.notify();
+
+    // Stream compact index entries into the dedicated metadata search Web Worker in rAF chunks
+    const uniqueItems = Array.from(nextByIdMap.values());
+    if (uniqueItems.length > 0 && generation === this.indexingGeneration) {
+      const workerTotal = await metadataSearchWorkerClient.indexLibraryChunked(
+        uniqueItems,
+        abortController.signal
+      );
+      if (workerTotal !== null && generation === this.indexingGeneration) {
+        this.telemetry.totalIndexedItems = Math.max(this.telemetry.totalIndexedItems, workerTotal);
+        this.telemetry.lastIndexedAt = Date.now();
+        this.notify();
+      }
+    }
+    if (this.indexingAbortController === abortController) {
+      this.indexingAbortController = null;
+    }
   }
 
   /**
@@ -291,13 +324,14 @@ class GlobalSearchIndexerService {
    */
   public async performSmartSearch(
     query: string,
-    preferredType: MediaType | 'all' = 'all'
+    preferredType: MediaType | 'all' = 'all',
+    signal?: AbortSignal
   ): Promise<{
     suggestions: SmartSearchSuggestion[];
     bestMatch: MediaMetadata | null;
   }> {
     const rawQuery = query.trim();
-    if (!rawQuery) {
+    if (!rawQuery || signal?.aborted) {
       return { suggestions: [], bestMatch: null };
     }
 
@@ -316,6 +350,7 @@ class GlobalSearchIndexerService {
     if (aliasCandidate) {
       // Find or build metadata for the alias
       const resolved = await resolveMediaWithFallback(aliasCandidate.canonical, aliasCandidate.type, aliasCandidate.year);
+      if (signal?.aborted) return { suggestions: [], bestMatch: null };
       seenTitles.add(aliasCandidate.canonical.toLowerCase());
       suggestions.push({
         id: `suggestion-alias-${aliasCandidate.canonical.toLowerCase()}`,
@@ -333,76 +368,81 @@ class GlobalSearchIndexerService {
       });
     }
 
-    // 2. Check Local / Curated Index: fast substring/prefix pass first, bounded fuzzy Levenshtein only when needed
-    const normLen = normalized.length;
-    const fuzzyCandidates: Array<[string, MediaMetadata]> = [];
-    let directHits = 0;
-
-    for (const entry of this.indexedItemsMap.entries()) {
-      const [key, media] = entry;
-      if (key === normalized) {
-        const titleLower = media.title.toLowerCase();
-        if (!seenTitles.has(titleLower)) {
-          seenTitles.add(titleLower);
-          directHits++;
-          suggestions.push({
-            id: `suggestion-local-${media.id}`,
-            title: media.title,
-            originalTitle: media.originalTitle,
-            year: media.year,
-            type: media.type,
-            confidence: 100,
-            source: 'Encyclopedic Vault',
-            overview: media.overview,
-            posterUrl: media.posterUrl,
-            genres: media.genres,
-            rating: media.rating,
-            preloadedMetadata: media,
-          });
-        }
-      } else if (normLen >= 2 && (key.includes(normalized) || (key.length >= 2 && normalized.includes(key)))) {
-        const titleLower = media.title.toLowerCase();
-        if (!seenTitles.has(titleLower)) {
-          seenTitles.add(titleLower);
-          directHits++;
-          const longerLen = Math.max(normLen, key.length);
-          const shorterLen = Math.min(normLen, key.length);
-          const sim = Math.min(1.0, 0.7 + (shorterLen / longerLen) * 0.3);
-          suggestions.push({
-            id: `suggestion-local-${media.id}`,
-            title: media.title,
-            originalTitle: media.originalTitle,
-            year: media.year,
-            type: media.type,
-            confidence: Math.round(sim * 100),
-            source: 'Encyclopedic Vault',
-            overview: media.overview,
-            posterUrl: media.posterUrl,
-            genres: media.genres,
-            rating: media.rating,
-            preloadedMetadata: media,
-          });
-        }
-      } else if (
-        directHits < 5 &&
-        normLen >= 3 &&
-        normLen <= 40 &&
-        fuzzyCandidates.length < 300 &&
-        Math.min(normLen, key.length) / Math.max(normLen, key.length) > 0.55
-      ) {
-        fuzzyCandidates.push(entry);
+    // 2. Check Local / Curated Index via dedicated Web Worker first (chunked exact + fuzzy Levenshtein)
+    let usedWorkerSearch = false;
+    if (this.indexedByIdMap.size > 0 && metadataSearchWorkerClient.isSupported()) {
+      const workerMatches = await metadataSearchWorkerClient.search(
+        normalized || rawQuery,
+        preferredType,
+        10,
+        signal
+      );
+      if (signal?.aborted) {
+        return { suggestions: [], bestMatch: null };
       }
-      if (directHits >= 10) break;
+      if (workerMatches !== null) {
+        usedWorkerSearch = true;
+        for (let i = 0; i < workerMatches.length; i++) {
+          const hit = workerMatches[i];
+          const media = this.indexedByIdMap.get(hit.id);
+          if (!media) continue;
+          const titleLower = media.title.toLowerCase();
+          if (seenTitles.has(titleLower)) continue;
+          seenTitles.add(titleLower);
+          suggestions.push({
+            id: `suggestion-local-${media.id}`,
+            title: media.title,
+            originalTitle: media.originalTitle,
+            year: media.year,
+            type: media.type,
+            confidence: hit.confidence,
+            source: 'Encyclopedic Vault',
+            overview: media.overview,
+            posterUrl: media.posterUrl,
+            genres: media.genres,
+            rating: media.rating,
+            preloadedMetadata: media,
+          });
+        }
+      }
     }
 
-    if (directHits < 5 && fuzzyCandidates.length > 0) {
-      for (let i = 0; i < fuzzyCandidates.length; i++) {
-        const [key, media] = fuzzyCandidates[i];
-        const sim = calculateSimilarity(normalized, key);
-        if (sim > 0.55) {
+    // Fallback: main-thread bounded substring/prefix pass + capped fuzzy Levenshtein
+    if (!usedWorkerSearch) {
+      const normLen = normalized.length;
+      const fuzzyCandidates: Array<[string, MediaMetadata]> = [];
+      let directHits = 0;
+
+      for (const entry of this.indexedItemsMap.entries()) {
+        const [key, media] = entry;
+        if (key === normalized) {
           const titleLower = media.title.toLowerCase();
           if (!seenTitles.has(titleLower)) {
             seenTitles.add(titleLower);
+            directHits++;
+            suggestions.push({
+              id: `suggestion-local-${media.id}`,
+              title: media.title,
+              originalTitle: media.originalTitle,
+              year: media.year,
+              type: media.type,
+              confidence: 100,
+              source: 'Encyclopedic Vault',
+              overview: media.overview,
+              posterUrl: media.posterUrl,
+              genres: media.genres,
+              rating: media.rating,
+              preloadedMetadata: media,
+            });
+          }
+        } else if (normLen >= 2 && (key.includes(normalized) || (key.length >= 2 && normalized.includes(key)))) {
+          const titleLower = media.title.toLowerCase();
+          if (!seenTitles.has(titleLower)) {
+            seenTitles.add(titleLower);
+            directHits++;
+            const longerLen = Math.max(normLen, key.length);
+            const shorterLen = Math.min(normLen, key.length);
+            const sim = Math.min(1.0, 0.7 + (shorterLen / longerLen) * 0.3);
             suggestions.push({
               id: `suggestion-local-${media.id}`,
               title: media.title,
@@ -417,6 +457,42 @@ class GlobalSearchIndexerService {
               rating: media.rating,
               preloadedMetadata: media,
             });
+          }
+        } else if (
+          directHits < 5 &&
+          normLen >= 3 &&
+          normLen <= 40 &&
+          fuzzyCandidates.length < 300 &&
+          Math.min(normLen, key.length) / Math.max(normLen, key.length) > 0.55
+        ) {
+          fuzzyCandidates.push(entry);
+        }
+        if (directHits >= 10) break;
+      }
+
+      if (directHits < 5 && fuzzyCandidates.length > 0) {
+        for (let i = 0; i < fuzzyCandidates.length; i++) {
+          const [key, media] = fuzzyCandidates[i];
+          const sim = calculateSimilarity(normalized, key);
+          if (sim > 0.55) {
+            const titleLower = media.title.toLowerCase();
+            if (!seenTitles.has(titleLower)) {
+              seenTitles.add(titleLower);
+              suggestions.push({
+                id: `suggestion-local-${media.id}`,
+                title: media.title,
+                originalTitle: media.originalTitle,
+                year: media.year,
+                type: media.type,
+                confidence: Math.round(sim * 100),
+                source: 'Encyclopedic Vault',
+                overview: media.overview,
+                posterUrl: media.posterUrl,
+                genres: media.genres,
+                rating: media.rating,
+                preloadedMetadata: media,
+              });
+            }
           }
         }
       }

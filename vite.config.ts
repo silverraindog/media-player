@@ -10,23 +10,54 @@ export default defineConfig({
     emptyOutDir: true,
     rollupOptions: {
       output: {
-        manualChunks(id) {
-          if (!id.includes('node_modules')) return;
-          if (
-            id.includes('/node_modules/react/') ||
-            id.includes('/node_modules/react-dom/') ||
-            id.includes('/node_modules/scheduler/')
-          ) {
-            return 'vendor-react';
-          }
-          if (id.includes('/node_modules/react-window/')) return 'vendor-virtual';
-          if (id.includes('firebase')) return 'vendor-firebase';
-          if (id.includes('recharts') || id.includes('d3-') || id.includes('/node_modules/d3/')) return 'vendor-charts';
-          if (id.includes('hls.js')) return 'vendor-hls';
-          if (id.includes('vconsole')) return 'vendor-vconsole';
-          if (id.includes('jszip')) return 'vendor-jszip';
-          if (id.includes('motion') || id.includes('framer-motion')) return 'vendor-motion';
-          if (id.includes('lucide-react')) return 'vendor-icons';
+        codeSplitting: {
+          groups: [
+            {
+              name: 'vendor-react',
+              test: /[\\/]node_modules[\\/](react|react-dom|scheduler|react-is|use-sync-external-store)[\\/]/,
+              priority: 100,
+            },
+            {
+              name: 'vendor-charts',
+              test: /[\\/]node_modules[\\/](recharts|victory-vendor|d3-[^\\/]+|d3)[\\/]/,
+              priority: 50,
+            },
+            {
+              name: 'vendor-virtual',
+              test: /[\\/]node_modules[\\/]react-window[\\/]/,
+              priority: 40,
+            },
+            {
+              name: 'vendor-firebase',
+              test: /[\\/]node_modules[\\/](firebase|@firebase)[\\/]/,
+              priority: 40,
+            },
+            {
+              name: 'vendor-hls',
+              test: /[\\/]node_modules[\\/]hls\.js[\\/]/,
+              priority: 40,
+            },
+            {
+              name: 'vendor-vconsole',
+              test: /[\\/]node_modules[\\/]vconsole[\\/]/,
+              priority: 40,
+            },
+            {
+              name: 'vendor-jszip',
+              test: /[\\/]node_modules[\\/](jszip|pako|lie|readable-stream|setimmediate)[\\/]/,
+              priority: 40,
+            },
+            {
+              name: 'vendor-motion',
+              test: /[\\/]node_modules[\\/](motion|framer-motion|motion-dom|motion-utils)[\\/]/,
+              priority: 40,
+            },
+            {
+              name: 'vendor-icons',
+              test: /[\\/]node_modules[\\/]lucide-react[\\/]/,
+              priority: 40,
+            },
+          ],
         },
       },
     },

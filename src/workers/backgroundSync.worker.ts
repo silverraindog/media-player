@@ -44,6 +44,11 @@ export type BackgroundSyncWorkerMessage =
 
 export type BackgroundSyncWorkerEvent =
   | {
+      type: 'NEW_FILES_CHUNK';
+      entries: DiscoveredBackgroundMediaEntry[];
+      resolvedPath: string;
+    }
+  | {
       type: 'NEW_FILES_FOUND';
       entries: DiscoveredBackgroundMediaEntry[];
       scannedCount: number;
@@ -192,10 +197,15 @@ async function runSyncCheck(force: boolean): Promise<void> {
       Array.isArray(data?.items) ? data.items : [];
     const resolvedPath: string = (data?.resolvedPath || targetPath).replace(/\\/g, '/').replace(/\/+$/, '');
 
-    const newlyDiscovered: DiscoveredBackgroundMediaEntry[] = [];
+    const newlyDiscoveredChunk: DiscoveredBackgroundMediaEntry[] = [];
+    let totalDiscoveredCount = 0;
     const extCfg = currentConfig.extensionConfig || DEFAULT_MEDIA_SCAN_CONFIG;
+    const WORKER_CHUNK_SIZE = 400;
+    const EMIT_CHUNK_SIZE = 50;
+    let sinceYield = 0;
 
     for (let i = 0; i < rawItems.length; i++) {
+      if (!isRunning) break;
       const item = rawItems[i];
       if (!item || item.is_dir) continue;
 
@@ -224,7 +234,7 @@ async function runSyncCheck(force: boolean): Promise<void> {
       const lastSlash = fullPath.lastIndexOf('/');
       const parentFolder = lastSlash > 0 ? fullPath.slice(0, lastSlash) : resolvedPath;
 
-      newlyDiscovered.push({
+      newlyDiscoveredChunk.push({
         id: `bgsync-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 6)}`,
         name: fileName,
         relPath: cleanRel,
@@ -238,15 +248,29 @@ async function runSyncCheck(force: boolean): Promise<void> {
         playbackUrl: getDirectPlaybackUrl(fullPath),
         sizeStr: item.size_str,
       });
+      totalDiscoveredCount++;
+
+      if (newlyDiscoveredChunk.length >= EMIT_CHUNK_SIZE) {
+        ctx.postMessage({
+          type: 'NEW_FILES_CHUNK',
+          entries: newlyDiscoveredChunk.splice(0, newlyDiscoveredChunk.length),
+          resolvedPath,
+        } satisfies BackgroundSyncWorkerEvent);
+      }
+
+      if (++sinceYield >= WORKER_CHUNK_SIZE) {
+        sinceYield = 0;
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      }
     }
 
     consecutiveFailures = 0;
     const durationMs = Math.round(performance.now() - startedAt);
 
-    if (newlyDiscovered.length > 0) {
+    if (totalDiscoveredCount > 0) {
       ctx.postMessage({
         type: 'NEW_FILES_FOUND',
-        entries: newlyDiscovered,
+        entries: newlyDiscoveredChunk,
         scannedCount: rawItems.length,
         durationMs,
         resolvedPath,
@@ -308,11 +332,22 @@ ctx.onmessage = (event: MessageEvent<BackgroundSyncWorkerMessage>) => {
       if (msg.replace) {
         knownPaths = new Set<string>();
       }
-      if (Array.isArray(msg.paths)) {
-        for (let i = 0; i < msg.paths.length; i++) {
-          const norm = normalizePathKey(msg.paths[i]);
-          if (norm) knownPaths.add(norm);
-        }
+      if (Array.isArray(msg.paths) && msg.paths.length > 0) {
+        const pathsToAdd = msg.paths;
+        const SEED_CHUNK = 1000;
+        let idx = 0;
+        const seedStep = () => {
+          if (!isRunning) return;
+          const end = Math.min(pathsToAdd.length, idx + SEED_CHUNK);
+          for (; idx < end; idx++) {
+            const norm = normalizePathKey(pathsToAdd[idx]);
+            if (norm) knownPaths.add(norm);
+          }
+          if (idx < pathsToAdd.length) {
+            setTimeout(seedStep, 0);
+          }
+        };
+        seedStep();
       }
       break;
     }

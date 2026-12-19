@@ -53,6 +53,8 @@ import {
 } from '../utils/mediaExtractor';
 import { categorizeMediaWithRetry, type CategorizerDiagnosticLog } from '../utils/metadataCategorizer';
 import { mainThreadProfiler } from '../utils/performanceProfiler';
+import { createRafBatcher, createRafLatest } from '../utils/rafBatcher';
+import { metadataSearchWorkerClient } from '../services/metadataSearchWorkerClient';
 
 interface MediaDefectFlags {
   inUnsorted: boolean;
@@ -477,9 +479,19 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
   const [showLogsPanel, setShowLogsPanel] = useState(false);
   const activeTaskAbortRef = useRef<AbortController | null>(null);
   const apiLogsBufferRef = useRef<ApiLogItemEntry[]>([]);
-  const flushLogsTimerRef = useRef<number | null>(null);
+  const logFlushRafRef = useRef<ReturnType<typeof createRafLatest<ApiLogItemEntry[]>> | null>(null);
   const showLogsPanelRef = useRef(showLogsPanel);
   showLogsPanelRef.current = showLogsPanel;
+
+  useEffect(() => {
+    logFlushRafRef.current = createRafLatest<ApiLogItemEntry[]>((entries) => {
+      setApiLogs(entries);
+    }, 120);
+    return () => {
+      logFlushRafRef.current?.cancel();
+      logFlushRafRef.current = null;
+    };
+  }, []);
 
   useEffect(() => {
     if (showLogsPanel) {
@@ -495,14 +507,9 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
     };
     apiLogsBufferRef.current = [newEntry, ...apiLogsBufferRef.current.slice(0, 49)];
 
-    // Only update React state if the logs panel is currently open, and throttle to 200ms
+    // Only update React state if the logs panel is currently open, batched to animation frames
     if (showLogsPanelRef.current) {
-      if (flushLogsTimerRef.current === null) {
-        flushLogsTimerRef.current = window.setTimeout(() => {
-          flushLogsTimerRef.current = null;
-          setApiLogs([...apiLogsBufferRef.current]);
-        }, 200);
-      }
+      logFlushRafRef.current?.schedule([...apiLogsBufferRef.current]);
     }
   }, []);
 
@@ -536,31 +543,41 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
     };
   }, [isOpen]);
 
-  // Single-pass O(N) memoized defect analysis profiled against 16ms frame budget
-  const {
-    flagsById,
-    incompleteItems,
-    unsortedPathCount,
-    missingSynopsisCount,
-    missingArtworkCount,
-    missingGenresCount,
-  } = useMemo(() => {
-    const flagsMap = new Map<string, MediaDefectFlags>();
-    if (!isOpen || mediaLibrary.length === 0) {
-      return {
-        flagsById: flagsMap,
-        incompleteItems: [] as MediaMetadata[],
-        unsortedPathCount: 0,
-        missingSynopsisCount: 0,
-        missingArtworkCount: 0,
-        missingGenresCount: 0,
-      };
+  interface DefectSummaryState {
+    flagsById: Map<string, MediaDefectFlags>;
+    incompleteItems: MediaMetadata[];
+    unsortedPathCount: number;
+    missingSynopsisCount: number;
+    missingArtworkCount: number;
+    missingGenresCount: number;
+  }
+
+  const emptyDefectSummary: DefectSummaryState = useMemo(
+    () => ({
+      flagsById: new Map<string, MediaDefectFlags>(),
+      incompleteItems: [],
+      unsortedPathCount: 0,
+      missingSynopsisCount: 0,
+      missingArtworkCount: 0,
+      missingGenresCount: 0,
+    }),
+    []
+  );
+
+  // Sync fast-path for small libraries (<= 250 items)
+  const useWorkerDefects = isOpen && mediaLibrary.length > 250 && metadataSearchWorkerClient.isSupported();
+  const [workerDefectSummary, setWorkerDefectSummary] = useState<DefectSummaryState>(emptyDefectSummary);
+
+  const syncDefectSummary = useMemo((): DefectSummaryState => {
+    if (!isOpen || mediaLibrary.length === 0 || useWorkerDefects) {
+      return emptyDefectSummary;
     }
 
     return mainThreadProfiler.profileSyncTask(
       'WebSearchCategorizerModal',
       'classifyLibrary',
       () => {
+        const flagsMap = new Map<string, MediaDefectFlags>();
         const incomplete: MediaMetadata[] = [];
         let unsorted = 0;
         let missingSynCount = 0;
@@ -608,7 +625,89 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
       },
       { itemCount: mediaLibrary.length }
     );
-  }, [isOpen, mediaLibrary]);
+  }, [isOpen, mediaLibrary, useWorkerDefects, emptyDefectSummary]);
+
+  // Off-main-thread chunked defect classification for large libraries (> 250 items), committed via rAF
+  useEffect(() => {
+    if (!useWorkerDefects) {
+      return;
+    }
+    const controller = new AbortController();
+    const byId = new Map<string, MediaMetadata>();
+    for (let i = 0; i < mediaLibrary.length; i++) {
+      byId.set(mediaLibrary[i].id, mediaLibrary[i]);
+    }
+
+    const flagsMap = new Map<string, MediaDefectFlags>();
+    const incomplete: MediaMetadata[] = [];
+    let unsorted = 0;
+    let missingSynCount = 0;
+    let missingArtCount = 0;
+    let missingGenCount = 0;
+
+    const commitRaf = createRafLatest<DefectSummaryState>((snapshot) => {
+      React.startTransition(() => {
+        setWorkerDefectSummary(snapshot);
+      });
+    }, 100);
+
+    void metadataSearchWorkerClient
+      .classifyDefectsChunked(
+        mediaLibrary,
+        (chunkFlags) => {
+          if (controller.signal.aborted) return;
+          for (let i = 0; i < chunkFlags.length; i++) {
+            const f = chunkFlags[i];
+            flagsMap.set(f.id, {
+              inUnsorted: f.inUnsorted,
+              missingSyn: f.missingSyn,
+              missingArt: f.missingArt,
+              missingGen: f.missingGen,
+              isUncategorized: f.isUncategorized,
+            });
+            if (f.isUncategorized) {
+              const item = byId.get(f.id);
+              if (item) {
+                incomplete.push(item);
+                if (f.inUnsorted) unsorted++;
+                if (f.missingSyn) missingSynCount++;
+                if (f.missingArt) missingArtCount++;
+                if (f.missingGen) missingGenCount++;
+              }
+            }
+          }
+          commitRaf.schedule({
+            flagsById: new Map(flagsMap),
+            incompleteItems: incomplete.slice(),
+            unsortedPathCount: unsorted,
+            missingSynopsisCount: missingSynCount,
+            missingArtworkCount: missingArtCount,
+            missingGenresCount: missingGenCount,
+          });
+        },
+        controller.signal,
+        250
+      )
+      .then((completed) => {
+        if (!controller.signal.aborted && completed) {
+          commitRaf.flushNow();
+        }
+      });
+
+    return () => {
+      controller.abort();
+      commitRaf.cancel();
+    };
+  }, [useWorkerDefects, mediaLibrary]);
+
+  const {
+    flagsById,
+    incompleteItems,
+    unsortedPathCount,
+    missingSynopsisCount,
+    missingArtworkCount,
+    missingGenresCount,
+  } = useWorkerDefects ? workerDefectSummary : syncDefectSummary;
 
   const sourceUncatList = showAllLibraryInUncat ? mediaLibrary : incompleteItems;
 
@@ -913,24 +1012,27 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
     let completedCount = 0;
     let successCount = 0;
     let failedCount = 0;
-    let lastFlushAt = Date.now();
-    let lastProgressUpdateAt = 0;
-    const pendingSaves: MediaMetadata[] = [];
-    const FLUSH_CHUNK_SIZE = 35;
     const CONCURRENCY = 3;
 
-    const flushPendingSaves = () => {
-      if (pendingSaves.length === 0) return;
-      const chunk = pendingSaves.splice(0, pendingSaves.length);
-      lastFlushAt = Date.now();
-      React.startTransition(() => {
-        if (onImportMediaBatch) {
-          onImportMediaBatch(chunk);
-        } else {
-          chunk.forEach((m) => onSaveCategorizedMedia(m));
-        }
-      });
-    };
+    const savesBatcher = createRafBatcher<MediaMetadata>(
+      (chunk) => {
+        React.startTransition(() => {
+          if (onImportMediaBatch) {
+            onImportMediaBatch(chunk);
+          } else {
+            chunk.forEach((m) => onSaveCategorizedMedia(m));
+          }
+        });
+      },
+      { maxPerFrame: 35, minIntervalMs: 120 }
+    );
+
+    const progressRaf = createRafLatest<{ current: number; total: number }>(
+      (next) => {
+        setBatchProgress(next);
+      },
+      100
+    );
 
     const processItem = async (item: MediaMetadata) => {
       if (batchAbort.signal.aborted) return;
@@ -973,7 +1075,7 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
         }
 
         if (itemData) {
-          pendingSaves.push({
+          savesBatcher.push({
             ...item,
             ...itemData,
             id: item.id,
@@ -985,9 +1087,6 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
             status: 'categorized',
           });
           successCount++;
-          if (pendingSaves.length >= FLUSH_CHUNK_SIZE || Date.now() - lastFlushAt >= 1500) {
-            flushPendingSaves();
-          }
         } else {
           failedCount++;
         }
@@ -1007,11 +1106,7 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
       } finally {
         completedCount++;
         if (!batchAbort.signal.aborted) {
-          const now = performance.now();
-          if (completedCount >= targetSnapshot.length || now - lastProgressUpdateAt >= 150) {
-            lastProgressUpdateAt = now;
-            setBatchProgress({ current: completedCount, total: targetSnapshot.length });
-          }
+          progressRaf.schedule({ current: completedCount, total: targetSnapshot.length });
         }
         // Yield to the browser frame budget to prevent UI freezes
         await new Promise((resolve) => setTimeout(resolve, 20));
@@ -1030,7 +1125,13 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
       })
     );
 
-    flushPendingSaves();
+    if (batchAbort.signal.aborted) {
+      savesBatcher.cancel();
+      progressRaf.cancel();
+    } else {
+      savesBatcher.flushNow();
+      progressRaf.flushNow();
+    }
 
     if (activeTaskAbortRef.current === batchAbort) {
       activeTaskAbortRef.current = null;

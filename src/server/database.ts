@@ -3,6 +3,13 @@ import fs from 'fs';
 import path from 'path';
 import os from 'os';
 import { applyVaultStatePatch, VaultStatePatch } from '../utils/vaultStateDiff';
+import { isReadOnlySql } from './db/sqlGuard';
+import { calculateMediaSizeBytes } from './db/mediaSize';
+import { createThumbnailRepo, type ThumbnailDbRecord } from './db/thumbnailRepo';
+import { createCollectionsRepo } from './db/collectionsRepo';
+
+export { isReadOnlySql, calculateMediaSizeBytes };
+export type { ThumbnailDbRecord };
 
 let dbInstance: Database | null = null;
 let dbInitialization: Promise<Database> | null = null;
@@ -1653,101 +1660,7 @@ export async function getWatchHistoryStats(): Promise<{
   };
 }
 
-const READ_ONLY_ARG_PRAGMAS = new Set([
-  'table_info',
-  'table_xinfo',
-  'index_list',
-  'index_info',
-  'index_xinfo',
-  'foreign_key_list',
-  'table_list',
-  'integrity_check',
-  'quick_check',
-  'collation_list',
-  'compile_options',
-]);
-
-const SQL_WRITE_KEYWORD_RE =
-  /\b(INSERT|UPDATE|DELETE|REPLACE|DROP|ALTER|CREATE|ATTACH|DETACH|VACUUM|REINDEX|BEGIN|COMMIT|ROLLBACK|SAVEPOINT|RELEASE|ANALYZE)\b/i;
-
-export function isReadOnlySql(rawSql: string): boolean {
-  if (typeof rawSql !== 'string') return false;
-  let s = rawSql.trim();
-  while (s.length > 0) {
-    if (s.startsWith('--')) {
-      const nl = s.indexOf('\n');
-      s = nl === -1 ? '' : s.slice(nl + 1).trimStart();
-    } else if (s.startsWith('/*')) {
-      const end = s.indexOf('*/');
-      if (end === -1) return false;
-      s = s.slice(end + 2).trimStart();
-    } else {
-      break;
-    }
-  }
-  if (!s) return false;
-
-  // Strip quoted literals/identifiers and comments before checking semicolons & keywords
-  let stripped = '';
-  let i = 0;
-  while (i < s.length) {
-    const ch = s[i];
-    if (ch === "'" || ch === '"' || ch === '`' || ch === '[') {
-      const close = ch === '[' ? ']' : ch;
-      i++;
-      let closed = false;
-      while (i < s.length) {
-        if (s[i] === close) {
-          if (close !== ']' && s[i + 1] === close) {
-            i += 2;
-            continue;
-          }
-          i++;
-          closed = true;
-          break;
-        }
-        i++;
-      }
-      if (!closed) return false;
-      stripped += ' ';
-    } else if (ch === '-' && s[i + 1] === '-') {
-      const nl = s.indexOf('\n', i + 2);
-      if (nl === -1) break;
-      i = nl + 1;
-      stripped += ' ';
-    } else if (ch === '/' && s[i + 1] === '*') {
-      const end = s.indexOf('*/', i + 2);
-      if (end === -1) return false;
-      i = end + 2;
-      stripped += ' ';
-    } else {
-      stripped += ch;
-      i++;
-    }
-  }
-
-  const normalized = stripped.trim().replace(/;+\s*$/, '').trim();
-  if (!normalized || normalized.includes(';')) return false;
-
-  const firstToken = normalized.split(/\s+/)[0]?.toUpperCase();
-  if (!firstToken) return false;
-
-  if (firstToken === 'SELECT' || firstToken === 'VALUES' || firstToken === 'WITH' || firstToken === 'EXPLAIN') {
-    return !SQL_WRITE_KEYWORD_RE.test(normalized);
-  }
-
-  if (firstToken === 'PRAGMA') {
-    if (normalized.includes('=')) return false;
-    const match = normalized.match(/^PRAGMA\s+(?:[A-Za-z_][A-Za-z0-9_]*\.)?([A-Za-z_][A-Za-z0-9_]*)\s*(\([^()]*\))?$/i);
-    if (!match) return false;
-    const pragmaName = match[1].toLowerCase();
-    const hasArgs = Boolean(match[2]);
-    if (hasArgs && !READ_ONLY_ARG_PRAGMAS.has(pragmaName)) return false;
-    return true;
-  }
-
-  return false;
-}
+// SQL read-only guard extracted to ./db/sqlGuard.ts
 
 export async function executeRawSqlQuery(
   sql: string,
@@ -1806,55 +1719,7 @@ export async function getDbStats(): Promise<{
   };
 }
 
-export function calculateMediaSizeBytes(m: {
-  media_type: string;
-  title: string;
-  raw_data?: string;
-  file_size_bytes?: number;
-}): number {
-  if (m.file_size_bytes && m.file_size_bytes > 0) return m.file_size_bytes;
-
-  if (m.raw_data) {
-    try {
-      const raw = JSON.parse(m.raw_data);
-      if (raw.fileSizeBytes && typeof raw.fileSizeBytes === 'number') return raw.fileSizeBytes;
-      if (raw.seasons && Array.isArray(raw.seasons)) {
-        let epCount = 0;
-        raw.seasons.forEach((s: any) => {
-          epCount += (s.episodes?.length || s.episodeCount || 8);
-        });
-        return Math.max(1, epCount) * 2900000000; // ~2.9 GB per episode
-      }
-    } catch {}
-  }
-
-  const titleLower = (m.title || '').toLowerCase();
-  if (m.media_type === 'album') {
-    if (titleLower.includes('random access')) return 1450000000; // 1.45 GB
-    if (titleLower.includes('dark side')) return 1120000000; // 1.12 GB
-    if (titleLower.includes('abbey road')) return 980000000; // 0.98 GB
-    return 880000000; // 880 MB
-  }
-
-  if (m.media_type === 'series') {
-    if (titleLower.includes('breaking bad')) return 44500000000; // 44.5 GB
-    if (titleLower.includes('severance')) return 12800000000; // 12.8 GB
-    if (titleLower.includes('stranger things')) return 38600000000; // 38.6 GB
-    if (titleLower.includes('ted lasso')) return 24200000000; // 24.2 GB
-    if (titleLower.includes('succession')) return 36400000000; // 36.4 GB
-    if (titleLower.includes('planet earth')) return 32000000000; // 32.0 GB (4K HDR)
-    if (titleLower.includes('cyberpunk') || titleLower.includes('edgerunners')) return 8500000000; // 8.5 GB
-    return 26000000000; // 26.0 GB
-  }
-
-  // Movie
-  if (titleLower.includes('interstellar')) return 22400000000; // 22.4 GB
-  if (titleLower.includes('dune')) return 24800000000; // 24.8 GB
-  if (titleLower.includes('dark knight')) return 21200000000; // 21.2 GB
-  if (titleLower.includes('oppenheimer')) return 26500000000; // 26.5 GB
-  if (titleLower.includes('spirited away')) return 8400000000; // 8.4 GB
-  return 14500000000; // 14.5 GB
-}
+// Media size estimation helper extracted to ./db/mediaSize.ts
 
 export async function getMediaDistributionStatsFromDb() {
   const allMedia = await getAllMediaFromDb();
@@ -2113,318 +1978,28 @@ export async function getMediaDistributionStatsFromDb() {
   };
 }
 
-// ==========================================
-// THUMBNAIL METADATA CACHE OPERATIONS
-// ==========================================
+// Thumbnail metadata cache, smart playlists, and media collections extracted to ./db/*
+const thumbnailRepo = createThumbnailRepo({ getDatabase, persistDbToDisk });
+const collectionsRepo = createCollectionsRepo({ getDatabase, persistDbToDisk });
 
-export interface ThumbnailDbRecord {
-  id: string;
-  media_path: string;
-  title: string;
-  media_type: string;
-  thumbnail_url: string;
-  fanart_url?: string;
-  width: number;
-  height: number;
-  aspect_ratio: string;
-  color_dominant: string;
-  source: string;
-  file_size_bytes: number;
-  format: string;
-  resolution_label: string;
-  cached_at: number;
-  last_accessed_at: number;
-  hit_count: number;
-}
+export const {
+  getAllCachedThumbnailsFromDb,
+  getCachedThumbnailByPath,
+  saveThumbnailToDb,
+  batchSaveThumbnailsToDb,
+  incrementThumbnailHitInDb,
+  clearThumbnailCacheInDb,
+  getThumbnailCacheDbStats,
+} = thumbnailRepo;
 
-export async function getAllCachedThumbnailsFromDb(): Promise<ThumbnailDbRecord[]> {
-  const db = await getDatabase();
-  const res = db.exec(`SELECT * FROM thumbnail_metadata_cache ORDER BY last_accessed_at DESC`);
-  if (res.length === 0) return [];
-  const columns = res[0].columns;
-  return res[0].values.map((row) => {
-    const item: any = {};
-    columns.forEach((col, idx) => {
-      item[col] = row[idx];
-    });
-    return item as ThumbnailDbRecord;
-  });
-}
-
-export async function getCachedThumbnailByPath(mediaPath: string): Promise<ThumbnailDbRecord | null> {
-  const db = await getDatabase();
-  const res = db.exec(`SELECT * FROM thumbnail_metadata_cache WHERE media_path = ? LIMIT 1`, [mediaPath]);
-  if (res.length === 0 || res[0].values.length === 0) return null;
-  const columns = res[0].columns;
-  const row = res[0].values[0];
-  const item: any = {};
-  columns.forEach((col, idx) => {
-    item[col] = row[idx];
-  });
-  return item as ThumbnailDbRecord;
-}
-
-export async function saveThumbnailToDb(thumb: ThumbnailDbRecord): Promise<void> {
-  const db = await getDatabase();
-  db.run(
-    `INSERT INTO thumbnail_metadata_cache (
-      id, media_path, title, media_type, thumbnail_url, fanart_url, width, height, aspect_ratio,
-      color_dominant, source, file_size_bytes, format, resolution_label, cached_at, last_accessed_at, hit_count
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT(media_path) DO UPDATE SET
-      title = excluded.title,
-      media_type = excluded.media_type,
-      thumbnail_url = excluded.thumbnail_url,
-      fanart_url = excluded.fanart_url,
-      width = excluded.width,
-      height = excluded.height,
-      aspect_ratio = excluded.aspect_ratio,
-      color_dominant = excluded.color_dominant,
-      source = excluded.source,
-      file_size_bytes = excluded.file_size_bytes,
-      format = excluded.format,
-      resolution_label = excluded.resolution_label,
-      last_accessed_at = excluded.last_accessed_at,
-      hit_count = thumbnail_metadata_cache.hit_count + 1`,
-    [
-      thumb.id,
-      thumb.media_path,
-      thumb.title,
-      thumb.media_type,
-      thumb.thumbnail_url,
-      thumb.fanart_url || null,
-      thumb.width || 600,
-      thumb.height || 900,
-      thumb.aspect_ratio || 'poster',
-      thumb.color_dominant || '#1e293b',
-      thumb.source || 'matched_media',
-      thumb.file_size_bytes || 0,
-      thumb.format || 'jpg',
-      thumb.resolution_label || '600 × 900 (2:3)',
-      thumb.cached_at || Date.now(),
-      thumb.last_accessed_at || Date.now(),
-      thumb.hit_count || 1,
-    ]
-  );
-  persistDbToDisk();
-}
-
-export async function batchSaveThumbnailsToDb(thumbs: ThumbnailDbRecord[]): Promise<number> {
-  const db = await getDatabase();
-  let count = 0;
-  for (const thumb of thumbs) {
-    try {
-      db.run(
-        `INSERT INTO thumbnail_metadata_cache (
-          id, media_path, title, media_type, thumbnail_url, fanart_url, width, height, aspect_ratio,
-          color_dominant, source, file_size_bytes, format, resolution_label, cached_at, last_accessed_at, hit_count
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(media_path) DO UPDATE SET
-          title = excluded.title,
-          media_type = excluded.media_type,
-          thumbnail_url = excluded.thumbnail_url,
-          fanart_url = excluded.fanart_url,
-          width = excluded.width,
-          height = excluded.height,
-          aspect_ratio = excluded.aspect_ratio,
-          color_dominant = excluded.color_dominant,
-          source = excluded.source,
-          file_size_bytes = excluded.file_size_bytes,
-          format = excluded.format,
-          resolution_label = excluded.resolution_label,
-          last_accessed_at = excluded.last_accessed_at,
-          hit_count = thumbnail_metadata_cache.hit_count + 1`,
-        [
-          thumb.id,
-          thumb.media_path,
-          thumb.title,
-          thumb.media_type,
-          thumb.thumbnail_url,
-          thumb.fanart_url || null,
-          thumb.width || 600,
-          thumb.height || 900,
-          thumb.aspect_ratio || 'poster',
-          thumb.color_dominant || '#1e293b',
-          thumb.source || 'matched_media',
-          thumb.file_size_bytes || 0,
-          thumb.format || 'jpg',
-          thumb.resolution_label || '600 × 900 (2:3)',
-          thumb.cached_at || Date.now(),
-          thumb.last_accessed_at || Date.now(),
-          thumb.hit_count || 1,
-        ]
-      );
-      count++;
-    } catch (e) {
-      console.warn('Failed saving thumbnail record:', thumb.media_path, e);
-    }
-  }
-  persistDbToDisk();
-  return count;
-}
-
-export async function incrementThumbnailHitInDb(mediaPathOrId: string): Promise<void> {
-  const db = await getDatabase();
-  db.run(
-    `UPDATE thumbnail_metadata_cache
-     SET hit_count = hit_count + 1, last_accessed_at = ?
-     WHERE media_path = ? OR id = ?`,
-    [Date.now(), mediaPathOrId, mediaPathOrId]
-  );
-  persistDbToDisk();
-}
-
-export async function clearThumbnailCacheInDb(idOrPath?: string): Promise<void> {
-  const db = await getDatabase();
-  if (idOrPath) {
-    db.run(`DELETE FROM thumbnail_metadata_cache WHERE id = ? OR media_path = ?`, [idOrPath, idOrPath]);
-  } else {
-    db.run(`DELETE FROM thumbnail_metadata_cache`);
-  }
-  persistDbToDisk();
-}
-
-export async function getThumbnailCacheDbStats(): Promise<{
-  totalCached: number;
-  totalHits: number;
-  oldestTimestamp: number;
-  newestTimestamp: number;
-}> {
-  const db = await getDatabase();
-  const res = db.exec(`
-    SELECT
-      COUNT(*) as total,
-      COALESCE(SUM(hit_count), 0) as hits,
-      COALESCE(MIN(cached_at), 0) as oldest,
-      COALESCE(MAX(last_accessed_at), 0) as newest
-    FROM thumbnail_metadata_cache
-  `);
-  if (res.length === 0 || res[0].values.length === 0) {
-    return { totalCached: 0, totalHits: 0, oldestTimestamp: 0, newestTimestamp: 0 };
-  }
-  const row = res[0].values[0];
-  return {
-    totalCached: Number(row[0] || 0),
-    totalHits: Number(row[1] || 0),
-    oldestTimestamp: Number(row[2] || 0),
-    newestTimestamp: Number(row[3] || 0),
-  };
-}
-
-// SMART PLAYLISTS
-export async function getAllSmartPlaylists() {
-  const db = await getDatabase();
-  const res = db.exec("SELECT * FROM smart_playlists ORDER BY created_at DESC");
-  if (res.length === 0) return [];
-
-  return res[0].values.map((row: any) => ({
-    id: row[0],
-    name: row[1],
-    description: row[2],
-    rules: JSON.parse(row[3]),
-    createdAt: row[4]
-  }));
-}
-
-export async function saveSmartPlaylist(playlist: any) {
-  const db = await getDatabase();
-  db.run(
-    `INSERT OR REPLACE INTO smart_playlists (id, name, description, rules_json, created_at)
-     VALUES (?, ?, ?, ?, ?)`,
-    [
-      playlist.id,
-      playlist.name,
-      playlist.description || '',
-      JSON.stringify(playlist.rules),
-      playlist.createdAt || new Date().toISOString()
-    ]
-  );
-  persistDbToDisk();
-}
-
-export async function deleteSmartPlaylist(id: string) {
-  const db = await getDatabase();
-  db.run("DELETE FROM smart_playlists WHERE id = ?", [id]);
-  persistDbToDisk();
-}
-
-// MEDIA COLLECTIONS / UNIVERSES
-export async function getAllCollectionsFromDb() {
-  const db = await getDatabase();
-  const res = db.exec(
-    "SELECT id, name, description, poster_url, fanart_url, source, folder_path, item_ids_json, excluded_item_ids_json, created_at, updated_at FROM media_collections ORDER BY created_at DESC"
-  );
-  if (res.length === 0) return [];
-
-  return res[0].values.map((row: any) => {
-    let itemIds: string[] = [];
-    let excludedItemIds: string[] = [];
-    try {
-      itemIds = JSON.parse(row[7] || '[]');
-    } catch {}
-    try {
-      excludedItemIds = JSON.parse(row[8] || '[]');
-    } catch {}
-    return {
-      id: String(row[0]),
-      name: String(row[1]),
-      description: row[2] || '',
-      posterUrl: row[3] || undefined,
-      fanartUrl: row[4] || undefined,
-      source: row[5] === 'folder' ? 'folder' : 'custom',
-      folderPath: row[6] || undefined,
-      itemIds: Array.isArray(itemIds) ? itemIds : [],
-      excludedItemIds: Array.isArray(excludedItemIds) ? excludedItemIds : [],
-      createdAt: String(row[9] || new Date().toISOString()),
-      updatedAt: row[10] ? String(row[10]) : undefined,
-    };
-  });
-}
-
-export async function saveCollectionToDb(collection: any) {
-  const db = await getDatabase();
-  const now = new Date().toISOString();
-  const id = collection.id || `col-${Date.now()}`;
-  const normalized = {
-    id,
-    name: String(collection.name || 'Untitled Collection').trim(),
-    description: collection.description || '',
-    posterUrl: collection.posterUrl || null,
-    fanartUrl: collection.fanartUrl || null,
-    source: collection.source === 'folder' ? 'folder' : 'custom',
-    folderPath: collection.folderPath || null,
-    itemIds: Array.isArray(collection.itemIds) ? collection.itemIds : [],
-    excludedItemIds: Array.isArray(collection.excludedItemIds) ? collection.excludedItemIds : [],
-    createdAt: collection.createdAt || now,
-    updatedAt: now,
-  };
-  db.run(
-    `INSERT OR REPLACE INTO media_collections
-      (id, name, description, poster_url, fanart_url, source, folder_path, item_ids_json, excluded_item_ids_json, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    [
-      normalized.id,
-      normalized.name,
-      normalized.description,
-      normalized.posterUrl,
-      normalized.fanartUrl,
-      normalized.source,
-      normalized.folderPath,
-      JSON.stringify(normalized.itemIds),
-      JSON.stringify(normalized.excludedItemIds),
-      normalized.createdAt,
-      normalized.updatedAt,
-    ]
-  );
-  persistDbToDisk();
-  return normalized;
-}
-
-export async function deleteCollectionFromDb(id: string) {
-  const db = await getDatabase();
-  db.run("DELETE FROM media_collections WHERE id = ?", [id]);
-  persistDbToDisk();
-}
+export const {
+  getAllSmartPlaylists,
+  saveSmartPlaylist,
+  deleteSmartPlaylist,
+  getAllCollectionsFromDb,
+  saveCollectionToDb,
+  deleteCollectionFromDb,
+} = collectionsRepo;
 
 export async function getMediaPlaybackSettings(mediaId: string) {
   const db = await getDatabase();

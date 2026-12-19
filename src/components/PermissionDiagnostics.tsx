@@ -90,9 +90,10 @@ export const PermissionDiagnostics: React.FC = () => {
       if (typeof window !== 'undefined' && (window as any).__TAURI__) {
         await invoke('open_macos_security_privacy');
       } else {
-        window.open('x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles', '_blank');
+        setIsHelpOpen(true);
       }
-    } catch (err) {
+    } catch (err: any) {
+      console.warn('Failed opening macOS Security & Privacy settings:', err);
       setIsHelpOpen(true);
     }
   };

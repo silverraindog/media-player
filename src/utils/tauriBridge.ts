@@ -1162,18 +1162,24 @@ export const openInVlc = async (filePath: string): Promise<{ success: boolean; m
       return { success: false, message: e?.message || String(e) };
     }
   }
-  // Browser fallback - open vlc:// protocol URL
+  // Browser fallback - trigger vlc:// protocol URL without popup blocker window.open
   try {
-    // If the path is already an http/https stream URL or smb URL, open directly
-    // Avoid double encoding or dispatching invalid file:/// with %20
     const target = cleanPath.startsWith('http://') || cleanPath.startsWith('https://')
       ? cleanPath
       : cleanPath.startsWith('smb://')
       ? cleanPath
       : `${cleanPath}`;
-
-    window.open(`vlc://${target}`, '_blank');
-    return { success: true, message: 'Dispatched VLC URI protocol' };
+    const uri = `vlc://${target}`;
+    if (typeof document !== 'undefined') {
+      const link = document.createElement('a');
+      link.href = uri;
+      link.style.display = 'none';
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      return { success: true, message: 'Dispatched VLC URI protocol' };
+    }
+    return { success: false, message: `Open this URL in VLC: ${uri}` };
   } catch (err: any) {
     return { success: false, message: err?.message || 'Failed to dispatch VLC URI' };
   }
@@ -1195,10 +1201,19 @@ export const openInIina = async (filePath: string): Promise<{ success: boolean; 
       return { success: false, message: e?.message || String(e) };
     }
   }
-  // Browser fallback - open iina:// protocol URL
+  // Browser fallback - trigger iina:// protocol URL without popup blocker window.open
   try {
-    window.open(`iina://weblink?url=${encodeURIComponent(cleanPath)}`, '_blank');
-    return { success: true, message: 'Dispatched IINA URI protocol' };
+    const uri = `iina://weblink?url=${encodeURIComponent(cleanPath)}`;
+    if (typeof document !== 'undefined') {
+      const link = document.createElement('a');
+      link.href = uri;
+      link.style.display = 'none';
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      return { success: true, message: 'Dispatched IINA URI protocol' };
+    }
+    return { success: false, message: `Open this URL in IINA: ${uri}` };
   } catch (err: any) {
     return { success: false, message: err?.message || 'Failed to dispatch IINA URI' };
   }
@@ -1390,9 +1405,16 @@ export const openExternalUrl = async (url: string): Promise<boolean> => {
       console.warn('Tauri shell open error:', e);
     }
   }
-  if (typeof window !== 'undefined') {
-    const w = window.open(url, '_blank', 'noopener,noreferrer');
-    return Boolean(w);
+  if (typeof document !== 'undefined' && /^https?:\/\//i.test(url)) {
+    const link = document.createElement('a');
+    link.href = url;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    link.style.display = 'none';
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    return true;
   }
   return false;
 };

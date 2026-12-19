@@ -83,6 +83,8 @@ import { checkFullDiskAccess, FullDiskAccessStatus, openMacOSSecurityPrivacy } f
 import { mediaLibraryReducer } from './reducers/mediaLibraryReducer';
 import { createMediaLibrarySelectors } from './selectors/mediaLibrarySelectors';
 import { backgroundSyncService } from './services/backgroundSyncService';
+import { metadataSearchWorkerClient } from './services/metadataSearchWorkerClient';
+import { createRafLatest } from './utils/rafBatcher';
 import {
   buildVaultStatePatch,
   compactVaultMediaItem,
@@ -990,6 +992,7 @@ export default function App() {
       createdBlobUrlsRef.current.clear();
       loadedWorkerPool?.terminateAll();
       backgroundSyncService.stop();
+      metadataSearchWorkerClient.terminate();
     };
   }, []);
 
@@ -1317,30 +1320,56 @@ export default function App() {
         phaseDescription: `Scanning ${rootTarget} (max depth ${effectiveDepth})...`,
       });
 
+      const scanProgressRaf = createRafLatest<{ scannedCount: number; currentFile: string }>(
+        ({ scannedCount, currentFile }) => {
+          setSyncProgress((prev) => ({
+            ...prev,
+            phase: 'scanning',
+            currentPath: currentFile || rootTarget,
+            processedCount: Math.min(55, Math.max(5, scannedCount)),
+            totalCount: Math.max(100, scannedCount),
+            phaseDescription: currentFile
+              ? `OSWalk scanning (${scannedCount} items): ${currentFile}`
+              : `OSWalk scanning (${scannedCount} items)...`,
+          }));
+        },
+        100
+      );
+
+      const workerProgressRaf = createRafLatest<{
+        activeWorkers: number;
+        processedNodes: number;
+        totalNodes: number;
+        discoveredCount: number;
+        completedChunks: number;
+        totalChunks: number;
+      }>((poolProgress) => {
+        const pct =
+          poolProgress.totalChunks > 0
+            ? 70 + Math.round((poolProgress.completedChunks / poolProgress.totalChunks) * 28)
+            : 95;
+        setSyncProgress((prev) => ({
+          ...prev,
+          phase: 'indexing',
+          currentStep: 2,
+          processedCount: pct,
+          totalCount: 100,
+          phaseDescription: `Worker pool (${poolProgress.activeWorkers} threads): ${poolProgress.processedNodes}/${poolProgress.totalNodes} nodes · ${poolProgress.discoveredCount} items`,
+        }));
+      }, 100);
+
       try {
         const startedAt = Date.now();
-        let lastScanProgressAt = 0;
         let scanResult = await performFastScan(
           rootTarget,
           (scannedCount, currentFile) => {
-            const now = performance.now();
-            if (now - lastScanProgressAt < 120) return;
-            lastScanProgressAt = now;
-            setSyncProgress((prev) => ({
-              ...prev,
-              phase: 'scanning',
-              currentPath: currentFile || rootTarget,
-              processedCount: Math.min(55, Math.max(5, scannedCount)),
-              totalCount: Math.max(100, scannedCount),
-              phaseDescription: currentFile
-                ? `OSWalk scanning (${scannedCount} items): ${currentFile}`
-                : `OSWalk scanning (${scannedCount} items)...`,
-            }));
+            scanProgressRaf.schedule({ scannedCount, currentFile: currentFile || '' });
           },
           180000,
           false,
           effectiveDepth
         );
+        scanProgressRaf.flushNow();
 
         // Fallback to direct scanSambaVolume if performFastScan did not return success
         if (!scanResult?.success) {
@@ -1363,8 +1392,6 @@ export default function App() {
           localStorage.setItem('samba_vault_last_scan_errors', JSON.stringify(scanErrors));
         } catch {}
 
-        const nodeMap = new Map<string, SambaShareNode>();
-        const roots: SambaShareNode[] = [];
         const baseMount = (
           currentSambaConfig.hostPath ||
           currentSambaConfig.mountPath ||
@@ -1380,47 +1407,12 @@ export default function App() {
           }
         }
 
-        const ensureFolderPath = (segments: string[], fullPathPrefix: string) => {
-          let parentList = roots;
-          let accRel = '';
-          for (const seg of segments) {
-            accRel = accRel ? `${accRel}/${seg}` : seg;
-            let folderNode = nodeMap.get(accRel);
-            if (!folderNode) {
-              folderNode = {
-                id: `folder-${accRel.replace(/[^a-zA-Z0-9]/g, '-')}`,
-                name: seg,
-                path: fullPathPrefix ? `${fullPathPrefix}/${accRel}` : accRel,
-                type: 'folder',
-                children: [],
-              };
-              nodeMap.set(accRel, folderNode);
-              parentList.push(folderNode);
-            }
-            if (!folderNode.children) folderNode.children = [];
-            parentList = folderNode.children;
-          }
-          return parentList;
-        };
-
-        for (const item of rawItems) {
-          const cleanRel = (item.rel_path || item.name || '').replace(/\\/g, '/').replace(/^\/+/, '');
-          if (!cleanRel) continue;
-          const parts = cleanRel.split('/').filter(Boolean);
-          if (item.is_dir) {
-            ensureFolderPath(parts, effectivePrefix);
-          } else {
-            const parentSegments = parts.slice(0, -1);
-            const targetList = parentSegments.length > 0 ? ensureFolderPath(parentSegments, effectivePrefix) : roots;
-            targetList.push({
-              id: `file-${cleanRel.replace(/[^a-zA-Z0-9]/g, '-')}`,
-              name: item.name || parts[parts.length - 1],
-              path: item.path || `${effectivePrefix}/${cleanRel}`,
-              type: 'file',
-              size: item.size_str,
-            });
-          }
-        }
+        const { mediaScannerWorkerPool } = await import('./workers/mediaScannerWorkerPool');
+        loadedWorkerPool = mediaScannerWorkerPool;
+        const { roots, fileCount, folderCount } = await mediaScannerWorkerPool.buildTreeFromItemsWithWorker(
+          rawItems,
+          effectivePrefix
+        );
 
         const normalizedTree = normalizeFranchiseHierarchy(roots);
         if (!customPath || normalizedTree.length > 0) {
@@ -1441,31 +1433,16 @@ export default function App() {
         // Let the browser paint before starting extraction over large trees
         await new Promise<void>((resolve) => setTimeout(resolve, 0));
 
-        let lastWorkerProgressAt = 0;
         const extracted = await extractAllMediaFromSambaTreeAsync(
           normalizedTree,
           currentMediaExtensionConfig,
           30,
           (poolProgress) => {
-            const now = performance.now();
-            const isDone =
-              poolProgress.totalChunks > 0 && poolProgress.completedChunks >= poolProgress.totalChunks;
-            if (!isDone && now - lastWorkerProgressAt < 120) return;
-            lastWorkerProgressAt = now;
-            const pct =
-              poolProgress.totalChunks > 0
-                ? 70 + Math.round((poolProgress.completedChunks / poolProgress.totalChunks) * 28)
-                : 95;
-            setSyncProgress((prev) => ({
-              ...prev,
-              phase: 'indexing',
-              currentStep: 2,
-              processedCount: pct,
-              totalCount: 100,
-              phaseDescription: `Worker pool (${poolProgress.activeWorkers} threads): ${poolProgress.processedNodes}/${poolProgress.totalNodes} nodes · ${poolProgress.discoveredCount} items`,
-            }));
+            workerProgressRaf.schedule(poolProgress);
           }
         );
+        workerProgressRaf.flushNow();
+
         if (extracted.length > 0) {
           await new Promise<void>((resolve) => setTimeout(resolve, 0));
           startTransition(() => {
@@ -1473,8 +1450,6 @@ export default function App() {
           });
         }
 
-        const fileCount = rawItems.filter((i) => !i.is_dir).length;
-        const folderCount = rawItems.filter((i) => i.is_dir).length;
         const durationSec = Math.max(0.1, Number(((Date.now() - startedAt) / 1000).toFixed(2)));
         const maxDepthReached = scanResult.diagnostics?.maxDepthReached ?? 0;
 
@@ -1511,6 +1486,8 @@ export default function App() {
         logger.error(`Scan failed: ${err?.message || err}`, 'Scanner');
         showToast(`Samba volume scan failed: ${err?.message || 'Unknown error'}`);
       } finally {
+        scanProgressRaf.cancel();
+        workerProgressRaf.cancel();
         setIsSyncing(false);
         setSyncProgress(INITIAL_SYNC_PROGRESS);
       }

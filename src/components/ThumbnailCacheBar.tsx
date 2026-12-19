@@ -12,9 +12,11 @@ import {
   Activity,
   Layers,
   Sparkles,
+  AlertCircle,
 } from 'lucide-react';
 import { SambaShareNode, ThumbnailCacheStats, ThumbnailMetadata } from '../types';
 import { thumbnailStorage } from '../utils/thumbnailStorage';
+import { ConfirmDialog } from './ConfirmDialog';
 
 interface ThumbnailCacheBarProps {
   sambaTree: SambaShareNode[];
@@ -27,8 +29,11 @@ export const ThumbnailCacheBar: React.FC<ThumbnailCacheBarProps> = ({
 }) => {
   const [stats, setStats] = useState<ThumbnailCacheStats>(() => thumbnailStorage.getStats());
   const [isPrewarming, setIsPrewarming] = useState(false);
+  const [isClearing, setIsClearing] = useState(false);
+  const [showClearConfirm, setShowClearConfirm] = useState(false);
   const [showInspector, setShowInspector] = useState(false);
   const [lastActionMessage, setLastActionMessage] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<{ message: string; retryAction: 'prewarm' | 'clear' } | null>(null);
 
   useEffect(() => {
     // Subscribe to real-time cache updates
@@ -40,6 +45,7 @@ export const ThumbnailCacheBar: React.FC<ThumbnailCacheBarProps> = ({
 
   const handlePrewarm = async () => {
     setIsPrewarming(true);
+    setActionError(null);
     setLastActionMessage('Scanning share & caching thumbnails...');
     try {
       const result = await thumbnailStorage.prewarmSambaTree(sambaTree);
@@ -48,18 +54,35 @@ export const ThumbnailCacheBar: React.FC<ThumbnailCacheBarProps> = ({
         `Pre-warmed ${result.cached} media thumbnails (${updatedStats.totalCached} total in storage layer)`
       );
       setTimeout(() => setLastActionMessage(null), 4000);
-    } catch (e) {
-      setLastActionMessage('Failed pre-warming thumbnails');
+    } catch (e: any) {
+      console.warn('[ThumbnailCacheBar] Failed pre-warming thumbnails:', e);
+      setLastActionMessage(null);
+      setActionError({
+        message: e?.message || 'Failed pre-warming thumbnails. Check storage availability and retry.',
+        retryAction: 'prewarm',
+      });
     } finally {
       setIsPrewarming(false);
     }
   };
 
-  const handleClearCache = async () => {
-    if (confirm('Clear thumbnail metadata storage layer (Memory, LocalStorage & SQLite)?')) {
+  const handleConfirmClearCache = async () => {
+    setIsClearing(true);
+    setActionError(null);
+    try {
       await thumbnailStorage.clearCache();
+      setShowClearConfirm(false);
       setLastActionMessage('Thumbnail cache storage purged');
       setTimeout(() => setLastActionMessage(null), 3000);
+    } catch (e: any) {
+      console.warn('[ThumbnailCacheBar] Failed clearing thumbnail cache:', e);
+      setShowClearConfirm(false);
+      setActionError({
+        message: e?.message || 'Failed clearing thumbnail cache storage.',
+        retryAction: 'clear',
+      });
+    } finally {
+      setIsClearing(false);
     }
   };
 
@@ -127,14 +150,58 @@ export const ThumbnailCacheBar: React.FC<ThumbnailCacheBarProps> = ({
           </button>
 
           <button
-            onClick={handleClearCache}
-            className="p-1.5 rounded-xl bg-slate-800/60 hover:bg-rose-950/60 hover:text-rose-300 text-slate-400 border border-slate-700/60 transition cursor-pointer"
+            type="button"
+            onClick={() => setShowClearConfirm(true)}
+            disabled={isClearing}
+            className="p-1.5 rounded-xl bg-slate-800/60 hover:bg-rose-950/60 hover:text-rose-300 text-slate-400 border border-slate-700/60 transition cursor-pointer disabled:opacity-50"
             title="Purge thumbnail storage cache"
           >
             <Trash2 className="w-4 h-4" />
           </button>
         </div>
       </div>
+
+      {actionError && (
+        <div
+          role="alert"
+          className="mt-3 flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-rose-950/70 border border-rose-500/40 text-xs text-rose-200"
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+            <span className="truncate">{actionError.message}</span>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() =>
+                actionError.retryAction === 'prewarm' ? handlePrewarm() : handleConfirmClearCache()
+              }
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-600/30 hover:bg-rose-600/50 border border-rose-500/50 text-rose-100 font-semibold transition cursor-pointer"
+            >
+              <RefreshCw className="w-3 h-3" />
+              <span>Retry</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActionError(null)}
+              className="text-rose-300/80 hover:text-white px-1.5 py-0.5 cursor-pointer"
+            >
+              Dismiss
+            </button>
+          </div>
+        </div>
+      )}
+
+      <ConfirmDialog
+        isOpen={showClearConfirm}
+        title="Clear Thumbnail Cache"
+        message="Clear the thumbnail metadata storage layer across Memory LRU, LocalStorage, and SQLite? Thumbnails will be re-cached as you browse or pre-warm."
+        confirmLabel="Clear Cache"
+        variant="danger"
+        isBusy={isClearing}
+        onConfirm={handleConfirmClearCache}
+        onCancel={() => setShowClearConfirm(false)}
+      />
 
       {/* Expandable Cache Inspector Drawer */}
       {showInspector && (

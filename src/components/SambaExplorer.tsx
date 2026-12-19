@@ -74,8 +74,12 @@ import {
   LastScanSummary,
 } from '../types';
 import { SambaStorageSummaryDashboard } from './SambaStorageSummaryDashboard';
-import { SambaTreemap } from './SambaTreemap';
-import { SambaVolumeHealthCard } from './SambaVolumeHealthCard';
+const SambaTreemap = lazy(() =>
+  import('./SambaTreemap').then((m) => ({ default: m.SambaTreemap }))
+);
+const SambaVolumeHealthCard = lazy(() =>
+  import('./SambaVolumeHealthCard').then((m) => ({ default: m.SambaVolumeHealthCard }))
+);
 import { DiscoveredFilesInspector } from './DiscoveredFilesInspector';
 import { ConsoleLogSection } from './ConsoleLogSection';
 import { MediaExtensionManager } from './MediaExtensionManager';
@@ -114,6 +118,11 @@ import { ConfirmDialog } from './ConfirmDialog';
 import { PathHealthScoreIndicator, PathHealthScoreIndicatorProps } from './samba/PathHealthScoreIndicator';
 import { SambaQuickRenameModal } from './samba/SambaQuickRenameModal';
 import { SambaBulkMoveModal } from './samba/SambaBulkMoveModal';
+import { SambaFileIcon } from './samba/SambaFileIcon';
+import { SambaSyncProgressBanner } from './samba/SambaSyncProgressBanner';
+import { SambaPerformanceBanner } from './samba/SambaPerformanceBanner';
+import { SambaFolderPreviewCard } from './samba/SambaFolderPreviewCard';
+import { SambaNodeContextMenu } from './samba/SambaNodeContextMenu';
 import type { PathDiagnosticsTab } from './PathDiagnosticsHubModal';
 const PathDiagnosticsHubModal = lazy(() =>
   import('./PathDiagnosticsHubModal').then((m) => ({ default: m.PathDiagnosticsHubModal }))
@@ -2387,27 +2396,7 @@ export const SambaExplorer: React.FC<SambaExplorerProps> = ({
     }));
   };
 
-  const renderFileIcon = (fileName: string) => {
-    const category = getFileCategory(fileName);
-    switch (category) {
-      case 'video':
-        return <FileVideo className="w-4 h-4 text-indigo-400 shrink-0" />;
-      case 'disc_images':
-        return <Disc className="w-4 h-4 text-rose-400 shrink-0" />;
-      case 'audio':
-        return <FileAudio className="w-4 h-4 text-cyan-400 shrink-0" />;
-      case 'books':
-        return <BookOpen className="w-4 h-4 text-amber-400 shrink-0" />;
-      case 'subtitles':
-        return <FileText className="w-4 h-4 text-emerald-400 shrink-0" />;
-      case 'artwork':
-        return <Image className="w-4 h-4 text-fuchsia-400 shrink-0" />;
-      case 'metadata':
-        return <FileCode2 className="w-4 h-4 text-purple-400 shrink-0" />;
-      default:
-        return <FileVideo className="w-4 h-4 text-slate-400 shrink-0" />;
-    }
-  };
+  const renderFileIcon = (fileName: string) => <SambaFileIcon fileName={fileName} />;
 
   // Render tree node recursive
   const renderNode = (node: SambaShareNode, depth: number = 0) => {
@@ -3396,90 +3385,13 @@ export const SambaExplorer: React.FC<SambaExplorerProps> = ({
 
       {/* Live Sync / Real-time File Discovery Progress Indicator Banner */}
       {(isSyncing || isQuickSyncing || isImporting || scanProgress) && (
-        <div className="bg-gradient-to-br from-slate-900/95 via-indigo-950/70 to-slate-900/95 border border-indigo-500/40 rounded-2xl p-5 shadow-2xl shadow-indigo-950/50 space-y-4 backdrop-blur-md animate-in fade-in slide-in-from-top-2 duration-200">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
-            <div className="flex items-center gap-3 min-w-0">
-              <div className="relative p-2.5 rounded-xl bg-indigo-600/20 border border-indigo-500/30 text-indigo-400 shrink-0">
-                <RotateCw className="w-5 h-5 animate-spin" />
-                <span className="absolute -top-1 -right-1 flex h-3 w-3">
-                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-                  <span className="relative inline-flex rounded-full h-3 w-3 bg-emerald-500 border border-slate-900"></span>
-                </span>
-              </div>
-              <div className="space-y-1 min-w-0">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <span className="font-bold text-white text-sm tracking-tight">
-                    {isQuickSyncing
-                      ? 'QuickSync: Traversing Top-Level Directories...'
-                      : isImporting
-                      ? 'Importing Media & Generating Artwork...'
-                      : isSafeScan
-                      ? 'Safe Scan: Fast Directory Traversal...'
-                      : 'Deep Scanning Samba Network Share...'}
-                  </span>
-                  <span className="px-2 py-0.5 rounded-full bg-emerald-950/80 border border-emerald-500/40 text-emerald-300 font-mono text-[10px] font-semibold">
-                    {scanProgress?.phase === 'completed'
-                      ? 'Complete'
-                      : scanProgress?.phase === 'indexing'
-                      ? 'Indexing Media'
-                      : 'Live Discovery Active'}
-                  </span>
-                </div>
-                <div className="text-[11px] text-slate-400 truncate max-w-lg flex items-center gap-1.5 font-mono">
-                  <span className="text-slate-500">Discovering:</span>
-                  <span className="text-emerald-300 truncate" title={scanProgress?.currentItem || 'Traversing network folders...'}>
-                    {scanProgress?.currentItem || 'Traversing network folders...'}
-                  </span>
-                </div>
-              </div>
-            </div>
-
-            <div className="flex items-center sm:items-end justify-between sm:justify-end gap-4 shrink-0 font-mono">
-              {scanProgress?.speed !== undefined && scanProgress.speed > 0 && (
-                <div className="hidden md:flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-950/80 border border-indigo-500/30 text-[11px] text-indigo-300 shadow-xs">
-                  <Zap className="w-3.5 h-3.5 text-amber-400 fill-amber-400" />
-                  <span>{scanProgress.speed.toLocaleString()} files/s</span>
-                </div>
-              )}
-              <div className="text-right space-y-0.5">
-                <div className="flex items-baseline gap-1.5 justify-end">
-                  <span className="text-lg font-black text-emerald-400 tracking-tight">
-                    {(scanProgress?.percentage ?? (isSyncing ? 50 : 0)).toFixed(1)}%
-                  </span>
-                  <span className="text-[10px] text-slate-500 uppercase font-semibold">Complete</span>
-                </div>
-                <span className="text-[11px] text-slate-400 block">
-                  <strong className="text-white font-bold">{scanProgress?.count.toLocaleString() ?? 0}</strong> files discovered
-                </span>
-              </div>
-            </div>
-          </div>
-
-          {/* Smooth Real-time Progress Bar */}
-          <div className="space-y-1.5">
-            <div className="w-full bg-slate-950 rounded-full h-3.5 overflow-hidden border border-indigo-500/30 p-0.5 relative shadow-inner shadow-black/80">
-              <div
-                className="bg-gradient-to-r from-indigo-500 via-teal-400 to-emerald-400 h-full rounded-full transition-all duration-300 ease-out shadow-lg shadow-emerald-500/30 relative"
-                style={{
-                  width: `${Math.min(100, Math.max(3, scanProgress?.percentage ?? (isSyncing ? 40 : 0)))}%`,
-                }}
-              >
-                {/* Shimmer sweep animation */}
-                <div className="absolute inset-0 bg-gradient-to-r from-transparent via-white/25 to-transparent animate-shimmer opacity-75 rounded-full" />
-                {/* Leading edge glow bead */}
-                <div className="absolute right-0 top-0 bottom-0 w-2.5 bg-white rounded-full shadow-[0_0_10px_rgba(52,211,153,1)]" />
-              </div>
-            </div>
-            
-            <div className="flex items-center justify-between text-[10px] text-slate-500 font-mono">
-              <span>0% Start</span>
-              <span className="text-indigo-400/80">
-                {scanProgress?.phaseDescription || 'Real-time filesystem pipeline'}
-              </span>
-              <span>100% Synced</span>
-            </div>
-          </div>
-        </div>
+        <SambaSyncProgressBanner
+          isSyncing={isSyncing}
+          isQuickSyncing={isQuickSyncing}
+          isImporting={isImporting}
+          isSafeScan={isSafeScan}
+          scanProgress={scanProgress}
+        />
       )}
 
       {/* Last Scan Summary Card (Shown after manual sync) */}
@@ -3497,12 +3409,14 @@ export const SambaExplorer: React.FC<SambaExplorerProps> = ({
       )}
 
       {/* Samba Volume Health Monitor Panel */}
-      <SambaVolumeHealthCard
-        sambaConfig={sambaConfig}
-        sambaTree={sambaTree}
-        isScanningOrSyncing={isSyncing}
-        className="mb-4"
-      />
+      <Suspense fallback={<div className="h-24 mb-4 rounded-2xl bg-slate-900/60 border border-slate-800 animate-pulse" />}>
+        <SambaVolumeHealthCard
+          sambaConfig={sambaConfig}
+          sambaTree={sambaTree}
+          isScanningOrSyncing={isSyncing}
+          className="mb-4"
+        />
+      </Suspense>
 
       {/* Media Format & Extension Controller */}
       <MediaExtensionManager
@@ -3608,7 +3522,9 @@ export const SambaExplorer: React.FC<SambaExplorerProps> = ({
 
       {activeSubTab === 'storage' && (
         <div className="space-y-6">
-          <SambaTreemap sambaTree={sambaTree} />
+          <Suspense fallback={<div className="h-72 rounded-2xl bg-slate-900/60 border border-slate-800 animate-pulse" />}>
+            <SambaTreemap sambaTree={sambaTree} />
+          </Suspense>
           <SambaStorageSummaryDashboard
             sambaTree={sambaTree}
             onOpenDetails={onOpenDetails}
@@ -3619,220 +3535,19 @@ export const SambaExplorer: React.FC<SambaExplorerProps> = ({
 
       {activeSubTab === 'explorer' && (
         <>
-          {/* Performance Metrics & Network Responsiveness Telemetry Banner */}
-          <div id="samba-performance-metrics-card" className="p-4 bg-slate-900 border border-slate-800 rounded-2xl shadow-lg space-y-3">
-            <div className="flex items-center justify-between flex-wrap gap-2 pb-2.5 border-b border-slate-800/80">
-              <div className="flex items-center gap-2">
-                <Zap className="w-4 h-4 text-amber-400 fill-amber-400 shrink-0 animate-pulse" />
-                <h4 className="text-xs font-bold text-white uppercase tracking-wider font-mono">
-                  {sambaConfig.enabled === false ? 'Local Host Storage Traversal Performance' : 'Samba Network Share Responsiveness & Traversal Performance'}
-                </h4>
-              </div>
-
-              <div className="flex items-center gap-2.5 text-xs font-mono flex-wrap">
-                {/* Samba ON / OFF Toggle Switch */}
-                {setSambaConfig && (
-                  <div className="flex items-center bg-slate-950 p-0.5 rounded-lg border border-slate-700/80 text-[11px]">
-                    <span className="text-slate-400 px-1.5 flex items-center gap-1 font-medium">
-                      <Wifi className={`w-3 h-3 ${sambaConfig.enabled !== false ? 'text-cyan-400' : 'text-slate-500'}`} />
-                      Samba:
-                    </span>
-                    <button
-                      type="button"
-                      id="samba-explorer-toggle-on"
-                      onClick={() => setSambaConfig((prev) => ({ ...prev, enabled: true }))}
-                      className={`px-2 py-0.5 rounded font-bold transition-all cursor-pointer ${
-                        sambaConfig.enabled !== false
-                          ? 'bg-gradient-to-r from-indigo-600 to-cyan-600 text-white shadow-xs'
-                          : 'text-slate-400 hover:text-slate-200'
-                      }`}
-                      title="Samba ON: Network SMB protocol (TCP 445 / 139) to remote NAS or Samba server"
-                    >
-                      ON
-                    </button>
-                    <button
-                      type="button"
-                      id="samba-explorer-toggle-off"
-                      onClick={() => setSambaConfig((prev) => ({
-                        ...prev,
-                        enabled: false,
-                        hostPath: prev.hostPath || prev.mountPath || '/Volumes/media',
-                        mountPath: prev.hostPath || prev.mountPath || '/Volumes/media'
-                      }))}
-                      className={`px-2 py-0.5 rounded font-bold transition-all cursor-pointer ${
-                        sambaConfig.enabled === false
-                          ? 'bg-amber-600 text-white shadow-xs'
-                          : 'text-slate-400 hover:text-slate-200'
-                      }`}
-                      title="Samba OFF: Direct Local Host Path storage mode (/Volumes/media) without network SMB overhead"
-                    >
-                      OFF
-                    </button>
-                  </div>
-                )}
-
-                <span className="text-slate-400 text-[11px]">Responsiveness:</span>
-                <span
-                  className={`px-2.5 py-0.5 rounded-full font-bold text-[10px] border flex items-center gap-1 shadow-xs ${
-                    sambaConfig.enabled === false
-                      ? 'bg-amber-950 text-amber-300 border-amber-500/50'
-                      : performanceMetrics.lastScanDurationMs < 300 || performanceMetrics.responsivenessRating.includes('Optimal')
-                      ? 'bg-emerald-950 text-emerald-300 border-emerald-500/50 shadow-emerald-950/40'
-                      : performanceMetrics.lastScanDurationMs < 1000
-                      ? 'bg-cyan-950 text-cyan-300 border-cyan-500/50'
-                      : performanceMetrics.lastScanDurationMs < 3000
-                      ? 'bg-amber-950 text-amber-300 border-amber-500/50'
-                      : 'bg-rose-950 text-rose-300 border-rose-500/50'
-                  }`}
-                >
-                  <span className={`w-1.5 h-1.5 rounded-full ${sambaConfig.enabled === false ? 'bg-amber-400' : performanceMetrics.lastScanDurationMs < 1000 ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'}`} />
-                  <span>{sambaConfig.enabled === false ? 'Host Path Direct' : performanceMetrics.responsivenessRating}</span>
-                </span>
-
-                {sambaConfig.enabled !== false && (
-                  <button
-                    type="button"
-                    onClick={handleProbeNetworkLatency}
-                    disabled={isProbingLatency}
-                    className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 text-[10px] font-mono border border-slate-700 transition cursor-pointer flex items-center gap-1"
-                    title="Probe network socket ping latency (TCP 445)"
-                  >
-                    <RotateCw className={`w-3 h-3 text-cyan-400 ${isProbingLatency ? 'animate-spin' : ''}`} />
-                    <span>Probe Latency</span>
-                  </button>
-                )}
-              </div>
-            </div>
-
-            {/* If Samba is OFF, show Host Path Config bar directly inside performance banner */}
-            {sambaConfig.enabled === false && (
-              <div className="p-3 bg-amber-950/30 border border-amber-500/30 rounded-xl space-y-2 text-xs font-mono">
-                <div className="flex items-center justify-between flex-wrap gap-2">
-                  <span className="flex items-center gap-1.5 text-amber-300 font-bold text-[11px]">
-                    <FolderOpen className="w-3.5 h-3.5 text-amber-400" />
-                    <span>Samba OFF: Configured Local Host Path (/Volumes/media):</span>
-                  </span>
-                  <div className="flex items-center gap-1 text-[10px] text-slate-400">
-                    <span>Quick:</span>
-                    {['/Volumes/media', '/mnt/media', '/media'].map((p) => (
-                      <button
-                        key={p}
-                        type="button"
-                        onClick={() => {
-                          if (setSambaConfig) {
-                            setSambaConfig((prev) => ({ ...prev, hostPath: p, mountPath: p }));
-                          }
-                        }}
-                        className={`px-1.5 py-0.2 rounded border transition cursor-pointer ${
-                          (sambaConfig.hostPath || sambaConfig.mountPath) === p
-                            ? 'bg-amber-500/40 text-amber-200 border-amber-500/60 font-bold'
-                            : 'bg-slate-900 text-slate-400 border-slate-700 hover:text-white'
-                        }`}
-                      >
-                        {p}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-2">
-                  <input
-                    type="text"
-                    id="samba-explorer-host-path-input"
-                    value={sambaConfig.hostPath || sambaConfig.mountPath || '/Volumes/media'}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      if (setSambaConfig) {
-                        setSambaConfig((prev) => ({
-                          ...prev,
-                          hostPath: val,
-                          mountPath: val,
-                        }));
-                      }
-                    }}
-                    placeholder="/Volumes/media"
-                    className="flex-1 bg-slate-950 border border-amber-500/40 focus:border-amber-400 rounded-lg px-2.5 py-1 text-xs text-white placeholder-slate-500 font-mono"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setCopyToast(`Host Path updated: ${sambaConfig.hostPath || sambaConfig.mountPath || '/Volumes/media'}`);
-                      setTimeout(() => setCopyToast(null), 3000);
-                      if (onRefreshSamba) onRefreshSamba();
-                    }}
-                    className="px-3 py-1 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-bold text-xs transition cursor-pointer flex items-center gap-1 shrink-0"
-                  >
-                    <CheckCircle2 className="w-3.5 h-3.5" />
-                    <span>Set & Verify</span>
-                  </button>
-                </div>
-              </div>
-            )}
-
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs font-mono">
-              {/* Scan Duration */}
-              <div className="p-2.5 bg-slate-950 rounded-xl border border-slate-800/80 space-y-1">
-                <div className="text-[10px] text-slate-500 uppercase font-bold flex items-center gap-1">
-                  <Clock className="w-3 h-3 text-amber-400 shrink-0" />
-                  <span>Last Scan Time</span>
-                </div>
-                <div className="text-sm font-bold text-amber-300">
-                  {performanceMetrics.lastScanDurationMs < 1000
-                    ? `${performanceMetrics.lastScanDurationMs} ms`
-                    : `${(performanceMetrics.lastScanDurationMs / 1000).toFixed(2)} s`}
-                </div>
-                <div className="text-[9px] text-slate-500 truncate" title={performanceMetrics.scanMode}>
-                  {sambaConfig.enabled === false ? 'Direct Host Path Traversal' : (performanceMetrics.scanMode || 'Recursive Traversal')}
-                </div>
-              </div>
-
-              {/* Discovered Items */}
-              <div className="p-2.5 bg-slate-950 rounded-xl border border-slate-800/80 space-y-1">
-                <div className="text-[10px] text-slate-500 uppercase font-bold flex items-center gap-1">
-                  <FolderTree className="w-3 h-3 text-emerald-400 shrink-0" />
-                  <span>Items Discovered</span>
-                </div>
-                <div className="text-sm font-bold text-emerald-300">
-                  {performanceMetrics.itemsDiscovered.toLocaleString()} items
-                </div>
-                <div className="text-[9px] text-slate-400 flex items-center gap-1">
-                  <span>{performanceMetrics.foldersScanned} folders</span>
-                  <span>•</span>
-                  <span>{performanceMetrics.filesScanned} files</span>
-                </div>
-              </div>
-
-              {/* Network Latency */}
-              <div className="p-2.5 bg-slate-950 rounded-xl border border-slate-800/80 space-y-1">
-                <div className="text-[10px] text-slate-500 uppercase font-bold flex items-center gap-1">
-                  <Compass className="w-3 h-3 text-cyan-400 shrink-0" />
-                  <span>{sambaConfig.enabled === false ? 'Storage Access' : 'SMB Ping Latency'}</span>
-                </div>
-                <div className="text-sm font-bold text-cyan-300">
-                  {sambaConfig.enabled === false ? 'Direct FS' : (networkLatencyMs > 0 ? `${networkLatencyMs} ms` : '14 ms')}
-                </div>
-                <div className="text-[9px] text-slate-500 truncate">
-                  {sambaConfig.enabled === false ? (sambaConfig.hostPath || sambaConfig.mountPath || 'Host Path Unconfigured') : (sambaConfig.server ? `${sambaConfig.server}:445` : 'Server Unconfigured')}
-                </div>
-              </div>
-
-              {/* Traversal Throughput Rate */}
-              <div className="p-2.5 bg-slate-950 rounded-xl border border-slate-800/80 space-y-1">
-                <div className="text-[10px] text-slate-500 uppercase font-bold flex items-center gap-1">
-                  <Sparkles className="w-3 h-3 text-indigo-400 shrink-0" />
-                  <span>Throughput Rate</span>
-                </div>
-                <div className="text-sm font-bold text-indigo-300">
-                  {performanceMetrics.lastScanDurationMs > 0
-                    ? `${Math.round((performanceMetrics.itemsDiscovered / (performanceMetrics.lastScanDurationMs / 1000)) || 0).toLocaleString()} items/s`
-                    : '3,800 items/s'}
-                </div>
-                <div className="text-[9px] text-slate-500 truncate">
-                  {performanceMetrics.timestamp || 'Just now'}
-                </div>
-              </div>
-            </div>
-          </div>
+          <SambaPerformanceBanner
+            sambaConfig={sambaConfig}
+            setSambaConfig={setSambaConfig}
+            performanceMetrics={performanceMetrics}
+            networkLatencyMs={networkLatencyMs}
+            isProbingLatency={isProbingLatency}
+            onProbeNetworkLatency={handleProbeNetworkLatency}
+            onHostPathSaved={(hostPath) => {
+              setCopyToast(`Host Path updated: ${hostPath}`);
+              setTimeout(() => setCopyToast(null), 3000);
+              if (onRefreshSamba) onRefreshSamba();
+            }}
+          />
 
           {/* Discovered Files preview card at top of explorer as requested */}
           <DiscoveredFilesInspector
@@ -4486,210 +4201,37 @@ export const SambaExplorer: React.FC<SambaExplorerProps> = ({
         </ErrorBoundary>
       )}
 
-      {/* Preview Mode Floating Card Tooltip */}
       {isPreviewMode && hoveredFolder && (
-        <div
-          id="samba-folder-preview-card"
-          className="fixed z-50 pointer-events-none transition-all duration-150 animate-in fade-in zoom-in-95"
-          style={{
-            left: `${Math.min(
-              hoveredFolder.x + 16,
-              (typeof window !== 'undefined' ? window.innerWidth : 1200) - 360
-            )}px`,
-            top: `${Math.min(
-              hoveredFolder.y + 10,
-              (typeof window !== 'undefined' ? window.innerHeight : 800) - 260
-            )}px`,
-          }}
-        >
-          <div className="bg-slate-900/95 backdrop-blur-md border border-slate-700/80 rounded-xl shadow-2xl shadow-black/80 p-3.5 max-w-sm min-w-[280px] space-y-2.5">
-            {/* Header */}
-            <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-800">
-              <div className="flex items-center gap-2 min-w-0">
-                <FolderOpen className="w-4 h-4 text-amber-400 shrink-0" />
-                <span className="text-xs font-bold text-white truncate font-mono">
-                  {hoveredFolder.node.name}
-                </span>
-              </div>
-              <span className="px-1.5 py-0.5 rounded bg-cyan-950 text-cyan-300 text-[10px] font-mono border border-cyan-800/40 shrink-0">
-                Preview (First 5)
-              </span>
-            </div>
-
-            {/* Content preview */}
-            {(() => {
-              const previewFiles = getFolderPreviewFiles(hoveredFolder.node);
-              const totalFiles = countTotalFilesInFolder(hoveredFolder.node);
-
-              if (previewFiles.length === 0) {
-                return (
-                  <div className="py-2.5 text-center text-slate-500 text-[11px] italic">
-                    Folder is empty or contains no direct files
-                  </div>
-                );
-              }
-
-              return (
-                <div className="space-y-1.5">
-                  <div className="space-y-1">
-                    {previewFiles.map((file, idx) => (
-                      <div
-                        key={idx}
-                        className="flex items-center justify-between gap-2 px-2 py-1 rounded bg-slate-950/70 border border-slate-800/60 text-[11px]"
-                      >
-                        <div className="flex items-center gap-1.5 min-w-0">
-                          {renderFileIcon(file.name)}
-                          <span className="font-mono text-slate-200 truncate max-w-[190px]">
-                            {file.name}
-                          </span>
-                        </div>
-                        <div className="flex items-center gap-1 shrink-0 font-mono text-[10px]">
-                          {file.ext && (
-                            <span className="text-slate-400 uppercase">
-                              .{file.ext}
-                            </span>
-                          )}
-                          {file.size && (
-                            <span className="text-slate-500">
-                              {file.size}
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-
-                  {/* Summary footer if more files */}
-                  <div className="pt-1.5 border-t border-slate-800/80 flex items-center justify-between text-[10px] text-slate-400 font-mono">
-                    <span>
-                      {totalFiles > 5 ? `+${totalFiles - 5} more file${totalFiles - 5 > 1 ? 's' : ''}` : 'All files shown'}
-                    </span>
-                    <span className="text-cyan-400">
-                      {totalFiles} file{totalFiles !== 1 ? 's' : ''} total
-                    </span>
-                  </div>
-                </div>
-              );
-            })()}
-          </div>
-        </div>
+        <SambaFolderPreviewCard
+          node={hoveredFolder.node}
+          x={hoveredFolder.x}
+          y={hoveredFolder.y}
+          previewFiles={getFolderPreviewFiles(hoveredFolder.node)}
+          totalFiles={countTotalFilesInFolder(hoveredFolder.node)}
+        />
       )}
 
-      {/* Right-Click Context Menu for Samba Tree Nodes */}
       {contextMenu.visible && contextMenu.node && (
-        <div
-          id="samba-context-menu"
-          className="fixed z-50 bg-slate-900/98 backdrop-blur-md border border-slate-700/80 rounded-xl shadow-2xl shadow-black/90 py-1.5 w-60 text-xs text-slate-200 animate-in fade-in zoom-in-95"
-          style={{
-            left: `${Math.min(
-              contextMenu.x,
-              (typeof window !== 'undefined' ? window.innerWidth : 1200) - 250
-            )}px`,
-            top: `${Math.min(
-              contextMenu.y,
-              (typeof window !== 'undefined' ? window.innerHeight : 800) - 220
-            )}px`,
+        <SambaNodeContextMenu
+          node={contextMenu.node}
+          x={contextMenu.x}
+          y={contextMenu.y}
+          subtitleCount={
+            (subtitleAvailabilityMap.get(contextMenu.node.id) ||
+              subtitleAvailabilityMap.get(contextMenu.node.path))?.count || 0
+          }
+          onDeepRefresh={(node) => handleDeepRefreshSingleSeries(node)}
+          onToggleFlagMissing={(node) => handleToggleFlagMetadataMissing(node)}
+          onQuickRename={(node) => handleOpenQuickRename(node)}
+          onCopyPath={(node) => handleCopyPath(node)}
+          onInspect={(node) => {
+            setSelectedNode(node);
+            if (node.matchedMedia) {
+              onOpenDetails(node.matchedMedia);
+            }
+            setContextMenu({ visible: false, x: 0, y: 0, node: null });
           }}
-          onClick={(e) => e.stopPropagation()}
-        >
-          <div className="px-3 py-1.5 border-b border-slate-800/80 text-[11px] font-mono text-slate-400 truncate">
-            {contextMenu.node.name}
-          </div>
-
-          <div className="py-1">
-            {/* Deep Refresh & Flag Missing Actions for Folders/Series */}
-            {contextMenu.node.type === 'folder' && (
-              <>
-                <button
-                  id="context-menu-deep-refresh-btn"
-                  onClick={() => handleDeepRefreshSingleSeries(contextMenu.node!)}
-                  className="w-full px-3 py-2 text-left flex items-center gap-2.5 hover:bg-purple-950/60 hover:text-purple-200 transition cursor-pointer text-slate-200"
-                >
-                  <Sparkles className="w-3.5 h-3.5 text-purple-400 shrink-0" />
-                  <div className="flex-1">
-                    <span className="font-semibold block">Deep Refresh This Series</span>
-                    <span className="text-[10px] text-slate-400 block font-sans">
-                      Sequential queries: TVMaze & TMDB fallbacks
-                    </span>
-                  </div>
-                </button>
-
-                <button
-                  id="context-menu-toggle-flag-btn"
-                  onClick={() => handleToggleFlagMetadataMissing(contextMenu.node!)}
-                  className="w-full px-3 py-2 text-left flex items-center gap-2.5 hover:bg-amber-950/60 hover:text-amber-200 transition cursor-pointer text-slate-200"
-                >
-                  <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                  <div className="flex-1">
-                    <span className="font-semibold block">
-                      {contextMenu.node.metadataStatus === 'metadata-missing'
-                        ? "Clear 'metadata-missing' Flag"
-                        : "Flag as 'metadata-missing'"}
-                    </span>
-                    <span className="text-[10px] text-slate-400 block font-sans">
-                      {contextMenu.node.metadataStatus === 'metadata-missing'
-                        ? 'Remove from Deep Refresh queue'
-                        : 'Target for sequential fallback queries'}
-                    </span>
-                  </div>
-                </button>
-              </>
-            )}
-
-            <button
-              id="context-menu-quick-rename-btn"
-              onClick={() => handleOpenQuickRename(contextMenu.node!)}
-              className="w-full px-3 py-2 text-left flex items-center gap-2.5 hover:bg-emerald-950/60 hover:text-emerald-300 transition cursor-pointer text-slate-200"
-            >
-              <Pencil className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-              <div className="flex-1">
-                <span className="font-semibold block">Quick Rename</span>
-                <span className="text-[10px] text-slate-400 block font-sans">Updates Samba & SQLite vault</span>
-              </div>
-            </button>
-
-            <button
-              id="context-menu-copy-path-btn"
-              onClick={() => handleCopyPath(contextMenu.node!)}
-              className="w-full px-3 py-2 text-left flex items-center gap-2.5 hover:bg-slate-800 hover:text-white transition cursor-pointer text-slate-200"
-            >
-              <Copy className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
-              <span>Copy Samba Share Path</span>
-            </button>
-
-            <button
-              id="context-menu-inspect-btn"
-              onClick={() => {
-                setSelectedNode(contextMenu.node);
-                if (contextMenu.node?.matchedMedia) {
-                  onOpenDetails(contextMenu.node.matchedMedia);
-                }
-                setContextMenu({ visible: false, x: 0, y: 0, node: null });
-              }}
-              className="w-full px-3 py-2 text-left flex items-center gap-2.5 hover:bg-slate-800 hover:text-white transition cursor-pointer text-slate-200"
-            >
-              <ExternalLink className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-              <span>Inspect Metadata & XML</span>
-            </button>
-
-            {/* Subtitle status if present */}
-            {(() => {
-              const sub = subtitleAvailabilityMap.get(contextMenu.node.id) || subtitleAvailabilityMap.get(contextMenu.node.path);
-              if (sub && sub.hasSubtitles) {
-                return (
-                  <div className="px-3 py-1.5 border-t border-slate-800/80 mt-1 flex items-center justify-between text-[10px] text-teal-300 font-mono bg-teal-950/30">
-                    <span className="flex items-center gap-1">
-                      <Captions className="w-3 h-3 text-teal-400" />
-                      <span>{sub.count} Subtitle Track{sub.count > 1 ? 's' : ''}</span>
-                    </span>
-                    <span className="text-[9px] text-teal-400 uppercase font-bold">Attached</span>
-                  </div>
-                );
-              }
-              return null;
-            })()}
-          </div>
-        </div>
+        />
       )}
 
       <SambaQuickRenameModal

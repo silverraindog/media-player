@@ -29,32 +29,54 @@ export const PermissionHelpModal: React.FC<PermissionHelpModalProps> = ({
 }) => {
   const [copiedCli, setCopiedCli] = useState(false);
   const [isOpeningSettings, setIsOpeningSettings] = useState(false);
+  const [settingsNotice, setSettingsNotice] = useState<string | null>(null);
 
   if (!isOpen) return null;
 
   const cliCommand = 'open "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"';
 
-  const handleCopyCli = () => {
-    navigator.clipboard.writeText(cliCommand);
-    setCopiedCli(true);
-    setTimeout(() => setCopiedCli(false), 2500);
+  const handleCopyCli = async () => {
+    try {
+      await navigator.clipboard.writeText(cliCommand);
+      setCopiedCli(true);
+      setTimeout(() => setCopiedCli(false), 2500);
+    } catch (e) {
+      console.warn('Clipboard copy failed:', e);
+      setSettingsNotice('Copy the command below manually and run it in macOS Terminal.');
+    }
   };
 
   const handleOpenSettings = async () => {
     setIsOpeningSettings(true);
+    setSettingsNotice(null);
     try {
       if (onOpenSettings) {
         onOpenSettings();
       } else if (typeof window !== 'undefined' && (window as any).__TAURI__) {
         await invoke('open_macos_security_privacy');
       } else {
-        // Fallback for browser
-        window.open('x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles', '_blank');
+        try {
+          await navigator.clipboard.writeText(cliCommand);
+          setCopiedCli(true);
+          setTimeout(() => setCopiedCli(false), 2500);
+          setSettingsNotice(
+            'Browser preview cannot launch macOS System Settings directly. The Terminal shortcut has been copied to your clipboard.'
+          );
+        } catch {
+          setSettingsNotice(
+            'Browser preview cannot launch macOS System Settings directly. Copy and run the Terminal command below.'
+          );
+        }
       }
-    } catch (e) {
+    } catch (e: any) {
       console.warn('Could not launch system settings automatically:', e);
+      setSettingsNotice(
+        e?.message
+          ? `Could not launch System Settings automatically (${e.message}). Run the Terminal command below instead.`
+          : 'Could not launch System Settings automatically. Run the Terminal command below instead.'
+      );
     } finally {
-      setTimeout(() => setIsOpeningSettings(false), 1500);
+      setTimeout(() => setIsOpeningSettings(false), 400);
     }
   };
 
@@ -245,6 +267,13 @@ export const PermissionHelpModal: React.FC<PermissionHelpModalProps> = ({
             {cliCommand}
           </code>
         </div>
+
+        {settingsNotice && (
+          <div className="flex items-start gap-2 p-3 bg-indigo-950/60 border border-indigo-500/40 rounded-xl text-xs text-indigo-200">
+            <Info className="w-4 h-4 text-indigo-400 shrink-0 mt-0.5" />
+            <span>{settingsNotice}</span>
+          </div>
+        )}
 
         {/* Footer Actions */}
         <div className="flex items-center justify-end gap-3 pt-2 border-t border-slate-800">

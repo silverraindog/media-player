@@ -9,6 +9,7 @@ import {
   NodeExtractionTaskEntry,
   parseTitleAndYear,
 } from '../utils/mediaParserCore';
+import { createRafLatest, nextAnimationFrame, processInRafChunks } from '../utils/rafBatcher';
 import type { RawScannedItemInput, ScannerWorkerRequest, ScannerWorkerResponse } from './mediaScanner.worker';
 
 export interface WorkerPoolProgress {
@@ -225,8 +226,139 @@ class MediaScannerWorkerPool {
   }
 
   /**
+   * Flattens a Samba tree into worker task entries while yielding across animation frames for large trees.
+   */
+  private async flattenTreeToEntriesChunked(nodes: SambaShareNode[]): Promise<NodeExtractionTaskEntry[]> {
+    const result: NodeExtractionTaskEntry[] = [];
+    const stack: Array<{ node: SambaShareNode; parentPath: string }> = [];
+    for (let i = nodes.length - 1; i >= 0; i--) {
+      stack.push({ node: nodes[i], parentPath: '' });
+    }
+
+    const YIELD_EVERY = 500;
+    let ops = 0;
+
+    while (stack.length > 0) {
+      const current = stack.pop()!;
+      const { node, parentPath: pPath } = current;
+      const fullPath = node.path || (pPath ? `${pPath}/${node.name}` : node.name);
+
+      const shallowNode: SambaShareNode =
+        node.type === 'folder' && node.children
+          ? {
+              ...node,
+              children: node.children.map((c) => ({ ...c, children: undefined })),
+            }
+          : { ...node, children: undefined };
+
+      result.push({ node: shallowNode, parentPath: pPath });
+
+      if (node.children && node.children.length > 0) {
+        for (let i = node.children.length - 1; i >= 0; i--) {
+          stack.push({ node: node.children[i], parentPath: fullPath });
+        }
+      }
+
+      if (++ops >= YIELD_EVERY && stack.length > 0) {
+        ops = 0;
+        await nextAnimationFrame();
+      }
+    }
+
+    return result;
+  }
+
+  /**
+   * Converts raw flat scan results into a nested SambaShareNode[] tree off the main thread,
+   * with a chunked requestAnimationFrame fallback when workers are unavailable.
+   */
+  public async buildTreeFromItemsWithWorker(
+    items: RawScannedItemInput[],
+    effectivePrefix: string
+  ): Promise<{ roots: SambaShareNode[]; fileCount: number; folderCount: number }> {
+    if (!Array.isArray(items) || items.length === 0) {
+      return { roots: [], fileCount: 0, folderCount: 0 };
+    }
+
+    if (this.isSupported() && items.length >= 150) {
+      try {
+        const reqId = this.nextRequestId++;
+        const response = await this.enqueueRequest({
+          id: reqId,
+          type: 'BUILD_TREE_FROM_ITEMS',
+          payload: { items, effectivePrefix },
+        });
+        if (response.ok && response.type === 'BUILD_TREE_RESULT') {
+          return {
+            roots: response.roots,
+            fileCount: response.fileCount,
+            folderCount: response.folderCount,
+          };
+        }
+      } catch {
+        // Fall through to chunked rAF fallback
+      }
+    }
+
+    const nodeMap = new Map<string, SambaShareNode>();
+    const roots: SambaShareNode[] = [];
+    let fileCount = 0;
+    let folderCount = 0;
+
+    const ensureFolderPath = (segments: string[], fullPathPrefix: string) => {
+      let parentList = roots;
+      let accRel = '';
+      for (let s = 0; s < segments.length; s++) {
+        const seg = segments[s];
+        accRel = accRel ? `${accRel}/${seg}` : seg;
+        let folderNode = nodeMap.get(accRel);
+        if (!folderNode) {
+          folderNode = {
+            id: `folder-${accRel.replace(/[^a-zA-Z0-9]/g, '-')}`,
+            name: seg,
+            path: fullPathPrefix ? `${fullPathPrefix}/${accRel}` : accRel,
+            type: 'folder',
+            children: [],
+          };
+          nodeMap.set(accRel, folderNode);
+          parentList.push(folderNode);
+        }
+        if (!folderNode.children) folderNode.children = [];
+        parentList = folderNode.children;
+      }
+      return parentList;
+    };
+
+    await processInRafChunks(items, 400, (slice) => {
+      for (let i = 0; i < slice.length; i++) {
+        const item = slice[i];
+        const cleanRel = (item.rel_path || item.name || '').replace(/\\/g, '/').replace(/^\/+/, '');
+        if (!cleanRel) continue;
+        const parts = cleanRel.split('/').filter(Boolean);
+        if (item.is_dir) {
+          folderCount++;
+          ensureFolderPath(parts, effectivePrefix);
+        } else {
+          fileCount++;
+          const parentSegments = parts.slice(0, -1);
+          const targetList = parentSegments.length > 0 ? ensureFolderPath(parentSegments, effectivePrefix) : roots;
+          targetList.push({
+            id: `file-${cleanRel.replace(/[^a-zA-Z0-9]/g, '-')}`,
+            name: item.name || parts[parts.length - 1],
+            path: item.path || `${effectivePrefix}/${cleanRel}`,
+            type: 'file',
+            size: item.size_str,
+          });
+        }
+      }
+    });
+
+    return { roots, fileCount, folderCount };
+  }
+
+  /**
    * Distributes flattened Samba tree node extraction across the Web Worker pool in parallel chunks
-   * and merges results cleanly back into deduplicated MediaMetadata[].
+   * and merges results cleanly back into deduplicated MediaMetadata[] with rAF-batched progress updates.
    */
   public async extractMediaFromTreeWithPool(
     nodes: SambaShareNode[],
@@ -236,13 +368,18 @@ class MediaScannerWorkerPool {
     if (!nodes || nodes.length === 0) return [];
 
     const normalizedNodes = normalizeFranchiseHierarchy(nodes);
-    const allEntries: NodeExtractionTaskEntry[] = flattenTreeToEntries(normalizedNodes);
+    const allEntries: NodeExtractionTaskEntry[] =
+      normalizedNodes.length > 20
+        ? await this.flattenTreeToEntriesChunked(normalizedNodes)
+        : flattenTreeToEntries(normalizedNodes);
     if (allEntries.length === 0) return [];
+
+    const rafProgress = onProgress ? createRafLatest<WorkerPoolProgress>(onProgress) : null;
 
     // For tiny trees (< 40 nodes), extract directly in one fast call without worker overhead
     if (!this.isSupported() || allEntries.length < 40) {
       const items = extractMediaFromNodeEntries(allEntries, config);
-      onProgress?.({
+      rafProgress?.schedule({
         processedNodes: allEntries.length,
         totalNodes: allEntries.length,
         completedChunks: 1,
@@ -250,6 +387,7 @@ class MediaScannerWorkerPool {
         activeWorkers: 1,
         discoveredCount: items.length,
       });
+      rafProgress?.flushNow();
       return items;
     }
 
@@ -284,7 +422,7 @@ class MediaScannerWorkerPool {
           processedNodes += response.processedCount;
         }
         completedChunks += 1;
-        onProgress?.({
+        rafProgress?.schedule({
           processedNodes,
           totalNodes: allEntries.length,
           completedChunks,
@@ -295,16 +433,17 @@ class MediaScannerWorkerPool {
       });
 
       await Promise.all(promises);
+      rafProgress?.flushNow();
       return Array.from(mergedMap.values());
     } catch {
-      // Safe fallback to chunked async main-thread extraction if worker fails (e.g. CSP restrictions)
+      // Safe fallback to chunked requestAnimationFrame main-thread extraction if worker fails (e.g. CSP restrictions)
       const fallbackMap = new Map<string, MediaMetadata>();
       for (let i = 0; i < chunks.length; i++) {
         const items = extractMediaFromNodeEntries(chunks[i], config);
         for (const item of items) {
           mergeMediaMetadataIntoMap(fallbackMap, item);
         }
-        onProgress?.({
+        rafProgress?.schedule({
           processedNodes: Math.min(allEntries.length, (i + 1) * chunkSize),
           totalNodes: allEntries.length,
           completedChunks: i + 1,
@@ -312,8 +451,9 @@ class MediaScannerWorkerPool {
           activeWorkers: 1,
           discoveredCount: fallbackMap.size,
         });
-        await new Promise((r) => setTimeout(r, 0));
+        await nextAnimationFrame();
       }
+      rafProgress?.flushNow();
       return Array.from(fallbackMap.values());
     }
   }

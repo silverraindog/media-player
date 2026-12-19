@@ -1,5 +1,6 @@
 import { MediaMetadata, MediaScanExtensionConfig, SambaConfig, SambaShareNode } from '../types';
 import { DEFAULT_MEDIA_SCAN_CONFIG, parsedFileToMediaMetadata } from '../utils/mediaExtractor';
+import { createRafBatcher, nextAnimationFrame } from '../utils/rafBatcher';
 import type {
   BackgroundSyncWorkerConfig,
   BackgroundSyncWorkerEvent,
@@ -21,11 +22,18 @@ export interface BackgroundSyncStatus {
   totalDiscoveredInSession: number;
 }
 
-function collectKnownPaths(sambaTree: SambaShareNode[], mediaLibrary: MediaMetadata[]): string[] {
+async function collectKnownPathsChunked(
+  sambaTree: SambaShareNode[],
+  mediaLibrary: MediaMetadata[],
+  isCancelled: () => boolean
+): Promise<string[]> {
   const paths = new Set<string>();
+  const YIELD_EVERY = 500;
+  let ops = 0;
 
   const stack: SambaShareNode[] = [...(sambaTree || [])];
   while (stack.length > 0) {
+    if (isCancelled()) return [];
     const node = stack.pop()!;
     if (node.type === 'file' && node.path) {
       paths.add(node.path);
@@ -35,9 +43,14 @@ function collectKnownPaths(sambaTree: SambaShareNode[], mediaLibrary: MediaMetad
         stack.push(node.children[i]);
       }
     }
+    if (++ops >= YIELD_EVERY && stack.length > 0) {
+      ops = 0;
+      await nextAnimationFrame();
+    }
   }
 
   for (let i = 0; i < (mediaLibrary || []).length; i++) {
+    if (isCancelled()) return [];
     const item = mediaLibrary[i];
     if (item.path) paths.add(item.path);
     if (item.playbackUrl && !item.playbackUrl.startsWith('http') && !item.playbackUrl.startsWith('blob:')) {
@@ -59,6 +72,10 @@ function collectKnownPaths(sambaTree: SambaShareNode[], mediaLibrary: MediaMetad
           paths.add(tr.playbackUrl);
         }
       }
+    }
+    if (++ops >= YIELD_EVERY && i + 1 < mediaLibrary.length) {
+      ops = 0;
+      await nextAnimationFrame();
     }
   }
 
@@ -96,10 +113,20 @@ class BackgroundSyncService {
   private visibilityListener: (() => void) | null = null;
   private lastCheckedAt: number | null = null;
   private lastDiscoveredCount = 0;
+  private currentCheckDiscoveredCount = 0;
   private totalDiscoveredInSession = 0;
   private lastSeedSignature = '';
   private pendingSeedTimer: ReturnType<typeof setTimeout> | null = null;
   private seedGeneration = 0;
+  private lastResolvedPath = '';
+  private discoveredBatcher = createRafBatcher<DiscoveredBackgroundMediaEntry>(
+    (batch) => {
+      if (batch.length === 0) return;
+      const mediaItems = batch.map(discoveredEntryToMediaMetadata);
+      this.callbacks?.onNewMediaDiscovered(mediaItems, batch, this.lastResolvedPath);
+    },
+    { maxPerFrame: 60 }
+  );
 
   public isSupported(): boolean {
     return typeof window !== 'undefined' && typeof Worker !== 'undefined';
@@ -180,15 +207,28 @@ class BackgroundSyncService {
     }
     const gen = ++this.seedGeneration;
 
-    // Defer tree walk off the immediate post-sync frame
+    // Defer tree walk off the immediate post-sync frame and chunk across animation frames
     this.pendingSeedTimer = setTimeout(() => {
       this.pendingSeedTimer = null;
       if (!this.worker || gen !== this.seedGeneration) return;
+      const isCancelled = () => !this.worker || gen !== this.seedGeneration;
       const run = () => {
-        if (!this.worker || gen !== this.seedGeneration) return;
-        const paths = collectKnownPaths(sambaTree, mediaLibrary);
-        if (paths.length === 0 && !replace) return;
-        this.post({ type: 'SEED_KNOWN_PATHS', paths, replace });
+        if (isCancelled()) return;
+        void collectKnownPathsChunked(sambaTree, mediaLibrary, isCancelled).then((paths) => {
+          if (isCancelled()) return;
+          if (paths.length === 0 && !replace) return;
+          const SEED_MSG_CHUNK = 1500;
+          for (let i = 0; i < paths.length; i += SEED_MSG_CHUNK) {
+            this.post({
+              type: 'SEED_KNOWN_PATHS',
+              paths: paths.slice(i, i + SEED_MSG_CHUNK),
+              replace: replace && i === 0,
+            });
+          }
+          if (paths.length === 0 && replace) {
+            this.post({ type: 'SEED_KNOWN_PATHS', paths: [], replace: true });
+          }
+        });
       };
       if (typeof window !== 'undefined' && 'requestIdleCallback' in window) {
         (window as any).requestIdleCallback(run, { timeout: 2500 });
@@ -205,6 +245,7 @@ class BackgroundSyncService {
 
   public stop(): void {
     this.seedGeneration++;
+    this.discoveredBatcher.cancel();
     if (this.pendingSeedTimer) {
       clearTimeout(this.pendingSeedTimer);
       this.pendingSeedTimer = null;
@@ -244,24 +285,38 @@ class BackgroundSyncService {
   private post(message: BackgroundSyncWorkerMessage): void {
     try {
       this.worker?.postMessage(message);
-    } catch {}
+    } catch (err) {
+      console.warn('[BackgroundSyncService] Failed posting message to worker:', message.type, err);
+    }
   }
 
   private handleWorkerEvent(event: BackgroundSyncWorkerEvent): void {
     if (!event) return;
-    if (event.type === 'NEW_FILES_FOUND') {
-      this.lastCheckedAt = Date.now();
-      this.lastDiscoveredCount = event.entries.length;
+    if (event.type === 'NEW_FILES_CHUNK') {
+      this.lastResolvedPath = event.resolvedPath;
+      this.currentCheckDiscoveredCount += event.entries.length;
+      this.lastDiscoveredCount = this.currentCheckDiscoveredCount;
       this.totalDiscoveredInSession += event.entries.length;
-
-      const mediaItems = event.entries.map(discoveredEntryToMediaMetadata);
-      this.callbacks?.onNewMediaDiscovered(mediaItems, event.entries, event.resolvedPath);
+      this.discoveredBatcher.pushMany(event.entries);
+    } else if (event.type === 'NEW_FILES_FOUND') {
+      this.lastCheckedAt = Date.now();
+      this.lastResolvedPath = event.resolvedPath;
+      if (event.entries.length > 0) {
+        this.currentCheckDiscoveredCount += event.entries.length;
+        this.totalDiscoveredInSession += event.entries.length;
+        this.discoveredBatcher.pushMany(event.entries);
+      }
+      this.lastDiscoveredCount = this.currentCheckDiscoveredCount;
+      this.currentCheckDiscoveredCount = 0;
+      this.discoveredBatcher.flushNow();
       this.callbacks?.onSyncCheckCompleted?.(event.scannedCount, event.durationMs);
     } else if (event.type === 'NO_CHANGES') {
       this.lastCheckedAt = Date.now();
+      this.currentCheckDiscoveredCount = 0;
       this.lastDiscoveredCount = 0;
       this.callbacks?.onSyncCheckCompleted?.(event.scannedCount, event.durationMs);
     } else if (event.type === 'SYNC_ERROR') {
+      this.currentCheckDiscoveredCount = 0;
       this.callbacks?.onSyncError?.(event.error);
     }
   }

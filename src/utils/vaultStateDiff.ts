@@ -72,12 +72,14 @@ function isPlainObject(val: unknown): val is Record<string, any> {
 /**
  * Fast deep structural equality with early exit for comparing config objects and tree nodes.
  */
-export function areValuesEqual(a: unknown, b: unknown, depth = 0): boolean {
+export function areValuesEqual(a: unknown, b: unknown, depth = 0, budget?: { remaining: number }): boolean {
   if (Object.is(a, b)) return true;
   if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') {
     return false;
   }
   if (depth > 16) return false;
+  const counter = budget ?? { remaining: 2500 };
+  if (--counter.remaining <= 0) return false;
 
   const aIsArr = Array.isArray(a);
   const bIsArr = Array.isArray(b);
@@ -86,7 +88,7 @@ export function areValuesEqual(a: unknown, b: unknown, depth = 0): boolean {
   if (aIsArr && bIsArr) {
     if (a.length !== b.length) return false;
     for (let i = 0; i < a.length; i++) {
-      if (!areValuesEqual(a[i], b[i], depth + 1)) return false;
+      if (!areValuesEqual(a[i], b[i], depth + 1, counter)) return false;
     }
     return true;
   }
@@ -100,7 +102,7 @@ export function areValuesEqual(a: unknown, b: unknown, depth = 0): boolean {
   for (let i = 0; i < aKeys.length; i++) {
     const key = aKeys[i];
     if (!Object.prototype.hasOwnProperty.call(bObj, key)) return false;
-    if (!areValuesEqual(aObj[key], bObj[key], depth + 1)) return false;
+    if (!areValuesEqual(aObj[key], bObj[key], depth + 1, counter)) return false;
   }
   return true;
 }
@@ -113,27 +115,31 @@ export function compactVaultMediaItem<T extends Record<string, any>>(item: T): T
   if (!item || typeof item !== 'object') return item;
 
   let changed = false;
-  const copy: Record<string, any> = { ...item };
-
-  if (typeof copy.localBlobUrl === 'string' && copy.localBlobUrl.startsWith('blob:')) {
-    delete copy.localBlobUrl;
-    changed = true;
-  }
-  if (typeof copy.playbackUrl === 'string' && copy.playbackUrl.startsWith('blob:')) {
-    if (copy.path) {
-      copy.playbackUrl = copy.path;
-    } else {
-      delete copy.playbackUrl;
+  let copy: Record<string, any> = item;
+  const ensureCopy = () => {
+    if (!changed) {
+      copy = { ...item };
+      changed = true;
     }
-    changed = true;
+    return copy;
+  };
+
+  if (typeof item.localBlobUrl === 'string' && item.localBlobUrl.startsWith('blob:')) {
+    delete ensureCopy().localBlobUrl;
   }
-  if ('nfoContent' in copy && copy.nfoContent !== undefined) {
-    delete copy.nfoContent;
-    changed = true;
+  if (typeof item.playbackUrl === 'string' && item.playbackUrl.startsWith('blob:')) {
+    const c = ensureCopy();
+    if (c.path) {
+      c.playbackUrl = c.path;
+    } else {
+      delete c.playbackUrl;
+    }
   }
-  if ('fileContent' in copy && copy.fileContent !== undefined) {
-    delete copy.fileContent;
-    changed = true;
+  if ('nfoContent' in item && item.nfoContent !== undefined) {
+    delete ensureCopy().nfoContent;
+  }
+  if ('fileContent' in item && item.fileContent !== undefined) {
+    delete ensureCopy().fileContent;
   }
 
   if (Array.isArray(copy.seasons)) {
@@ -162,8 +168,7 @@ export function compactVaultMediaItem<T extends Record<string, any>>(item: T): T
       return season;
     });
     if (seasonsChanged) {
-      copy.seasons = nextSeasons;
-      changed = true;
+      ensureCopy().seasons = nextSeasons;
     }
   }
 
@@ -184,8 +189,7 @@ export function compactVaultMediaItem<T extends Record<string, any>>(item: T): T
       return tr;
     });
     if (tracksChanged) {
-      copy.tracks = nextTracks;
-      changed = true;
+      ensureCopy().tracks = nextTracks;
     }
   }
 

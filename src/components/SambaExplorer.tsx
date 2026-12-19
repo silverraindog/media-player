@@ -578,51 +578,69 @@ export const SambaExplorer: React.FC<SambaExplorerProps> = ({
       }
     } else if (isSyncingRef.current && !isSyncing) {
       isSyncingRef.current = false;
-      
-      let totalFiles = 0;
-      let parsed = 0;
-      let missingMetadataCount = 0;
-      const missingItemsList: Array<{ name: string; path: string; reason: string }> = [];
 
-      const walk = (nodesList: SambaShareNode[]) => {
-        nodesList.forEach((n) => {
-          if (n.type === 'file') {
-            totalFiles++;
-            const isMedia = /\.(mp4|mkv|avi|mov|mp3|flac|m4a)$/i.test(n.name);
-            if (isMedia) {
-              const hasGoodMetadata = n.hasNfo || (n.matchedMedia && n.matchedMedia.overview && !n.matchedMedia.overview.includes('Catalog record') && !n.matchedMedia.overview.includes('placeholder') && !n.matchedMedia.posterUrl?.includes('unsplash.com'));
-              if (hasGoodMetadata) {
-                parsed++;
+      const timer = window.setTimeout(() => {
+        let totalFiles = 0;
+        let parsed = 0;
+        let missingMetadataCount = 0;
+        const missingItemsList: Array<{ name: string; path: string; reason: string }> = [];
+
+        const walk = (nodesList: SambaShareNode[]) => {
+          nodesList.forEach((n) => {
+            if (n.type === 'file') {
+              totalFiles++;
+              const isMedia = /\.(mp4|mkv|avi|mov|mp3|flac|m4a)$/i.test(n.name);
+              if (isMedia) {
+                const hasGoodMetadata =
+                  n.hasNfo ||
+                  (n.matchedMedia &&
+                    n.matchedMedia.overview &&
+                    !n.matchedMedia.overview.includes('Catalog record') &&
+                    !n.matchedMedia.overview.includes('placeholder') &&
+                    !n.matchedMedia.posterUrl?.includes('unsplash.com'));
+                if (hasGoodMetadata) {
+                  parsed++;
+                } else {
+                  missingMetadataCount++;
+                  if (missingItemsList.length < 500) {
+                    missingItemsList.push({
+                      name: n.name,
+                      path: n.path,
+                      reason: !n.hasNfo ? 'Missing NFO metadata' : 'Placeholder metadata / artwork',
+                    });
+                  }
+                }
               } else {
-                missingMetadataCount++;
-                missingItemsList.push({
-                  name: n.name,
-                  path: n.path,
-                  reason: !n.hasNfo ? 'Missing NFO metadata' : 'Placeholder metadata / artwork'
-                });
+                parsed++; // non-media asset parsed successfully
               }
-            } else {
-              parsed++; // non-media asset parsed successfully
             }
-          }
-          if (n.children) walk(n.children);
+            if (n.children) walk(n.children);
+          });
+        };
+        walk(sambaTree);
+
+        const syncErrors = syncLogs
+          .filter(
+            (log) =>
+              log.status === 'error' ||
+              log.type === 'error' ||
+              log.title.toLowerCase().includes('error') ||
+              log.details.toLowerCase().includes('error')
+          )
+          .map((log) => log.title || log.details || 'Unknown sync error');
+
+        setStatsData({
+          totalScanned: totalFiles,
+          parsedSuccessfully: parsed,
+          missingMetadata: missingMetadataCount,
+          errorsCount: syncErrors.length,
+          errorList: syncErrors,
+          missingMetadataItems: missingItemsList,
         });
-      };
-      walk(sambaTree);
+        setShowStatsOverlay(true);
+      }, 0);
 
-      const syncErrors = syncLogs
-        .filter((log) => log.status === 'error' || log.type === 'error' || log.title.toLowerCase().includes('error') || log.details.toLowerCase().includes('error'))
-        .map((log) => log.title || log.details || 'Unknown sync error');
-
-      setStatsData({
-        totalScanned: totalFiles,
-        parsedSuccessfully: parsed,
-        missingMetadata: missingMetadataCount,
-        errorsCount: syncErrors.length,
-        errorList: syncErrors,
-        missingMetadataItems: missingItemsList,
-      });
-      setShowStatsOverlay(true);
+      return () => window.clearTimeout(timer);
     }
   }, [isSyncing, sambaTree, syncLogs]);
 

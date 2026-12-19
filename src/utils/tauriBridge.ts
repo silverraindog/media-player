@@ -506,45 +506,53 @@ export function logDirectoryTraversalDiagnostics(
     isExactly25Files,
   };
 
-  // Structured Console Diagnostic Groups
-  console.group(`🔍 [${scannerName}] Deep-Dive Samba Scan Diagnostics | Root: "${rootPath}"`);
-  console.info(
-    `📊 [${scannerName}] Summary: Discovered ${totalFiles} file(s) across ${visitedDirectories.length} directory node(s) ` +
-      `(Max Depth: ${maxDepthReached}${durationMs ? ` in ${(durationMs / 1000).toFixed(2)}s` : ''}).`
-  );
-
-  console.groupCollapsed(`📁 [${scannerName}] Folder Depth Tree & File Counts (${visitedDirectories.length} nodes)`);
-  visitedDirectories.forEach((dir) => {
-    const indent = '  '.repeat(dir.depth);
-    const extList = Object.entries(dir.extensions)
-      .map(([ext, count]) => `${count} .${ext}`)
-      .join(', ');
-    console.log(
-      `${indent}📂 [Depth ${dir.depth}] "${dir.dirPath}" ➔ Direct Files: ${dir.directFiles} (Subtree Total: ${dir.totalSubtreeFiles})${extList ? ` [${extList}]` : ''}${dir.sampleFiles.length > 0 ? ` (e.g. ${dir.sampleFiles.slice(0, 2).join(', ')})` : ''}`
+  // Structured Console Diagnostic Summary (cap per-directory logging so large scans never stall the browser)
+  if (visitedDirectories.length <= 40) {
+    console.group(`🔍 [${scannerName}] Deep-Dive Samba Scan Diagnostics | Root: "${rootPath}"`);
+    console.info(
+      `📊 [${scannerName}] Summary: Discovered ${totalFiles} file(s) across ${visitedDirectories.length} directory node(s) ` +
+        `(Max Depth: ${maxDepthReached}${durationMs ? ` in ${(durationMs / 1000).toFixed(2)}s` : ''}).`
     );
-  });
-  console.groupEnd();
-
-  console.groupCollapsed(`📈 [${scannerName}] Depth Histogram & Extension Breakdown`);
-  console.table(
-    Object.entries(depthHistogram).map(([depth, stats]) => ({
-      Depth: Number(depth),
-      Directories: stats.directories,
-      'Direct Files': stats.files,
-    }))
-  );
-  console.log(`📦 Extension Breakdown:`, extensionSummary);
-  console.groupEnd();
-
-  if (potentialBarriers.length > 0) {
-    console.group(`⚠️ [${scannerName}] Potential Sync Barriers & Bottlenecks (${potentialBarriers.length})`);
-    potentialBarriers.forEach((barrier, idx) => {
-      console.warn(`[Barrier ${idx + 1}] ${barrier}`);
+    console.groupCollapsed(`📁 [${scannerName}] Folder Depth Tree & File Counts (${visitedDirectories.length} nodes)`);
+    visitedDirectories.forEach((dir) => {
+      const indent = '  '.repeat(dir.depth);
+      const extList = Object.entries(dir.extensions)
+        .map(([ext, count]) => `${count} .${ext}`)
+        .join(', ');
+      console.log(
+        `${indent}📂 [Depth ${dir.depth}] "${dir.dirPath}" ➔ Direct Files: ${dir.directFiles} (Subtree Total: ${dir.totalSubtreeFiles})${extList ? ` [${extList}]` : ''}${dir.sampleFiles.length > 0 ? ` (e.g. ${dir.sampleFiles.slice(0, 2).join(', ')})` : ''}`
+      );
     });
     console.groupEnd();
+    console.groupCollapsed(`📈 [${scannerName}] Depth Histogram & Extension Breakdown`);
+    console.table(
+      Object.entries(depthHistogram).map(([depth, stats]) => ({
+        Depth: Number(depth),
+        Directories: stats.directories,
+        'Direct Files': stats.files,
+      }))
+    );
+    console.log(`📦 Extension Breakdown:`, extensionSummary);
+    console.groupEnd();
+    if (potentialBarriers.length > 0) {
+      console.group(`⚠️ [${scannerName}] Potential Sync Barriers & Bottlenecks (${potentialBarriers.length})`);
+      potentialBarriers.forEach((barrier, idx) => {
+        console.warn(`[Barrier ${idx + 1}] ${barrier}`);
+      });
+      console.groupEnd();
+    }
+    console.groupEnd();
+  } else {
+    console.info(
+      `📊 [${scannerName}] Summary: Discovered ${totalFiles} file(s) across ${visitedDirectories.length} directory node(s) ` +
+        `(Max Depth: ${maxDepthReached}${durationMs ? ` in ${(durationMs / 1000).toFixed(2)}s` : ''}).`
+    );
+    if (potentialBarriers.length > 0) {
+      potentialBarriers.forEach((barrier, idx) => {
+        console.warn(`[${scannerName} Barrier ${idx + 1}] ${barrier}`);
+      });
+    }
   }
-
-  console.groupEnd();
 
   return report;
 }
@@ -744,6 +752,7 @@ export const performFastScan = async (
       const streamedItems = new Map<string, ScannedShareItem>();
 
       if (onProgress) {
+        let lastProgressEmitAt = 0;
         unlistenFn = await listen<any>('scan-progress', (event) => {
           if (event && event.payload) {
             streamedEventCount++;
@@ -763,23 +772,11 @@ export const performFastScan = async (
                 size_str: item.size_str ?? item.sizeStr ?? `${Math.round(size / (1024 * 1024))} MB`,
               });
             }
-            if (file) {
-              const clean = file.replace(/^[/\\]+/g, '').replace(/\\/g, '/');
-              const parts = clean.split('/').filter(Boolean);
-              const dir = parts.length > 1 ? parts.slice(0, -1).join('/') : resolvedTarget;
-              const depth = parts.length > 1 ? parts.length - 1 : 0;
-              const fullPath = event.payload.current_path ?? event.payload.currentPath ?? `${resolvedTarget}/${clean}`;
-              logger.info(`[Scanner] Traversing: "${fullPath}" (Item #${count})`, 'Scanner');
-              console.log(
-                `[performFastScan:StreamEvent #${streamedEventCount}] Visited dir: "${dir}" | Depth: ${depth} | Discovered items: ${count} | Item: "${file}"`
-              );
-              if (count === 25) {
-                console.log(
-                  `[recursive_limit] Stream reached item #25 boundary. Continuing traversal to audit items #26+...`
-                );
-              }
+            const now = performance.now();
+            if (now - lastProgressEmitAt >= 120) {
+              lastProgressEmitAt = now;
+              onProgress(count, file);
             }
-            onProgress(count, file);
           }
         });
       }
@@ -918,16 +915,16 @@ export const performFastScan = async (
           console.groupEnd();
         }
 
-        if (onProgress) {
-          normalizedItems.forEach((item: any, idx: number) => {
-            if (!item.is_dir) {
-              const clean = (item.rel_path || '').replace(/^[/\\]+/g, '').replace(/\\/g, '/');
-              const parts = clean.split('/').filter(Boolean);
-              const dir = parts.length > 1 ? parts.slice(0, -1).join('/') : rootPath;
-              const depth = parts.length > 1 ? parts.length - 1 : 0;
-              onProgress(idx + 1, item.rel_path);
+        if (onProgress && normalizedItems.length > 0) {
+          let lastFileRel = '';
+          let fileCount = 0;
+          for (let idx = 0; idx < normalizedItems.length; idx++) {
+            if (!normalizedItems[idx].is_dir) {
+              fileCount++;
+              lastFileRel = normalizedItems[idx].rel_path || '';
             }
-          });
+          }
+          onProgress(fileCount || normalizedItems.length, lastFileRel);
         }
 
         console.log(

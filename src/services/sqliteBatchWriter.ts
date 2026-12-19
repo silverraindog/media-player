@@ -21,7 +21,8 @@ export interface SqliteQueueStatus {
 const CACHE_STORAGE_KEY = 'sambavault_sqlite_persistent_cache_v2';
 const BATCH_INTERVAL_SECONDS = 30;
 const MAX_CACHE_ENTRIES = 1000;
-const CACHE_SAVE_DEBOUNCE_MS = 1200;
+const MAX_LOCALSTORAGE_CACHE_ENTRIES = 400;
+const CACHE_SAVE_DEBOUNCE_MS = 2500;
 
 class SqliteBatchWriterService {
   private queue: Map<string, QueuedMediaItem> = new Map();
@@ -142,7 +143,11 @@ class SqliteBatchWriterService {
     if (typeof window === 'undefined') return;
     try {
       const items = Array.from(this.cache.values());
-      localStorage.setItem(CACHE_STORAGE_KEY, JSON.stringify(items));
+      const toPersist =
+        items.length > MAX_LOCALSTORAGE_CACHE_ENTRIES
+          ? items.slice(items.length - MAX_LOCALSTORAGE_CACHE_ENTRIES)
+          : items;
+      localStorage.setItem(CACHE_STORAGE_KEY, JSON.stringify(toPersist));
     } catch (e) {
       console.warn('Failed to write persistent SQLite cache to localStorage:', e);
     }

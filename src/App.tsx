@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo, useReducer, useRef, Suspense, lazy } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useReducer, useRef, Suspense, lazy, startTransition } from 'react';
 import {
   AppTab,
   ClassifierSettings,
@@ -679,6 +679,11 @@ export default function App() {
       const writeLib = () => {
         try {
           if (lastSavedLocalMediaRef.current === mediaLibrary) return;
+          // Huge libraries are already persisted via /api/vault/state; avoid multi-MB synchronous localStorage stalls
+          if (mediaLibrary.length > 2000) {
+            lastSavedLocalMediaRef.current = mediaLibrary;
+            return;
+          }
           localStorage.setItem(
             'sambavault_media_library_v2',
             JSON.stringify(mediaLibrary.map((item) => compactVaultMediaItem(item)))
@@ -687,11 +692,11 @@ export default function App() {
         } catch {}
       };
       if (typeof window !== 'undefined' && 'requestIdleCallback' in window) {
-        idleHandle = (window as any).requestIdleCallback(writeLib, { timeout: 2000 });
+        idleHandle = (window as any).requestIdleCallback(writeLib, { timeout: 3000 });
       } else {
         writeLib();
       }
-    }, 1000);
+    }, 2500);
     return () => {
       window.clearTimeout(timer);
       if (idleHandle !== null && typeof window !== 'undefined' && 'cancelIdleCallback' in window) {
@@ -714,16 +719,30 @@ export default function App() {
       const writeTree = () => {
         try {
           if (lastSavedLocalTreeRef.current === sambaTree) return;
+          // Count nodes with a quick capped stack walk; skip synchronous localStorage JSON.stringify for huge trees
+          let nodeCount = 0;
+          const stack: SambaShareNode[] = [...sambaTree];
+          while (stack.length > 0 && nodeCount <= 2500) {
+            const n = stack.pop()!;
+            nodeCount++;
+            if (Array.isArray(n.children)) {
+              for (let i = 0; i < n.children.length; i++) stack.push(n.children[i]);
+            }
+          }
+          if (nodeCount > 2500) {
+            lastSavedLocalTreeRef.current = sambaTree;
+            return;
+          }
           localStorage.setItem('samba_vault_tree', JSON.stringify(sambaTree));
           lastSavedLocalTreeRef.current = sambaTree;
         } catch {}
       };
       if (typeof window !== 'undefined' && 'requestIdleCallback' in window) {
-        idleHandle = (window as any).requestIdleCallback(writeTree, { timeout: 2000 });
+        idleHandle = (window as any).requestIdleCallback(writeTree, { timeout: 3000 });
       } else {
         writeTree();
       }
-    }, 1000);
+    }, 2500);
     return () => {
       window.clearTimeout(timer);
       if (idleHandle !== null && typeof window !== 'undefined' && 'cancelIdleCallback' in window) {
@@ -877,7 +896,7 @@ export default function App() {
     const handleBeforeExitFlush = () => {
       if (!hasHydratedRef.current || !latestVaultPayloadRef.current) return;
       const payload = latestVaultPayloadRef.current;
-      if (lastSavedLocalMediaRef.current !== payload.mediaLibrary) {
+      if (lastSavedLocalMediaRef.current !== payload.mediaLibrary && (payload.mediaLibrary?.length || 0) <= 2000) {
         try {
           localStorage.setItem('sambavault_media_library_v2', JSON.stringify(payload.mediaLibrary || []));
           lastSavedLocalMediaRef.current = payload.mediaLibrary;
@@ -1300,9 +1319,13 @@ export default function App() {
 
       try {
         const startedAt = Date.now();
+        let lastScanProgressAt = 0;
         let scanResult = await performFastScan(
           rootTarget,
           (scannedCount, currentFile) => {
+            const now = performance.now();
+            if (now - lastScanProgressAt < 120) return;
+            lastScanProgressAt = now;
             setSyncProgress((prev) => ({
               ...prev,
               phase: 'scanning',
@@ -1401,7 +1424,9 @@ export default function App() {
 
         const normalizedTree = normalizeFranchiseHierarchy(roots);
         if (!customPath || normalizedTree.length > 0) {
-          setSambaTree(normalizedTree);
+          startTransition(() => {
+            setSambaTree(normalizedTree);
+          });
         }
 
         setSyncProgress((prev) => ({
@@ -1413,11 +1438,20 @@ export default function App() {
           phaseDescription: 'Indexing discovered media & collections...',
         }));
 
+        // Let the browser paint before starting extraction over large trees
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+        let lastWorkerProgressAt = 0;
         const extracted = await extractAllMediaFromSambaTreeAsync(
           normalizedTree,
           currentMediaExtensionConfig,
           30,
           (poolProgress) => {
+            const now = performance.now();
+            const isDone =
+              poolProgress.totalChunks > 0 && poolProgress.completedChunks >= poolProgress.totalChunks;
+            if (!isDone && now - lastWorkerProgressAt < 120) return;
+            lastWorkerProgressAt = now;
             const pct =
               poolProgress.totalChunks > 0
                 ? 70 + Math.round((poolProgress.completedChunks / poolProgress.totalChunks) * 28)
@@ -1433,7 +1467,10 @@ export default function App() {
           }
         );
         if (extracted.length > 0) {
-          upsertMediaItems(extracted);
+          await new Promise<void>((resolve) => setTimeout(resolve, 0));
+          startTransition(() => {
+            upsertMediaItems(extracted);
+          });
         }
 
         const fileCount = rawItems.filter((i) => !i.is_dir).length;

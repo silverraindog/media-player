@@ -612,8 +612,12 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
 
   const sourceUncatList = showAllLibraryInUncat ? mediaLibrary : incompleteItems;
 
+  const mediaLibraryRef = useRef(mediaLibrary);
+  mediaLibraryRef.current = mediaLibrary;
+  const mediaLibraryLength = mediaLibrary.length;
+
   // Non-blocking chunked scan of sambaTree scoped to uncategorized tab to prevent freezing search tab.
-  // Skips re-scanning mid-batch and clears retained node references when modal closes.
+  // Re-runs only when tree or library size changes (not on every metadata edit) and skips mid-batch.
   useEffect(() => {
     if (!isOpen || activeTabFilter !== 'uncategorized' || !Array.isArray(sambaTree) || sambaTree.length === 0) {
       if (!isOpen) {
@@ -629,20 +633,20 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
 
     const controller = new AbortController();
     const timer = window.setTimeout(() => {
-      findUnimportedUnsortedNodesAsync(sambaTree, mediaLibrary, undefined, controller.signal)
+      findUnimportedUnsortedNodesAsync(sambaTree, mediaLibraryRef.current, undefined, controller.signal)
         .then((result) => {
           if (!controller.signal.aborted) {
             setUnimportedUnsorted(result);
           }
         })
         .catch(() => null);
-    }, 400);
+    }, 600);
 
     return () => {
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [isOpen, activeTabFilter, sambaTree, mediaLibrary, batchProcessing]);
+  }, [isOpen, activeTabFilter, sambaTree, mediaLibraryLength, batchProcessing]);
 
   // Abort any in-flight search or batch categorization when modal closes
   useEffect(() => {
@@ -909,18 +913,23 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
     let completedCount = 0;
     let successCount = 0;
     let failedCount = 0;
+    let lastFlushAt = Date.now();
+    let lastProgressUpdateAt = 0;
     const pendingSaves: MediaMetadata[] = [];
-    const FLUSH_CHUNK_SIZE = 10;
+    const FLUSH_CHUNK_SIZE = 35;
     const CONCURRENCY = 3;
 
     const flushPendingSaves = () => {
       if (pendingSaves.length === 0) return;
       const chunk = pendingSaves.splice(0, pendingSaves.length);
-      if (onImportMediaBatch) {
-        onImportMediaBatch(chunk);
-      } else {
-        chunk.forEach((m) => onSaveCategorizedMedia(m));
-      }
+      lastFlushAt = Date.now();
+      React.startTransition(() => {
+        if (onImportMediaBatch) {
+          onImportMediaBatch(chunk);
+        } else {
+          chunk.forEach((m) => onSaveCategorizedMedia(m));
+        }
+      });
     };
 
     const processItem = async (item: MediaMetadata) => {
@@ -976,7 +985,7 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
             status: 'categorized',
           });
           successCount++;
-          if (pendingSaves.length >= FLUSH_CHUNK_SIZE) {
+          if (pendingSaves.length >= FLUSH_CHUNK_SIZE || Date.now() - lastFlushAt >= 1500) {
             flushPendingSaves();
           }
         } else {
@@ -998,7 +1007,11 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
       } finally {
         completedCount++;
         if (!batchAbort.signal.aborted) {
-          setBatchProgress({ current: completedCount, total: targetSnapshot.length });
+          const now = performance.now();
+          if (completedCount >= targetSnapshot.length || now - lastProgressUpdateAt >= 150) {
+            lastProgressUpdateAt = now;
+            setBatchProgress({ current: completedCount, total: targetSnapshot.length });
+          }
         }
         // Yield to the browser frame budget to prevent UI freezes
         await new Promise((resolve) => setTimeout(resolve, 20));

@@ -98,6 +98,8 @@ class BackgroundSyncService {
   private lastDiscoveredCount = 0;
   private totalDiscoveredInSession = 0;
   private lastSeedSignature = '';
+  private pendingSeedTimer: ReturnType<typeof setTimeout> | null = null;
+  private seedGeneration = 0;
 
   public isSupported(): boolean {
     return typeof window !== 'undefined' && typeof Worker !== 'undefined';
@@ -172,9 +174,28 @@ class BackgroundSyncService {
     if (!replace && signature === this.lastSeedSignature) return;
     this.lastSeedSignature = signature;
 
-    const paths = collectKnownPaths(sambaTree, mediaLibrary);
-    if (paths.length === 0 && !replace) return;
-    this.post({ type: 'SEED_KNOWN_PATHS', paths, replace });
+    if (this.pendingSeedTimer) {
+      clearTimeout(this.pendingSeedTimer);
+      this.pendingSeedTimer = null;
+    }
+    const gen = ++this.seedGeneration;
+
+    // Defer tree walk off the immediate post-sync frame
+    this.pendingSeedTimer = setTimeout(() => {
+      this.pendingSeedTimer = null;
+      if (!this.worker || gen !== this.seedGeneration) return;
+      const run = () => {
+        if (!this.worker || gen !== this.seedGeneration) return;
+        const paths = collectKnownPaths(sambaTree, mediaLibrary);
+        if (paths.length === 0 && !replace) return;
+        this.post({ type: 'SEED_KNOWN_PATHS', paths, replace });
+      };
+      if (typeof window !== 'undefined' && 'requestIdleCallback' in window) {
+        (window as any).requestIdleCallback(run, { timeout: 2500 });
+      } else {
+        run();
+      }
+    }, replace ? 0 : 1200);
   }
 
   public triggerCheckNow(): void {
@@ -183,6 +204,11 @@ class BackgroundSyncService {
   }
 
   public stop(): void {
+    this.seedGeneration++;
+    if (this.pendingSeedTimer) {
+      clearTimeout(this.pendingSeedTimer);
+      this.pendingSeedTimer = null;
+    }
     this.detachVisibilityListener();
     if (this.worker) {
       try {

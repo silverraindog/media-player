@@ -106,14 +106,24 @@ export const KNOWN_FRANCHISES_MAP: Record<string, { franchiseName: string; defau
  * 3. Each series title contains its nested seasons ('Season 01', 'Season 02', 'Specials & Extras')
  *    rather than having flat disparate folders like 'Franchises/Battlestar Galactica/Extras/4'.
  */
+const normalizedHierarchyCache = new WeakMap<SambaShareNode[], SambaShareNode[]>();
+
 export function normalizeFranchiseHierarchy(nodes: SambaShareNode[]): SambaShareNode[] {
-  return nodes.map((rootNode) => {
+  if (!Array.isArray(nodes) || nodes.length === 0) return nodes;
+  const cached = normalizedHierarchyCache.get(nodes);
+  if (cached) return cached;
+
+  const result = nodes.map((rootNode) => {
     // If not the Franchises root folder, traverse its children recursively
     if (rootNode.name.toLowerCase() !== 'franchises' && rootNode.name.toLowerCase() !== 'franchise') {
       if (rootNode.children && rootNode.children.length > 0) {
+        const nextChildren = normalizeFranchiseHierarchy(rootNode.children);
+        if (nextChildren === rootNode.children) {
+          return rootNode;
+        }
         return {
           ...rootNode,
-          children: normalizeFranchiseHierarchy(rootNode.children),
+          children: nextChildren,
         };
       }
       return rootNode;
@@ -368,6 +378,10 @@ export function normalizeFranchiseHierarchy(nodes: SambaShareNode[]): SambaShare
       children: normalizedFranchiseFolders,
     };
   });
+
+  normalizedHierarchyCache.set(nodes, result);
+  normalizedHierarchyCache.set(result, result);
+  return result;
 }
 
 /**

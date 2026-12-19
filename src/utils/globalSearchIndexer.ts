@@ -157,6 +157,7 @@ class GlobalSearchIndexerService {
 
   private listeners: Set<() => void> = new Set();
   private backgroundTaskTimer: any = null;
+  private indexingGeneration = 0;
   private lastIndexedLibraryRef: MediaMetadata[] | null = null;
   private lastIndexedTreeRef: SambaShareNode[] | null = null;
   private searchCache = new Map<string, { suggestions: SmartSearchSuggestion[]; bestMatch: MediaMetadata | null }>();
@@ -200,54 +201,80 @@ class GlobalSearchIndexerService {
 
     if (this.backgroundTaskTimer) clearTimeout(this.backgroundTaskTimer);
     this.telemetry.status = 'indexing';
+    const generation = ++this.indexingGeneration;
 
     const runIdle = () => {
+      if (generation !== this.indexingGeneration) return;
       this.lastIndexedLibraryRef = mediaLibrary;
       this.lastIndexedTreeRef = sambaTree;
-      this.runIndexingPass(mediaLibrary, sambaTree);
+      void this.runIndexingPass(mediaLibrary, sambaTree, generation);
     };
 
     if (typeof window !== 'undefined' && 'requestIdleCallback' in window) {
       this.backgroundTaskTimer = setTimeout(() => {
-        (window as any).requestIdleCallback(runIdle, { timeout: 1500 });
-      }, 350);
+        (window as any).requestIdleCallback(runIdle, { timeout: 2000 });
+      }, 600);
     } else {
-      this.backgroundTaskTimer = setTimeout(runIdle, 500);
+      this.backgroundTaskTimer = setTimeout(runIdle, 600);
     }
   }
 
-  private runIndexingPass(mediaLibrary: MediaMetadata[], sambaTree: SambaShareNode[]) {
+  private async runIndexingPass(
+    mediaLibrary: MediaMetadata[],
+    sambaTree: SambaShareNode[],
+    generation: number
+  ) {
     const startTime = performance.now();
     const nextIndexedMap = new Map<string, MediaMetadata>();
+    const CHUNK_SIZE = 350;
+    let ops = 0;
 
-    // 1. Index media library
-    for (const item of mediaLibrary) {
+    const yieldToEventLoop = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+    // 1. Index media library in non-blocking chunks
+    for (let i = 0; i < mediaLibrary.length; i++) {
+      if (generation !== this.indexingGeneration) return;
+      const item = mediaLibrary[i];
       if (!item || !item.title) continue;
       nextIndexedMap.set(item.title.toLowerCase(), item);
       if (item.originalTitle) {
         nextIndexedMap.set(item.originalTitle.toLowerCase(), item);
       }
+      if (++ops >= CHUNK_SIZE) {
+        ops = 0;
+        await yieldToEventLoop();
+      }
     }
 
     // 2. Index curated database
     for (const item of CURATED_MEDIA_DATABASE) {
-      if (!nextIndexedMap.has(item.title.toLowerCase())) {
-        nextIndexedMap.set(item.title.toLowerCase(), item);
+      if (generation !== this.indexingGeneration) return;
+      const lower = item.title.toLowerCase();
+      if (!nextIndexedMap.has(lower)) {
+        nextIndexedMap.set(lower, item);
       }
     }
 
-    // 3. Index Samba Tree nodes
-    const traverse = (nodes: SambaShareNode[]) => {
-      for (const node of nodes) {
-        if (node.matchedMedia?.title) {
-          nextIndexedMap.set(node.matchedMedia.title.toLowerCase(), node.matchedMedia);
-        }
-        if (node.children) {
-          traverse(node.children);
+    // 3. Index Samba Tree nodes iteratively in non-blocking chunks
+    const stack: SambaShareNode[] = [...(sambaTree || [])];
+    while (stack.length > 0) {
+      if (generation !== this.indexingGeneration) return;
+      const node = stack.pop()!;
+      if (node.matchedMedia?.title) {
+        nextIndexedMap.set(node.matchedMedia.title.toLowerCase(), node.matchedMedia);
+      }
+      if (Array.isArray(node.children) && node.children.length > 0) {
+        for (let i = 0; i < node.children.length; i++) {
+          stack.push(node.children[i]);
         }
       }
-    };
-    traverse(sambaTree);
+      if (++ops >= CHUNK_SIZE) {
+        ops = 0;
+        await yieldToEventLoop();
+      }
+    }
+
+    if (generation !== this.indexingGeneration) return;
 
     this.indexedItemsMap = nextIndexedMap;
     this.searchCache.clear();
@@ -306,13 +333,41 @@ class GlobalSearchIndexerService {
       });
     }
 
-    // 2. Check Local / Curated Index with fuzzy scoring
-    for (const [key, media] of this.indexedItemsMap.entries()) {
-      const sim = calculateSimilarity(normalized, key);
-      if (sim > 0.55) {
+    // 2. Check Local / Curated Index: fast substring/prefix pass first, bounded fuzzy Levenshtein only when needed
+    const normLen = normalized.length;
+    const fuzzyCandidates: Array<[string, MediaMetadata]> = [];
+    let directHits = 0;
+
+    for (const entry of this.indexedItemsMap.entries()) {
+      const [key, media] = entry;
+      if (key === normalized) {
         const titleLower = media.title.toLowerCase();
         if (!seenTitles.has(titleLower)) {
           seenTitles.add(titleLower);
+          directHits++;
+          suggestions.push({
+            id: `suggestion-local-${media.id}`,
+            title: media.title,
+            originalTitle: media.originalTitle,
+            year: media.year,
+            type: media.type,
+            confidence: 100,
+            source: 'Encyclopedic Vault',
+            overview: media.overview,
+            posterUrl: media.posterUrl,
+            genres: media.genres,
+            rating: media.rating,
+            preloadedMetadata: media,
+          });
+        }
+      } else if (normLen >= 2 && (key.includes(normalized) || (key.length >= 2 && normalized.includes(key)))) {
+        const titleLower = media.title.toLowerCase();
+        if (!seenTitles.has(titleLower)) {
+          seenTitles.add(titleLower);
+          directHits++;
+          const longerLen = Math.max(normLen, key.length);
+          const shorterLen = Math.min(normLen, key.length);
+          const sim = Math.min(1.0, 0.7 + (shorterLen / longerLen) * 0.3);
           suggestions.push({
             id: `suggestion-local-${media.id}`,
             title: media.title,
@@ -327,6 +382,42 @@ class GlobalSearchIndexerService {
             rating: media.rating,
             preloadedMetadata: media,
           });
+        }
+      } else if (
+        directHits < 5 &&
+        normLen >= 3 &&
+        normLen <= 40 &&
+        fuzzyCandidates.length < 300 &&
+        Math.min(normLen, key.length) / Math.max(normLen, key.length) > 0.55
+      ) {
+        fuzzyCandidates.push(entry);
+      }
+      if (directHits >= 10) break;
+    }
+
+    if (directHits < 5 && fuzzyCandidates.length > 0) {
+      for (let i = 0; i < fuzzyCandidates.length; i++) {
+        const [key, media] = fuzzyCandidates[i];
+        const sim = calculateSimilarity(normalized, key);
+        if (sim > 0.55) {
+          const titleLower = media.title.toLowerCase();
+          if (!seenTitles.has(titleLower)) {
+            seenTitles.add(titleLower);
+            suggestions.push({
+              id: `suggestion-local-${media.id}`,
+              title: media.title,
+              originalTitle: media.originalTitle,
+              year: media.year,
+              type: media.type,
+              confidence: Math.round(sim * 100),
+              source: 'Encyclopedic Vault',
+              overview: media.overview,
+              posterUrl: media.posterUrl,
+              genres: media.genres,
+              rating: media.rating,
+              preloadedMetadata: media,
+            });
+          }
         }
       }
     }

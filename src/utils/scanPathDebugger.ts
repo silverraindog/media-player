@@ -85,20 +85,31 @@ let inMemoryHistory: ScanDiscoveredPathRecord[] = (() => {
   }
 })();
 
+const MAX_HISTORY_ENTRIES = 500;
 const listeners = new Set<(history: ScanDiscoveredPathRecord[]) => void>();
+let persistHistoryTimer: ReturnType<typeof setTimeout> | null = null;
 
-function notifyListeners() {
-  const snapshot = [...inMemoryHistory];
-  listeners.forEach((fn) => {
-    try {
-      fn(snapshot);
-    } catch (_) {}
-  });
-  if (typeof window !== 'undefined' && window.localStorage) {
+function schedulePersistHistory() {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  if (persistHistoryTimer) return;
+  persistHistoryTimer = setTimeout(() => {
+    persistHistoryTimer = null;
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(inMemoryHistory.slice(0, 150)));
     } catch (_) {}
+  }, 1200);
+}
+
+function notifyListeners() {
+  if (listeners.size > 0) {
+    const snapshot = [...inMemoryHistory];
+    listeners.forEach((fn) => {
+      try {
+        fn(snapshot);
+      } catch (_) {}
+    });
   }
+  schedulePersistHistory();
 }
 
 export function recordScanDiscoveredPath(item: {
@@ -126,8 +137,8 @@ export function recordScanDiscoveredPath(item: {
   };
 
   inMemoryHistory.unshift(record);
-  if (inMemoryHistory.length > 500) {
-    inMemoryHistory = inMemoryHistory.slice(0, 500);
+  if (inMemoryHistory.length > MAX_HISTORY_ENTRIES) {
+    inMemoryHistory = inMemoryHistory.slice(0, MAX_HISTORY_ENTRIES);
   }
 
   notifyListeners();
@@ -146,13 +157,16 @@ export function recordScanBatchDiscovered(
 ) {
   if (!items || items.length === 0) return;
 
+  // Only inspect up to MAX_HISTORY_ENTRIES items so massive scans never stall the main thread or overflow unshift()
+  const subset = items.length > MAX_HISTORY_ENTRIES ? items.slice(items.length - MAX_HISTORY_ENTRIES) : items;
+  const nowTs = Date.now();
   const now = new Date().toLocaleTimeString();
-  const newRecords: ScanDiscoveredPathRecord[] = items.map((item, idx) => {
+  const newRecords: ScanDiscoveredPathRecord[] = subset.map((item, idx) => {
     const { hasAnomaly, reasons } = detectPathAnomalies(item.rawPath, item.resolvedAbsolutePath);
     const sanitized = item.sanitizedRelativePath || sanitizeSambaPath(item.rawPath);
 
     return {
-      id: `scan-dbg-${Date.now()}-${idx}-${Math.random().toString(36).substring(2, 6)}`,
+      id: `scan-dbg-${nowTs}-${idx}-${Math.random().toString(36).substring(2, 6)}`,
       source: item.source,
       rawPath: item.rawPath,
       resolvedAbsolutePath: item.resolvedAbsolutePath,
@@ -165,10 +179,7 @@ export function recordScanBatchDiscovered(
     };
   });
 
-  inMemoryHistory.unshift(...newRecords);
-  if (inMemoryHistory.length > 500) {
-    inMemoryHistory = inMemoryHistory.slice(0, 500);
-  }
+  inMemoryHistory = [...newRecords, ...inMemoryHistory].slice(0, MAX_HISTORY_ENTRIES);
 
   notifyListeners();
 }

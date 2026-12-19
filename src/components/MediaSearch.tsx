@@ -1305,13 +1305,24 @@ export const MediaSearch: React.FC<MediaSearchProps> = React.memo(({
     setBatchCategorizeSuccess(null);
 
     try {
-      let libraryToCategorize = mediaLibrary;
+      const libraryToCategorize = mediaLibrary;
       if (libraryToCategorize.length === 0) {
         setIsBatchCategorizing(false);
         return;
       }
 
       const titles = libraryToCategorize.map((m) => ({ title: m.title, type: m.type }));
+      const flushChunkItems = (pending: MediaMetadata[]) => {
+        if (pending.length === 0) return;
+        const chunk = pending.splice(0, pending.length);
+        React.startTransition(() => {
+          if (onImportMediaBatch) {
+            onImportMediaBatch(chunk);
+          } else if (onSaveCategorizedMedia) {
+            chunk.forEach((item) => onSaveCategorizedMedia(item));
+          }
+        });
+      };
 
       // Attempt Batch API
       const res = await fetch('/api/metadata/batch-categorize', {
@@ -1326,16 +1337,8 @@ export const MediaSearch: React.FC<MediaSearchProps> = React.memo(({
       if (contentType.includes('text/html') || !res.ok) {
         console.warn('[MediaSearch] Batch API failed or returned HTML. Engaging individual resolution fallback.');
         let successCount = 0;
+        let lastFlushAt = Date.now();
         const pendingFallbackBatch: MediaMetadata[] = [];
-        const flushFallback = () => {
-          if (pendingFallbackBatch.length === 0) return;
-          const chunk = pendingFallbackBatch.splice(0, pendingFallbackBatch.length);
-          if (onImportMediaBatch) {
-            onImportMediaBatch(chunk);
-          } else if (onSaveCategorizedMedia) {
-            chunk.forEach((item) => onSaveCategorizedMedia(item));
-          }
-        };
 
         // Loop through and resolve one by one with the resilient knowledge engine
         for (const item of mediaLibrary) {
@@ -1350,16 +1353,17 @@ export const MediaSearch: React.FC<MediaSearchProps> = React.memo(({
                 status: 'categorized',
               });
               successCount++;
-              if (pendingFallbackBatch.length >= 10) {
-                flushFallback();
+              if (pendingFallbackBatch.length >= 40 || Date.now() - lastFlushAt >= 1500) {
+                lastFlushAt = Date.now();
+                flushChunkItems(pendingFallbackBatch);
               }
             }
           } catch (itemErr) {
             console.warn(`Failed to resolve ${item.title} during fallback:`, itemErr);
           }
-          await new Promise((r) => setTimeout(r, 16));
+          await new Promise((r) => setTimeout(r, 20));
         }
-        flushFallback();
+        flushChunkItems(pendingFallbackBatch);
 
         setBatchCategorizeSuccess(`Resilient Fallback: Categorized ${successCount} items!`);
         setTimeout(() => setBatchCategorizeSuccess(null), 4000);
@@ -1368,11 +1372,21 @@ export const MediaSearch: React.FC<MediaSearchProps> = React.memo(({
 
       const data = await res.json();
       if (data.success && Array.isArray(data.results)) {
+        // O(N) lookup map instead of O(N^2) mediaLibrary.find() inside the loop
+        const mediaByTitleLower = new Map<string, MediaMetadata>();
+        for (let i = 0; i < mediaLibrary.length; i++) {
+          const m = mediaLibrary[i];
+          const key = (m.title || '').toLowerCase();
+          if (key && !mediaByTitleLower.has(key)) {
+            mediaByTitleLower.set(key, m);
+          }
+        }
+
         const updatedItems: MediaMetadata[] = [];
-        data.results.forEach((resItem: any) => {
-          const match = mediaLibrary.find(
-            (m) => m.title.toLowerCase() === (resItem.originalInput || resItem.title || '').toLowerCase()
-          );
+        for (let i = 0; i < data.results.length; i++) {
+          const resItem = data.results[i];
+          const matchKey = (resItem.originalInput || resItem.title || '').toLowerCase();
+          const match = mediaByTitleLower.get(matchKey);
           if (match) {
             updatedItems.push({
               ...match,
@@ -1384,13 +1398,15 @@ export const MediaSearch: React.FC<MediaSearchProps> = React.memo(({
               status: 'categorized',
             });
           }
-        });
+        }
         if (updatedItems.length > 0) {
-          if (onImportMediaBatch) {
-            onImportMediaBatch(updatedItems);
-          } else if (onSaveCategorizedMedia) {
-            updatedItems.forEach((m) => onSaveCategorizedMedia(m));
-          }
+          React.startTransition(() => {
+            if (onImportMediaBatch) {
+              onImportMediaBatch(updatedItems);
+            } else if (onSaveCategorizedMedia) {
+              updatedItems.forEach((m) => onSaveCategorizedMedia(m));
+            }
+          });
         }
         setBatchCategorizeSuccess(`Auto-categorized ${data.results.length} titles via web database!`);
         setTimeout(() => setBatchCategorizeSuccess(null), 4000);
@@ -1399,15 +1415,18 @@ export const MediaSearch: React.FC<MediaSearchProps> = React.memo(({
       console.error('Batch categorize error:', err);
       // Final attempt: fallback to local resolver if everything else fails
       let successCount = 0;
+      let lastFlushAt = Date.now();
       const pendingHardCatch: MediaMetadata[] = [];
       const flushHardCatch = () => {
         if (pendingHardCatch.length === 0) return;
         const chunk = pendingHardCatch.splice(0, pendingHardCatch.length);
-        if (onImportMediaBatch) {
-          onImportMediaBatch(chunk);
-        } else if (onSaveCategorizedMedia) {
-          chunk.forEach((item) => onSaveCategorizedMedia(item));
-        }
+        React.startTransition(() => {
+          if (onImportMediaBatch) {
+            onImportMediaBatch(chunk);
+          } else if (onSaveCategorizedMedia) {
+            chunk.forEach((item) => onSaveCategorizedMedia(item));
+          }
+        });
       };
 
       for (const item of mediaLibrary) {
@@ -1422,14 +1441,15 @@ export const MediaSearch: React.FC<MediaSearchProps> = React.memo(({
               status: 'categorized',
             });
             successCount++;
-            if (pendingHardCatch.length >= 10) {
+            if (pendingHardCatch.length >= 40 || Date.now() - lastFlushAt >= 1500) {
+              lastFlushAt = Date.now();
               flushHardCatch();
             }
           }
         } catch (itemErr) {
           console.warn(`Failed to resolve ${item.title} during hard catch fallback:`, itemErr);
         }
-        await new Promise((r) => setTimeout(r, 16));
+        await new Promise((r) => setTimeout(r, 20));
       }
       flushHardCatch();
       setBatchCategorizeSuccess(`Local Fallback: Categorized ${successCount} items!`);
@@ -1454,15 +1474,18 @@ export const MediaSearch: React.FC<MediaSearchProps> = React.memo(({
     setIsCategorizingUncategorized(true);
     setBatchCategorizeSuccess(null);
     let successCount = 0;
+    let lastFlushAt = Date.now();
     const pendingChunk: MediaMetadata[] = [];
     const flushChunk = () => {
       if (pendingChunk.length === 0) return;
       const chunk = pendingChunk.splice(0, pendingChunk.length);
-      if (onImportMediaBatch) {
-        onImportMediaBatch(chunk);
-      } else if (onSaveCategorizedMedia) {
-        chunk.forEach((m) => onSaveCategorizedMedia(m));
-      }
+      React.startTransition(() => {
+        if (onImportMediaBatch) {
+          onImportMediaBatch(chunk);
+        } else if (onSaveCategorizedMedia) {
+          chunk.forEach((m) => onSaveCategorizedMedia(m));
+        }
+      });
     };
 
     try {
@@ -1483,7 +1506,8 @@ export const MediaSearch: React.FC<MediaSearchProps> = React.memo(({
               status: 'categorized',
             });
             successCount++;
-            if (pendingChunk.length >= 10) {
+            if (pendingChunk.length >= 40 || Date.now() - lastFlushAt >= 1500) {
+              lastFlushAt = Date.now();
               flushChunk();
             }
           }

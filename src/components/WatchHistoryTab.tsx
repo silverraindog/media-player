@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { ConfirmDialog } from './ConfirmDialog';
 import {
   History,
   Film,
@@ -35,6 +36,8 @@ export const WatchHistoryTab: React.FC<WatchHistoryTabProps> = ({ onOpenDetails 
   const [selectedFilterType, setSelectedFilterType] = useState<string>('all');
   const [isClearing, setIsClearing] = useState<boolean>(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const [isClearConfirmOpen, setIsClearConfirmOpen] = useState(false);
 
   const handleExportProgress = () => {
     const payload = {
@@ -131,8 +134,11 @@ export const WatchHistoryTab: React.FC<WatchHistoryTabProps> = ({ onOpenDetails 
     }
   };
 
-  const handleClearAll = async () => {
-    if (!window.confirm('Are you sure you want to clear all watch history logs?')) return;
+  const handleClearAll = () => {
+    setIsClearConfirmOpen(true);
+  };
+
+  const handleConfirmClearAll = async () => {
     setIsClearing(true);
     try {
       const res = await fetch('/api/db/history', { method: 'DELETE' });
@@ -149,6 +155,7 @@ export const WatchHistoryTab: React.FC<WatchHistoryTabProps> = ({ onOpenDetails 
           totalHoursWatched: 0,
         });
       }
+      setIsClearConfirmOpen(false);
     } catch (err) {
       console.error('Failed to clear watch history:', err);
     } finally {
@@ -433,6 +440,16 @@ export const WatchHistoryTab: React.FC<WatchHistoryTabProps> = ({ onOpenDetails 
           })}
         </div>
       )}
+      <ConfirmDialog
+        isOpen={isClearConfirmOpen}
+        title="Clear Watch History"
+        message="Are you sure you want to clear all watch history logs? This cannot be undone."
+        confirmLabel="Clear History"
+        variant="danger"
+        isBusy={isClearing}
+        onConfirm={handleConfirmClearAll}
+        onCancel={() => setIsClearConfirmOpen(false)}
+      />
     </div>
   );
 };

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useRef, useMemo, Suspense, lazy } from 'react';
 import {
   LineChart,
   Line,
@@ -151,7 +151,10 @@ import {
 } from '../utils/scanPathDebugger';
 import { PathInspectorView } from './PathInspectorView';
 import { PathIntegrityDiagnosticPanel } from './PathIntegrityDiagnosticPanel';
-import { PathTesterModal } from './PathTesterModal';
+import { ErrorBoundary } from './ErrorBoundary';
+const PathDiagnosticsHubModal = lazy(() =>
+  import('./PathDiagnosticsHubModal').then((m) => ({ default: m.PathDiagnosticsHubModal }))
+);
 import { ScanPerformanceDashboard } from './ScanPerformanceDashboard';
 import { PermissionHelpModal } from './PermissionHelpModal';
 import { permissionsManager } from '../utils/permissionsManager';
@@ -2676,8 +2679,18 @@ export const ConsoleTab: React.FC<ConsoleTabProps> = ({
         </div>
       </div>
 
-      {/* Path Tester Sandbox Modal */}
-      <PathTesterModal isOpen={isPathTesterOpen} onClose={() => setIsPathTesterOpen(false)} />
+      {/* Unified Path Diagnostics Modal */}
+      {isPathTesterOpen && (
+        <ErrorBoundary tabName="Path Diagnostics">
+          <Suspense fallback={null}>
+            <PathDiagnosticsHubModal
+              isOpen={isPathTesterOpen}
+              onClose={() => setIsPathTesterOpen(false)}
+              initialTab="tester"
+            />
+          </Suspense>
+        </ErrorBoundary>
+      )}
 
       {/* Permission Help Modal */}
       <PermissionHelpModal

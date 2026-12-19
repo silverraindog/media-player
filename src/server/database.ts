@@ -977,8 +977,11 @@ export async function searchMediaInDb(options: {
 
 export async function getRecentlyAddedMediaFromDb(limit: number = 10): Promise<MediaItemDb[]> {
   const db = await getDatabase();
-  const safeLimit = Math.max(1, Math.min(Number(limit) || 10, 50));
-  const res = db.exec(`SELECT * FROM media_items ORDER BY datetime(created_at) DESC, datetime(updated_at) DESC LIMIT ${safeLimit}`);
+  const safeLimit = Math.max(1, Math.min(Math.floor(Number(limit) || 10), 50));
+  const res = db.exec(
+    `SELECT * FROM media_items ORDER BY datetime(created_at) DESC, datetime(updated_at) DESC LIMIT ?`,
+    [safeLimit]
+  );
   if (res.length === 0) return [];
   const columns = res[0].columns;
   return res[0].values.map((row) => {
@@ -1028,8 +1031,7 @@ export async function toggleWatchlistInDb(item: {
   synopsis?: string;
 }): Promise<{ inWatchlist: boolean; item?: WatchlistItemDb }> {
   const db = await getDatabase();
-  const safeId = (item.mediaId || '').replace(/'/g, "''");
-  const existing = db.exec(`SELECT id FROM user_watchlist WHERE media_id = '${safeId}'`);
+  const existing = db.exec(`SELECT id FROM user_watchlist WHERE media_id = ?`, [item.mediaId || '']);
 
   if (existing.length > 0 && existing[0].values.length > 0) {
     db.run(`DELETE FROM user_watchlist WHERE media_id = ?`, [item.mediaId]);

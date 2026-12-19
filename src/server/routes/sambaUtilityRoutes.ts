@@ -588,44 +588,73 @@ sambaUtilityRouter.post('/api/samba/network-diagnostics', async (req: Request, r
     logs.push(`[LATENCY STATS] Min: ${minLatencyMs}ms | Avg: ${avgLatencyMs}ms | Max: ${maxLatencyMs}ms | Jitter: ${jitterMs}ms`);
 
     logs.push(`[PASS 2: SMB DIALECT AUDIT] Inspecting active kernel mount & SMB dialect negotiation...`);
-    let detectedSmbVersion = 'SMB 3.1.1';
-    let smbDialect = 'SMB 3.1.1 (AES-128-GCM, Secure Negotiate)';
+    let detectedSmbVersion = smbPortRes.open ? 'Unknown (unmounted)' : 'Unknown (unreachable)';
+    let smbDialect = smbPortRes.open
+      ? 'TCP/445 reachable; mount share to inspect negotiated dialect'
+      : 'Port 445 unreachable; SMB dialect could not be verified';
     let isMounted = false;
-    let smbSource = 'Negotiated TCP/445 Probe';
+    let smbSource = smbPortRes.open ? 'TCP/445 Probe (no kernel mount)' : 'TCP/445 Closed / Unreachable';
+    let smbCapabilities: string[] = [];
 
     try {
-      const { execSync } = await import('child_process');
+      const { execFileSync } = await import('child_process');
       if (process.platform === 'darwin') {
         try {
-          const statshares = execSync('smbutil statshares -a 2>/dev/null', { timeout: 1500 }).toString();
+          const statshares = execFileSync('smbutil', ['statshares', '-a'], {
+            timeout: 1500,
+            stdio: ['ignore', 'pipe', 'ignore'],
+          }).toString();
           if (statshares.includes(targetShare) || statshares.includes(targetHost)) {
             isMounted = true;
             smbSource = 'macOS Kernel smbutil statshares';
             if (statshares.includes('SMB_3.1.1') || statshares.includes('SMBV_NEG_SMB3_1_1')) {
               detectedSmbVersion = 'SMB 3.1.1';
               smbDialect = 'SMB 3.1.1 (AES-128-GCM / SHA-512 Signing)';
+              smbCapabilities = [
+                'SMB 3.1.1 Negotiation',
+                'AES-128-GCM / CCM Encryption',
+                'Pre-Authentication Integrity',
+                'Directory Leases',
+                'Large MTU Read/Write',
+              ];
             } else if (statshares.includes('SMB_3.0') || statshares.includes('SMBV_NEG_SMB3_0')) {
               detectedSmbVersion = 'SMB 3.0';
               smbDialect = 'SMB 3.0 (AES-128-CCM Encryption)';
+              smbCapabilities = ['SMB 3.0 Negotiation', 'AES-128-CCM Encryption', 'Directory Leases'];
             } else if (statshares.includes('SMB_2.1') || statshares.includes('SMBV_NEG_SMB2_1')) {
               detectedSmbVersion = 'SMB 2.1';
               smbDialect = 'SMB 2.1 (Leasing & Large MTU)';
+              smbCapabilities = ['File Leasing', 'Large MTU'];
             } else if (statshares.includes('SMB_2.0') || statshares.includes('SMBV_NEG_SMB2_0')) {
               detectedSmbVersion = 'SMB 2.0';
               smbDialect = 'SMB 2.0 (Compound Requests)';
+              smbCapabilities = ['Compound Requests'];
             }
           }
         } catch {}
       } else if (process.platform === 'linux') {
         try {
-          const mounts = fs.readFileSync('/proc/mounts', 'utf-8');
-          if (mounts.includes(targetShare) || mounts.includes(targetHost) || mounts.includes('cifs')) {
+          const mountLines = fs.readFileSync('/proc/mounts', 'utf-8').split('\n');
+          const matchedLine = mountLines.find((line) => {
+            const parts = line.split(' ');
+            if (parts.length < 4) return false;
+            const [src, dest, fsType] = parts;
+            if (fsType !== 'cifs' && fsType !== 'smb3') return false;
+            return dest === mountPath || src.includes(targetHost) || src.endsWith(`/${targetShare}`);
+          });
+          if (matchedLine) {
             isMounted = true;
             smbSource = 'Linux Kernel CIFS/SMB Subsystem';
-            const versMatch = mounts.match(/vers=([0-9\.]+)/);
+            const versMatch = matchedLine.match(/vers=([0-9.]+)/);
             if (versMatch && versMatch[1]) {
               detectedSmbVersion = `SMB ${versMatch[1]}`;
               smbDialect = `SMB ${versMatch[1]} (Linux CIFS Driver)`;
+              smbCapabilities = versMatch[1].startsWith('3.1')
+                ? ['SMB 3.1.1 Negotiation', 'Pre-Authentication Integrity', 'Large MTU']
+                : [`SMB ${versMatch[1]} (Linux CIFS)`];
+            } else {
+              detectedSmbVersion = 'Unknown (mounted CIFS)';
+              smbDialect = 'Mounted via Linux CIFS; version option not reported in /proc/mounts';
             }
           }
         } catch {}
@@ -635,6 +664,10 @@ sambaUtilityRouter.post('/api/samba/network-diagnostics', async (req: Request, r
     if (!isMounted && fs.existsSync(mountPath)) {
       isMounted = true;
       smbSource = 'Local Filesystem Mount Point';
+      if (detectedSmbVersion.startsWith('Unknown')) {
+        detectedSmbVersion = 'Unknown (local path exists)';
+        smbDialect = 'Local path exists, but no kernel SMB dialect metadata was detected';
+      }
     }
 
     logs.push(`[SMB VERSION] Detected: ${detectedSmbVersion} [${smbDialect}]`);
@@ -671,13 +704,7 @@ sambaUtilityRouter.post('/api/samba/network-diagnostics', async (req: Request, r
       target: `//${targetHost}/${targetShare}`,
       smbVersion: detectedSmbVersion,
       smbDialect,
-      smbCapabilities: [
-        'SMB 3.1.1 Negotiation',
-        'AES-128-GCM / CCM Encryption',
-        'Pre-Authentication Integrity',
-        'Directory Leases',
-        'Large MTU Read/Write (8MB Chunks)',
-      ],
+      smbCapabilities,
       isMounted,
       smbSource,
       ping: {

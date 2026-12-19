@@ -20,9 +20,14 @@ import { pathDebugLogger, PathDebugLogEntry } from '../utils/debugPathLogger';
 interface JsonPathInspectorModalProps {
   isOpen: boolean;
   onClose: () => void;
+  embedded?: boolean;
 }
 
-export const JsonPathInspectorModal: React.FC<JsonPathInspectorModalProps> = ({ isOpen, onClose }) => {
+export const JsonPathInspectorModal: React.FC<JsonPathInspectorModalProps> = ({
+  isOpen,
+  onClose,
+  embedded = false,
+}) => {
   const [logs, setLogs] = useState<PathDebugLogEntry[]>([]);
   const [filterDirty, setFilterDirty] = useState<boolean | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
@@ -71,64 +76,75 @@ export const JsonPathInspectorModal: React.FC<JsonPathInspectorModalProps> = ({ 
     URL.revokeObjectURL(url);
   };
 
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 backdrop-blur-sm p-4 animate-fadeIn">
-      <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-5xl h-[85vh] flex flex-col shadow-2xl overflow-hidden">
-        {/* Header */}
-        <div className="px-6 py-4 border-b border-slate-800 flex items-center justify-between bg-slate-950/60">
-          <div className="flex items-center gap-3">
+  const content = (
+    <div
+      className={
+        embedded
+          ? 'flex flex-col flex-1 min-h-0 overflow-hidden'
+          : 'bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-5xl h-[85vh] flex flex-col shadow-2xl overflow-hidden'
+      }
+    >
+      {/* Header */}
+      <div className={`px-6 ${embedded ? 'py-2.5' : 'py-4'} border-b border-slate-800 flex items-center justify-between gap-3 bg-slate-950/60 shrink-0`}>
+        <div className="flex items-center gap-3 min-w-0">
+          {!embedded && (
             <div className="p-2 rounded-xl bg-cyan-500/10 border border-cyan-500/20 text-cyan-400">
               <Code className="w-5 h-5" />
             </div>
-            <div>
-              <h2 className="text-lg font-bold text-white tracking-tight flex items-center gap-2">
-                <span>JSON Path & Scan Inspector</span>
-                <span className="px-2 py-0.5 rounded-full bg-cyan-500/20 text-cyan-300 text-xs font-mono">
-                  {logs.length} Log Entries
-                </span>
-              </h2>
+          )}
+          <div className="min-w-0">
+            <h2 className={`${embedded ? 'text-xs font-semibold' : 'text-lg font-bold'} text-white tracking-tight flex items-center gap-2`}>
+              <span>{embedded ? 'Captured Path & Scan Events' : 'JSON Path & Scan Inspector'}</span>
+              <span className="px-2 py-0.5 rounded-full bg-cyan-500/20 text-cyan-300 text-xs font-mono">
+                {logs.length} Log Entries
+              </span>
+            </h2>
+            {!embedded && (
               <p className="text-xs text-slate-400">
                 Real-time JSON inspection of every raw path, resolved Samba URL, sanitization check, and scan event.
               </p>
-            </div>
+            )}
           </div>
+        </div>
 
-          <div className="flex items-center gap-2">
-            <button
-              onClick={handleCopyJson}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold border border-slate-700 transition cursor-pointer"
-              title="Copy filtered logs as JSON"
-            >
-              {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5 text-slate-400" />}
-              <span>{copied ? 'Copied JSON!' : 'Copy JSON'}</span>
-            </button>
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            onClick={handleCopyJson}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold border border-slate-700 transition cursor-pointer"
+            title="Copy filtered logs as JSON"
+          >
+            {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5 text-slate-400" />}
+            <span>{copied ? 'Copied JSON!' : 'Copy JSON'}</span>
+          </button>
 
-            <button
-              onClick={handleDownloadJson}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-950 hover:bg-indigo-900 text-indigo-200 text-xs font-semibold border border-indigo-500/40 transition cursor-pointer"
-              title="Download full JSON debug log file"
-            >
-              <Download className="w-3.5 h-3.5 text-indigo-400" />
-              <span>Export JSON</span>
-            </button>
+          <button
+            onClick={handleDownloadJson}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-950 hover:bg-indigo-900 text-indigo-200 text-xs font-semibold border border-indigo-500/40 transition cursor-pointer"
+            title="Download full JSON debug log file"
+          >
+            <Download className="w-3.5 h-3.5 text-indigo-400" />
+            <span>Export JSON</span>
+          </button>
 
-            <button
-              onClick={() => pathDebugLogger.clear()}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-rose-950/60 hover:bg-rose-900/80 text-rose-200 text-xs font-semibold border border-rose-500/40 transition cursor-pointer"
-              title="Clear all debug logs"
-            >
-              <Trash2 className="w-3.5 h-3.5 text-rose-400" />
-              <span>Clear</span>
-            </button>
+          <button
+            onClick={() => pathDebugLogger.clear()}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-rose-950/60 hover:bg-rose-900/80 text-rose-200 text-xs font-semibold border border-rose-500/40 transition cursor-pointer"
+            title="Clear all debug logs"
+          >
+            <Trash2 className="w-3.5 h-3.5 text-rose-400" />
+            <span>Clear</span>
+          </button>
 
+          {!embedded && (
             <button
               onClick={onClose}
               className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-white transition cursor-pointer ml-2"
             >
               <X className="w-5 h-5" />
             </button>
-          </div>
+          )}
         </div>
+      </div>
 
         {/* Toolbar / Filters */}
         <div className="px-6 py-3 border-b border-slate-800 bg-slate-900/90 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
@@ -256,6 +272,13 @@ export const JsonPathInspectorModal: React.FC<JsonPathInspectorModalProps> = ({ 
           </button>
         </div>
       </div>
+  );
+
+  if (embedded) return content;
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 backdrop-blur-sm p-4 animate-fadeIn">
+      {content}
     </div>
   );
 };

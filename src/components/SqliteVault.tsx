@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
+import { ConfirmDialog } from './ConfirmDialog';
 import {
   Database,
   Bookmark,
@@ -91,6 +92,8 @@ export const SqliteVault: React.FC<SqliteVaultProps> = ({ onOpenDetails, onRefre
   const [confirmDeleteText, setConfirmDeleteText] = useState('');
   const [isResettingDb, setIsResettingDb] = useState(false);
   const [resetStatusAlert, setResetStatusAlert] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+  const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
+  const [isDeletingItem, setIsDeletingItem] = useState(false);
 
   const handleConfirmResetDatabase = async () => {
     if (confirmDeleteText.trim() !== 'DELETE') return;
@@ -270,15 +273,23 @@ export const SqliteVault: React.FC<SqliteVaultProps> = ({ onOpenDetails, onRefre
     }
   };
 
-  const handleDeleteItem = async (id: string) => {
-    if (!window.confirm('Delete this record from SQLite database?')) return;
+  const handleDeleteItem = (id: string) => {
+    setPendingDeleteId(id);
+  };
+
+  const handleConfirmDeleteItem = async () => {
+    if (!pendingDeleteId) return;
+    setIsDeletingItem(true);
     try {
-      const res = await fetch(`/api/db/media/${id}`, { method: 'DELETE' });
+      const res = await fetch(`/api/db/media/${encodeURIComponent(pendingDeleteId)}`, { method: 'DELETE' });
       if (res.ok) {
         fetchDatabaseData();
       }
+      setPendingDeleteId(null);
     } catch (err) {
       console.error(err);
+    } finally {
+      setIsDeletingItem(false);
     }
   };
 
@@ -1278,6 +1289,16 @@ export const SqliteVault: React.FC<SqliteVaultProps> = ({ onOpenDetails, onRefre
           </div>
         </div>
       )}
+      <ConfirmDialog
+        isOpen={pendingDeleteId !== null}
+        title="Delete Vault Record"
+        message="Delete this record from the SQLite database? This removes the indexed metadata entry without deleting files on disk."
+        confirmLabel="Delete Record"
+        variant="danger"
+        isBusy={isDeletingItem}
+        onConfirm={handleConfirmDeleteItem}
+        onCancel={() => setPendingDeleteId(null)}
+      />
     </div>
   );
 };

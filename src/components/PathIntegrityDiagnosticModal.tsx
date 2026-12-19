@@ -26,6 +26,7 @@ interface PathIntegrityDiagnosticModalProps {
   setSambaTree: React.Dispatch<React.SetStateAction<SambaShareNode[]>>;
   lastDiscoveredPaths?: string[];
   mediaLibrary?: any[];
+  embedded?: boolean;
 }
 
 interface DiagnosticItem {
@@ -48,6 +49,7 @@ export const PathIntegrityDiagnosticModal: React.FC<PathIntegrityDiagnosticModal
   setSambaTree,
   lastDiscoveredPaths = [],
   mediaLibrary = [],
+  embedded = false,
 }) => {
   const [isRunning, setIsRunning] = useState(false);
   const [items, setItems] = useState<DiagnosticItem[]>([]);
@@ -165,59 +167,70 @@ export const PathIntegrityDiagnosticModal: React.FC<PathIntegrityDiagnosticModal
   const dirtyCount = items.filter((i) => i.status === 'dirty').length;
   const healthyCount = items.filter((i) => i.status === 'healthy' || i.status === 'fixed').length;
 
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 backdrop-blur-md p-4 animate-fadeIn">
-      <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-4xl h-[85vh] flex flex-col shadow-2xl overflow-hidden">
-        {/* Header */}
-        <div className="px-6 py-4 border-b border-slate-800 flex items-center justify-between bg-slate-950/70">
-          <div className="flex items-center gap-3">
+  const content = (
+    <div
+      className={
+        embedded
+          ? 'flex flex-col flex-1 min-h-0 overflow-hidden'
+          : 'bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-4xl h-[85vh] flex flex-col shadow-2xl overflow-hidden'
+      }
+    >
+      {/* Header */}
+      <div className={`px-6 ${embedded ? 'py-2.5' : 'py-4'} border-b border-slate-800 flex items-center justify-between gap-3 bg-slate-950/70 shrink-0`}>
+        <div className="flex items-center gap-3 min-w-0">
+          {!embedded && (
             <div className="p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-400">
               <Compass className="w-5 h-5" />
             </div>
-            <div>
-              <h2 className="text-lg font-bold text-white tracking-tight flex items-center gap-2">
-                <span>Path Integrity Diagnostic & Repair</span>
-                {items.length > 0 && (
-                  <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 text-xs font-mono">
-                    {items.length} Checked
-                  </span>
-                )}
-              </h2>
+          )}
+          <div className="min-w-0">
+            <h2 className={`${embedded ? 'text-xs font-semibold' : 'text-lg font-bold'} text-white tracking-tight flex items-center gap-2`}>
+              <span>{embedded ? 'Vault Tree Path Audit' : 'Path Integrity Diagnostic & Repair'}</span>
+              {items.length > 0 && (
+                <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 text-xs font-mono">
+                  {items.length} Checked
+                </span>
+              )}
+            </h2>
+            {!embedded && (
               <p className="text-xs text-slate-400">
                 Cross-references Samba vault paths against filesystem reality, highlighting %20 encoding, double slashes, and volume mismatches.
               </p>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2">
-            <button
-              onClick={runDiagnostic}
-              disabled={isRunning}
-              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold shadow transition cursor-pointer disabled:opacity-50"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${isRunning ? 'animate-spin' : ''}`} />
-              <span>{isRunning ? 'Running Diagnostic...' : 'Run Integrity Scan'}</span>
-            </button>
-
-            {dirtyCount > 0 && (
-              <button
-                onClick={handleFixAll}
-                className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white text-xs font-semibold shadow transition cursor-pointer"
-                title="Automatically fix and sanitize all dirty paths"
-              >
-                <Wand2 className="w-3.5 h-3.5 text-amber-300" />
-                <span>Auto-Fix All ({dirtyCount})</span>
-              </button>
             )}
+          </div>
+        </div>
 
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            onClick={runDiagnostic}
+            disabled={isRunning}
+            className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold shadow transition cursor-pointer disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${isRunning ? 'animate-spin' : ''}`} />
+            <span>{isRunning ? 'Running Diagnostic...' : 'Run Integrity Scan'}</span>
+          </button>
+
+          {dirtyCount > 0 && (
+            <button
+              onClick={handleFixAll}
+              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white text-xs font-semibold shadow transition cursor-pointer"
+              title="Automatically fix and sanitize all dirty paths"
+            >
+              <Wand2 className="w-3.5 h-3.5 text-amber-300" />
+              <span>Auto-Fix All ({dirtyCount})</span>
+            </button>
+          )}
+
+          {!embedded && (
             <button
               onClick={onClose}
               className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-white transition cursor-pointer ml-2"
             >
               <X className="w-5 h-5" />
             </button>
-          </div>
+          )}
         </div>
+      </div>
 
         {/* Toolbar & Stats Bar */}
         <div className="px-6 py-3 border-b border-slate-800 bg-slate-900/90 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 text-xs">
@@ -375,6 +388,13 @@ export const PathIntegrityDiagnosticModal: React.FC<PathIntegrityDiagnosticModal
           </button>
         </div>
       </div>
+  );
+
+  if (embedded) return content;
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 backdrop-blur-md p-4 animate-fadeIn">
+      {content}
     </div>
   );
 };

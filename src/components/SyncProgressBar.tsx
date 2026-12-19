@@ -375,7 +375,10 @@ export const SyncProgressBar: React.FC<SyncProgressBarProps> = ({
       }
     };
 
-    const interval = setInterval(checkStall, 2000);
+    const interval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      checkStall();
+    }, 2000);
     return () => clearInterval(interval);
   }, [progress.isActive, progress.phase]);
 

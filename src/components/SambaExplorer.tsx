@@ -110,20 +110,16 @@ import {
   applyResolvedSeriesToVaultAndDisk,
   FALLBACK_PROVIDERS_CHAIN,
 } from '../utils/deepRefreshService';
-const JsonPathInspectorModal = lazy(() =>
-  import('./JsonPathInspectorModal').then((m) => ({ default: m.JsonPathInspectorModal }))
-);
-const PathIntegrityDiagnosticModal = lazy(() =>
-  import('./PathIntegrityDiagnosticModal').then((m) => ({ default: m.PathIntegrityDiagnosticModal }))
+import { ConfirmDialog } from './ConfirmDialog';
+import { PathHealthScoreIndicator, PathHealthScoreIndicatorProps } from './samba/PathHealthScoreIndicator';
+import { SambaQuickRenameModal } from './samba/SambaQuickRenameModal';
+import { SambaBulkMoveModal } from './samba/SambaBulkMoveModal';
+import type { PathDiagnosticsTab } from './PathDiagnosticsHubModal';
+const PathDiagnosticsHubModal = lazy(() =>
+  import('./PathDiagnosticsHubModal').then((m) => ({ default: m.PathDiagnosticsHubModal }))
 );
 const SanitizationHistoryPanel = lazy(() =>
   import('./SanitizationHistoryPanel').then((m) => ({ default: m.SanitizationHistoryPanel }))
-);
-const VerbosePathResolutionModal = lazy(() =>
-  import('./VerbosePathResolutionModal').then((m) => ({ default: m.VerbosePathResolutionModal }))
-);
-const DebugPathResolutionModal = lazy(() =>
-  import('./DebugPathResolutionModal').then((m) => ({ default: m.DebugPathResolutionModal }))
 );
 import { sanitizationTracker } from '../utils/sanitizationTracker';
 import { pathDebugLogger } from '../utils/debugPathLogger';
@@ -155,221 +151,33 @@ export {
   buildSubtitleAvailabilityMap,
 };
 
-/**
- * Recursively filters sambaTree nodes by a real-time search query matching filename,
- * folder name, path, or matched media title/overview.
- */
-export const filterTreeBySearchQuery = (
-  nodes: SambaShareNode[],
-  query: string
-): { filteredNodes: SambaShareNode[]; matchCount: number; matchingIds: Set<string> } => {
-  if (!query || !query.trim()) {
-    return { filteredNodes: nodes, matchCount: 0, matchingIds: new Set() };
-  }
-
-  const q = query.toLowerCase().trim();
-  let totalMatches = 0;
-  const matchingIds = new Set<string>();
-
-  const filterNode = (node: SambaShareNode): SambaShareNode | null => {
-    const nameMatches = node.name.toLowerCase().includes(q);
-    const pathMatches = node.path ? node.path.toLowerCase().includes(q) : false;
-    const mediaTitleMatches = node.matchedMedia?.title ? node.matchedMedia.title.toLowerCase().includes(q) : false;
-    const mediaOverviewMatches = node.matchedMedia?.overview ? node.matchedMedia.overview.toLowerCase().includes(q) : false;
-    const directMatch = nameMatches || pathMatches || mediaTitleMatches || mediaOverviewMatches;
-
-    let filteredChildren: SambaShareNode[] = [];
-    let childHasMatch = false;
-
-    if (node.children && node.children.length > 0) {
-      for (const child of node.children) {
-        const filteredChild = filterNode(child);
-        if (filteredChild) {
-          filteredChildren.push(filteredChild);
-          childHasMatch = true;
-        }
-      }
-    }
-
-    if (directMatch || childHasMatch) {
-      if (directMatch) {
-        totalMatches++;
-        matchingIds.add(node.id);
-      }
-      return {
-        ...node,
-        children: node.children ? filteredChildren : undefined,
-      };
-    }
-
-    return null;
-  };
-
-  const filteredNodes: SambaShareNode[] = [];
-  for (const node of nodes) {
-    const fn = filterNode(node);
-    if (fn) {
-      filteredNodes.push(fn);
-    }
-  }
-
-  return { filteredNodes, matchCount: totalMatches, matchingIds };
+import {
+  filterTreeBySearchQuery,
+  SambaSortField,
+  SambaSortOrder,
+  parseFileSizeToBytes,
+  sortSambaNodes,
+  BreadcrumbSegment,
+  ScanPerformanceMetrics,
+  getBreadcrumbSegments,
+  checkPathDirtyState,
+  cleanPathValue,
+} from '../utils/sambaExplorerHelpers';
+export type {
+  SambaSortField,
+  SambaSortOrder,
+  BreadcrumbSegment,
+  ScanPerformanceMetrics,
+  PathHealthScoreIndicatorProps,
 };
-
-export type SambaSortField = 'name' | 'size' | 'modified' | 'type';
-export type SambaSortOrder = 'asc' | 'desc';
-
-/**
- * Parses human-readable file size strings (e.g. "1.4 GB", "500 MB", "24 KB", "1024 B") to bytes.
- */
-export const parseFileSizeToBytes = (sizeStr?: string): number => {
-  if (!sizeStr) return 0;
-  const cleaned = sizeStr.trim().replace(/,/g, '');
-  const match = cleaned.match(/^([\d.]+)\s*([a-zA-Z]+)?$/);
-  if (!match) return 0;
-  const num = parseFloat(match[1]) || 0;
-  const unit = (match[2] || 'b').toLowerCase();
-  if (unit.startsWith('tb') || unit === 't') return num * 1024 * 1024 * 1024 * 1024;
-  if (unit.startsWith('gb') || unit === 'g') return num * 1024 * 1024 * 1024;
-  if (unit.startsWith('mb') || unit === 'm') return num * 1024 * 1024;
-  if (unit.startsWith('kb') || unit === 'k') return num * 1024;
-  return num;
-};
-
-/**
- * Recursively sorts Samba directory tree nodes by Name, Size, Date Modified, or File Type.
- */
-export const sortSambaNodes = (
-  nodes: SambaShareNode[],
-  field: SambaSortField,
-  order: SambaSortOrder,
-  foldersFirst: boolean = true
-): SambaShareNode[] => {
-  if (!nodes || nodes.length === 0) return [];
-
-  const getExtension = (node: SambaShareNode): string => {
-    if (node.type === 'folder') return '';
-    const parts = node.name.split('.');
-    return parts.length > 1 ? parts[parts.length - 1].toLowerCase() : '';
-  };
-
-  const sorted = [...nodes].sort((a, b) => {
-    // Keep folders first if requested
-    if (foldersFirst && a.type !== b.type) {
-      return a.type === 'folder' ? -1 : 1;
-    }
-
-    let comparison = 0;
-
-    if (field === 'name') {
-      comparison = a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
-    } else if (field === 'size') {
-      const sizeA = parseFileSizeToBytes(a.size);
-      const sizeB = parseFileSizeToBytes(b.size);
-      comparison = sizeA - sizeB;
-      if (comparison === 0) {
-        comparison = a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
-      }
-    } else if (field === 'modified') {
-      const timeA = a.modified ? new Date(a.modified).getTime() : 0;
-      const timeB = b.modified ? new Date(b.modified).getTime() : 0;
-      comparison = timeA - timeB;
-      if (comparison === 0) {
-        comparison = a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
-      }
-    } else if (field === 'type') {
-      const extA = getExtension(a);
-      const extB = getExtension(b);
-      comparison = extA.localeCompare(extB, undefined, { sensitivity: 'base' });
-      if (comparison === 0) {
-        comparison = a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
-      }
-    }
-
-    return order === 'asc' ? comparison : -comparison;
-  });
-
-  return sorted.map((node) => ({
-    ...node,
-    children: node.children ? sortSambaNodes(node.children, field, order, foldersFirst) : undefined,
-  }));
-};
-
-export interface BreadcrumbSegment {
-  label: string;
-  path: string;
-  isRoot: boolean;
-  isFolder: boolean;
-  nodeId?: string;
-}
-
-export interface ScanPerformanceMetrics {
-  lastScanDurationMs: number;
-  itemsDiscovered: number;
-  foldersScanned: number;
-  filesScanned: number;
-  networkLatencyMs: number;
-  scanPath: string;
-  scanMode: string;
-  timestamp: string;
-  responsivenessRating: string;
-}
-
-/**
- * Computes interactive breadcrumb trail segments from the currently selected node path.
- */
-export const getBreadcrumbSegments = (
-  selectedNode: SambaShareNode | null,
-  sambaConfig: SambaConfig,
-  sambaTree: SambaShareNode[]
-): BreadcrumbSegment[] => {
-  const shareName = sambaConfig.share || 'media';
-  const baseMount = sambaConfig.mountPath || sambaConfig.baseMountPath || `/Volumes/${shareName}`;
-
-  const rootSegment: BreadcrumbSegment = {
-    label: baseMount,
-    path: '',
-    isRoot: true,
-    isFolder: true,
-  };
-
-  if (!selectedNode || !selectedNode.path) {
-    return [rootSegment];
-  }
-
-  const cleanPath = selectedNode.path.replace(/\\/g, '/').replace(/^\/+/, '');
-  const parts = cleanPath.split('/').filter(Boolean);
-
-  const segments: BreadcrumbSegment[] = [rootSegment];
-  let currentAccPath = '';
-
-  const findNodeByPath = (targetPath: string, nodes: SambaShareNode[]): SambaShareNode | null => {
-    for (const node of nodes) {
-      if (node.path === targetPath || node.name === targetPath) return node;
-      if (node.children) {
-        const found = findNodeByPath(targetPath, node.children);
-        if (found) return found;
-      }
-    }
-    return null;
-  };
-
-  for (let i = 0; i < parts.length; i++) {
-    const part = parts[i];
-    currentAccPath = currentAccPath ? `${currentAccPath}/${part}` : part;
-    const isLast = i === parts.length - 1;
-    const matchingNode = findNodeByPath(currentAccPath, sambaTree);
-
-    segments.push({
-      label: part,
-      path: currentAccPath,
-      isRoot: false,
-      isFolder: !isLast || matchingNode?.type === 'folder',
-      nodeId: matchingNode?.id,
-    });
-  }
-
-  return segments;
+export {
+  filterTreeBySearchQuery,
+  parseFileSizeToBytes,
+  sortSambaNodes,
+  getBreadcrumbSegments,
+  checkPathDirtyState,
+  cleanPathValue,
+  PathHealthScoreIndicator,
 };
 
 interface SambaExplorerProps {
@@ -401,168 +209,7 @@ interface SambaExplorerProps {
   onDismissLastScanSummary?: () => void;
 }
 
-export const checkPathDirtyState = (
-  path: string
-): { isDirty: boolean; reason?: string; score: number; report: PathDiagnosticReport } => {
-  if (!path) {
-    const emptyReport: PathDiagnosticReport = {
-      rawPath: '',
-      sanitizedPath: '',
-      hasDoubleSlash: false,
-      hasMixedSlashes: false,
-      hasUnclosedParens: false,
-      issues: [],
-      isSuspicious: false,
-      cleanlinessScore: 100,
-    };
-    return { isDirty: false, score: 100, report: emptyReport };
-  }
-  const report = diagnoseSambaPath(path);
-  return {
-    isDirty: report.isSuspicious,
-    reason: report.issues.join('; ') || undefined,
-    score: report.cleanlinessScore,
-    report,
-  };
-};
 
-export interface PathHealthScoreIndicatorProps {
-  path: string;
-  size?: 'sm' | 'md' | 'lg';
-  showDetails?: boolean;
-  onAutoFix?: () => void;
-  className?: string;
-}
-
-export const PathHealthScoreIndicator: React.FC<PathHealthScoreIndicatorProps> = ({
-  path,
-  size = 'md',
-  showDetails = false,
-  onAutoFix,
-  className = '',
-}) => {
-  const { isDirty, score, report } = useMemo(() => checkPathDirtyState(path), [path]);
-
-  const isClean = !isDirty && score >= 90;
-  const isCritical = report.hasDoubleSlash || score < 50;
-
-  const colorScheme = isClean
-    ? {
-        bg: 'bg-emerald-950/80',
-        border: 'border-emerald-700/60',
-        text: 'text-emerald-300',
-        badge: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40',
-        bar: 'bg-emerald-500',
-        label: 'Clean',
-      }
-    : isCritical
-    ? {
-        bg: 'bg-rose-950/90',
-        border: 'border-rose-700/70',
-        text: 'text-rose-300',
-        badge: 'bg-rose-500/20 text-rose-300 border-rose-500/50',
-        bar: 'bg-rose-500',
-        label: 'Suspicious',
-      }
-    : {
-        bg: 'bg-amber-950/80',
-        border: 'border-amber-700/60',
-        text: 'text-amber-300',
-        badge: 'bg-amber-500/20 text-amber-300 border-amber-500/40',
-        bar: 'bg-amber-500',
-        label: 'Notice',
-      };
-
-  if (size === 'sm') {
-    return (
-      <span
-        className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-mono font-bold border transition ${colorScheme.badge} ${className}`}
-        title={`Path Health Score: ${score}/100 (${isClean ? 'Clean' : 'Suspicious'})${report.issues.length ? ' - ' + report.issues.join('; ') : ''}`}
-      >
-        {isClean ? (
-          <ShieldCheck className="w-2.5 h-2.5 text-emerald-400 shrink-0" />
-        ) : (
-          <AlertTriangle className="w-2.5 h-2.5 text-amber-400 shrink-0" />
-        )}
-        <span>{score}%</span>
-      </span>
-    );
-  }
-
-  return (
-    <div className={`p-3 rounded-xl border ${colorScheme.bg} ${colorScheme.border} space-y-2.5 font-mono ${className}`}>
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <div className={`p-1.5 rounded-lg ${isClean ? 'bg-emerald-900/60 text-emerald-300' : 'bg-rose-900/60 text-rose-300'}`}>
-            <Shield className="w-4 h-4" />
-          </div>
-          <div>
-            <div className="flex items-center gap-1.5">
-              <span className="text-xs font-bold text-white">Path Health Score</span>
-              <span className={`px-1.5 py-0.2 rounded text-[10px] font-bold border ${colorScheme.badge}`}>
-                {colorScheme.label}
-              </span>
-            </div>
-            <div className="text-[10px] text-slate-400">
-              Evaluated via <code className="text-cyan-300">diagnoseSambaPath</code> rules
-            </div>
-          </div>
-        </div>
-
-        <div className="flex items-baseline gap-1">
-          <span className={`text-xl font-black ${colorScheme.text}`}>{score}</span>
-          <span className="text-[10px] text-slate-400">/100</span>
-        </div>
-      </div>
-
-      {/* Progress / Health bar */}
-      <div className="w-full bg-slate-900/90 rounded-full h-1.5 overflow-hidden border border-slate-800">
-        <div
-          className={`h-full transition-all duration-300 ${colorScheme.bar}`}
-          style={{ width: `${score}%` }}
-        />
-      </div>
-
-      {/* Diagnostic Issues List */}
-      {report.issues.length > 0 && (
-        <div className="space-y-1 text-[11px] bg-slate-950/80 p-2 rounded-lg border border-slate-800">
-          <div className="text-slate-300 font-semibold text-[10px] uppercase flex items-center gap-1">
-            <AlertTriangle className="w-3 h-3 text-amber-400" />
-            <span>Detected Path Issues ({report.issues.length})</span>
-          </div>
-          <ul className="list-disc pl-4 space-y-0.5 text-slate-300 text-[10px]">
-            {report.issues.map((iss, idx) => (
-              <li
-                key={idx}
-                className={report.hasDoubleSlash && iss.includes('double slash') ? 'text-rose-300 font-bold' : ''}
-              >
-                {iss}
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
-
-      {/* Action to Auto-Fix */}
-      {onAutoFix && !isClean && (
-        <button
-          type="button"
-          onClick={onAutoFix}
-          className="w-full flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold transition cursor-pointer shadow-sm"
-        >
-          <Zap className="w-3.5 h-3.5 text-yellow-300" />
-          <span>Clean Path (Auto-Fix)</span>
-        </button>
-      )}
-    </div>
-  );
-};
-
-export const cleanPathValue = (rawPath: string): string => {
-  if (!rawPath) return '';
-  let cleaned = rawPath.replace(/%20/g, ' ').replace(/\/{2,}/g, '/');
-  return sanitizeSambaPath(cleaned);
-};
 
 export const SambaExplorer: React.FC<SambaExplorerProps> = ({
   sambaConfig,
@@ -673,6 +320,7 @@ export const SambaExplorer: React.FC<SambaExplorerProps> = ({
   };
 
   // ------------------------------------
+  const [isBulkDeleteConfirmOpen, setIsBulkDeleteConfirmOpen] = useState(false);
 
   // Last Scan Summary State (persists across sync operations)
   const [internalLastScanSummary, setInternalLastScanSummary] = useState<LastScanSummary | null>(() => {
@@ -1341,11 +989,15 @@ export const SambaExplorer: React.FC<SambaExplorerProps> = ({
   // Bulk Delete Operation
   const handleBulkDelete = () => {
     if (selectedNodeIds.size === 0) return;
-    const confirmCount = selectedNodeIds.size;
-    if (typeof window !== 'undefined' && window.confirm) {
-      const ok = window.confirm(`Are you sure you want to remove ${confirmCount} selected item(s) from the Samba share view?`);
-      if (!ok) return;
+    setIsBulkDeleteConfirmOpen(true);
+  };
+
+  const handleConfirmBulkDelete = () => {
+    if (selectedNodeIds.size === 0) {
+      setIsBulkDeleteConfirmOpen(false);
+      return;
     }
+    const confirmCount = selectedNodeIds.size;
 
     const removeNodesRecursive = (nodes: SambaShareNode[]): SambaShareNode[] => {
       return nodes
@@ -1358,6 +1010,7 @@ export const SambaExplorer: React.FC<SambaExplorerProps> = ({
 
     setSambaTree((prev) => removeNodesRecursive(prev));
     handleClearSelection();
+    setIsBulkDeleteConfirmOpen(false);
     setCopyToast(`Deleted ${confirmCount} item(s) from Samba tree!`);
     setTimeout(() => setCopyToast(null), 3000);
   };
@@ -1968,6 +1621,7 @@ export const SambaExplorer: React.FC<SambaExplorerProps> = ({
       });
 
       interval = setInterval(() => {
+        if (typeof document !== 'undefined' && document.hidden) return;
         setScanProgress((prev) => {
           if (!prev) return null;
           // Smoothly advance percentage if waiting between I/O batches
@@ -4989,141 +4643,16 @@ export const SambaExplorer: React.FC<SambaExplorerProps> = ({
         </div>
       )}
 
-      {/* Quick Rename Modal Dialog */}
-      {isRenameModalOpen && renamingNode && (
-        <div
-          id="samba-quick-rename-modal"
-          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
-          onClick={() => {
-            if (!isRenameSubmitting) setIsRenameModalOpen(false);
-          }}
-        >
-          <div
-            className="bg-slate-900 border border-slate-700/80 rounded-2xl shadow-2xl shadow-black/90 w-full max-w-lg p-6 space-y-5 animate-in fade-in zoom-in-95"
-            onClick={(e) => e.stopPropagation()}
-          >
-            {/* Modal Header */}
-            <div className="flex items-center justify-between pb-3 border-b border-slate-800">
-              <div className="flex items-center gap-2.5">
-                <div className="w-8 h-8 rounded-xl bg-emerald-950/80 border border-emerald-500/30 flex items-center justify-center">
-                  <Pencil className="w-4 h-4 text-emerald-400" />
-                </div>
-                <div>
-                  <h3 className="text-sm font-bold text-white">
-                    Quick Rename File
-                  </h3>
-                  <p className="text-[11px] text-slate-400">
-                    Updates physical filename on Samba share & synchronized SQLite vault
-                  </p>
-                </div>
-              </div>
-              <button
-                onClick={() => setIsRenameModalOpen(false)}
-                disabled={isRenameSubmitting}
-                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            {/* Path & Source Info */}
-            <div className="bg-slate-950 p-3 rounded-xl border border-slate-800 space-y-1.5 text-xs font-mono">
-              <div className="text-slate-400 text-[10px] uppercase font-bold tracking-wider">
-                Current Location
-              </div>
-              <div className="text-indigo-300 break-all text-[11px]">
-                {getMountPath(renamingNode.path)}
-              </div>
-            </div>
-
-            {/* Rename Input Field */}
-            <div className="space-y-2">
-              <label className="text-xs font-semibold text-slate-300 block">
-                New Filename
-              </label>
-              <div className="relative">
-                <input
-                  id="samba-quick-rename-input"
-                  type="text"
-                  value={renameInputVal}
-                  onChange={(e) => setRenameInputVal(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' && !isRenameSubmitting) {
-                      handleExecuteQuickRename();
-                    }
-                  }}
-                  autoFocus
-                  disabled={isRenameSubmitting}
-                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-white font-mono focus:outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500/50"
-                  placeholder="Enter new filename..."
-                />
-              </div>
-            </div>
-
-            {/* Synchronization Notice Banner */}
-            <div className="p-3 bg-indigo-950/30 border border-indigo-500/20 rounded-xl text-xs space-y-1">
-              <div className="flex items-center gap-1.5 text-indigo-300 font-semibold text-[11px]">
-                <Sparkles className="w-3.5 h-3.5 text-indigo-400" />
-                <span>Synchronized Vault Operations</span>
-              </div>
-              <ul className="text-[10px] text-slate-400 space-y-0.5 list-disc list-inside">
-                <li>Physical file rename on Samba filesystem mount</li>
-                <li>Updates <code className="text-slate-300">media_items</code> table & matched filenames</li>
-                <li>Re-keys <code className="text-slate-300">thumbnail_metadata_cache</code> & user watchlist entries</li>
-              </ul>
-            </div>
-
-            {/* Feedback Alert */}
-            {renameFeedback && (
-              <div
-                className={`p-3 rounded-xl border text-xs flex items-center gap-2 ${
-                  renameFeedback.type === 'success'
-                    ? 'bg-emerald-950/80 border-emerald-500/40 text-emerald-300'
-                    : 'bg-rose-950/80 border-rose-500/40 text-rose-300'
-                }`}
-              >
-                {renameFeedback.type === 'success' ? (
-                  <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                ) : (
-                  <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
-                )}
-                <span>{renameFeedback.message}</span>
-              </div>
-            )}
-
-            {/* Modal Action Buttons */}
-            <div className="flex items-center justify-end gap-3 pt-2">
-              <button
-                type="button"
-                onClick={() => setIsRenameModalOpen(false)}
-                disabled={isRenameSubmitting}
-                className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-400 hover:text-white hover:bg-slate-800 transition cursor-pointer disabled:opacity-50"
-              >
-                Cancel
-              </button>
-              <button
-                id="samba-quick-rename-confirm-btn"
-                type="button"
-                onClick={handleExecuteQuickRename}
-                disabled={isRenameSubmitting || !renameInputVal.trim()}
-                className="flex items-center gap-2 px-5 py-2 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white text-xs font-semibold shadow-lg shadow-emerald-500/20 transition cursor-pointer disabled:opacity-50"
-              >
-                {isRenameSubmitting ? (
-                  <>
-                    <RotateCw className="w-3.5 h-3.5 animate-spin" />
-                    <span>Renaming & Updating Vault...</span>
-                  </>
-                ) : (
-                  <>
-                    <Check className="w-3.5 h-3.5" />
-                    <span>Rename & Sync Vault</span>
-                  </>
-                )}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <SambaQuickRenameModal
+        isOpen={Boolean(isRenameModalOpen && renamingNode)}
+        currentLocation={renamingNode ? getMountPath(renamingNode.path) : ''}
+        inputValue={renameInputVal}
+        onChangeInput={setRenameInputVal}
+        isSubmitting={isRenameSubmitting}
+        feedback={renameFeedback}
+        onClose={() => setIsRenameModalOpen(false)}
+        onConfirm={handleExecuteQuickRename}
+      />
 
       {/* Floating Toast Notification */}
       {copyToast && (
@@ -5153,128 +4682,16 @@ export const SambaExplorer: React.FC<SambaExplorerProps> = ({
         </ErrorBoundary>
       )}
 
-      {/* JSON Path & Scan Inspector Modal */}
-      {isPathInspectorOpen && (
-        <ErrorBoundary tabName="Path Inspector">
-          <Suspense fallback={null}>
-            <JsonPathInspectorModal
-              isOpen={isPathInspectorOpen}
-              onClose={() => setIsPathInspectorOpen(false)}
-            />
-          </Suspense>
-        </ErrorBoundary>
-      )}
-
-      {/* Path Integrity Diagnostic Modal */}
-      {isIntegrityModalOpen && (
-        <ErrorBoundary tabName="Path Integrity Diagnostics">
-          <Suspense fallback={null}>
-            <PathIntegrityDiagnosticModal
-              isOpen={isIntegrityModalOpen}
-              onClose={() => setIsIntegrityModalOpen(false)}
-              sambaTree={sambaTree}
-              sambaConfig={sambaConfig}
-              setSambaTree={setSambaTree}
-            />
-          </Suspense>
-        </ErrorBoundary>
-      )}
-
-      {/* Bulk Move Destination Picker Modal */}
-      {isMoveModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-slate-900 border border-slate-700 rounded-2xl p-6 max-w-lg w-full shadow-2xl space-y-4 animate-in fade-in zoom-in-95">
-            <div className="flex items-center justify-between pb-3 border-b border-slate-800">
-              <div className="flex items-center gap-2">
-                <FolderInput className="w-5 h-5 text-indigo-400" />
-                <h3 className="text-base font-bold text-white">Move {selectedNodeIds.size} Selected Item(s)</h3>
-              </div>
-              <button
-                type="button"
-                onClick={() => setIsMoveModalOpen(false)}
-                className="p-1 rounded-lg hover:bg-slate-800 text-slate-400 hover:text-white transition cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <p className="text-xs text-slate-300">
-              Select a target destination folder within the Samba share:
-            </p>
-
-            {/* Folder list selector */}
-            <div className="max-h-60 overflow-y-auto space-y-1 bg-slate-950 p-3 rounded-xl border border-slate-800 text-xs">
-              {(() => {
-                const folderList: SambaShareNode[] = [];
-                const collectFolders = (nodes: SambaShareNode[]) => {
-                  nodes.forEach((n) => {
-                    if (n.type === 'folder' && !selectedNodeIds.has(n.id)) {
-                      folderList.push(n);
-                      if (n.children) collectFolders(n.children);
-                    }
-                  });
-                };
-                collectFolders(normalizedSambaTree);
-
-                if (folderList.length === 0) {
-                  return <div className="text-slate-500 italic py-3 text-center">No target folders available.</div>;
-                }
-
-                return folderList.map((fNode) => {
-                  const isSelectedTarget = targetMoveFolder?.id === fNode.id;
-                  return (
-                    <div
-                      key={fNode.id}
-                      onClick={() => setTargetMoveFolder(fNode)}
-                      className={`flex items-center justify-between p-2 rounded-lg cursor-pointer transition ${
-                        isSelectedTarget
-                          ? 'bg-indigo-600/40 text-white border border-indigo-500/50 font-semibold'
-                          : 'hover:bg-slate-800 text-slate-300'
-                      }`}
-                    >
-                      <div className="flex items-center gap-2 truncate">
-                        <Folder className="w-4 h-4 text-amber-400 shrink-0" />
-                        <span className="font-mono truncate">{fNode.name}</span>
-                      </div>
-                      <span className="text-[10px] text-slate-500 font-mono truncate max-w-[150px]">
-                        {fNode.path}
-                      </span>
-                    </div>
-                  );
-                });
-              })()}
-            </div>
-
-            {targetMoveFolder && (
-              <div className="p-2.5 bg-indigo-950/60 border border-indigo-500/30 rounded-xl text-xs text-indigo-200 font-mono flex items-center gap-2">
-                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                <span>Target: <strong>{targetMoveFolder.name}</strong> ({targetMoveFolder.path})</span>
-              </div>
-            )}
-
-            <div className="flex items-center justify-end gap-3 pt-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setIsMoveModalOpen(false);
-                  setTargetMoveFolder(null);
-                }}
-                className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-400 hover:text-white hover:bg-slate-800 transition cursor-pointer"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={!targetMoveFolder}
-                onClick={handleConfirmBulkMove}
-                className="px-5 py-2 rounded-xl bg-gradient-to-r from-indigo-600 to-emerald-600 hover:from-indigo-500 hover:to-emerald-500 text-white text-xs font-semibold shadow-lg transition cursor-pointer disabled:opacity-50"
-              >
-                Confirm Move
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <SambaBulkMoveModal
+        isOpen={isMoveModalOpen}
+        selectedCount={selectedNodeIds.size}
+        selectedNodeIds={selectedNodeIds}
+        tree={normalizedSambaTree}
+        targetFolder={targetMoveFolder}
+        onSelectTarget={setTargetMoveFolder}
+        onClose={() => setIsMoveModalOpen(false)}
+        onConfirm={handleConfirmBulkMove}
+      />
 
       {/* Sanitization History Panel */}
       {isSanitizationHistoryOpen && (
@@ -5289,32 +4706,55 @@ export const SambaExplorer: React.FC<SambaExplorerProps> = ({
         </ErrorBoundary>
       )}
 
-      {/* Verbose Path Resolution Log Modal */}
-      {isVerboseResolutionOpen && (
-        <ErrorBoundary tabName="Path Resolution Logs">
-          <Suspense fallback={null}>
-            <VerbosePathResolutionModal
-              isOpen={isVerboseResolutionOpen}
-              onClose={() => setIsVerboseResolutionOpen(false)}
-              initialPath={verboseSelectedPath || customScanPath || `/Volumes/${sambaConfig.share || 'media'}`}
-              defaultShare={sambaConfig.share || 'media'}
-            />
-          </Suspense>
-        </ErrorBoundary>
-      )}
+      {/* Unified Path Diagnostics Hub Modal */}
+      {(() => {
+        const activePathDiagTab: PathDiagnosticsTab | null = isDebugResolutionOpen
+          ? 'debug'
+          : isVerboseResolutionOpen
+          ? 'verbose'
+          : isIntegrityModalOpen
+          ? 'integrity'
+          : isPathInspectorOpen
+          ? 'json'
+          : null;
+        if (!activePathDiagTab) return null;
+        const shareFallback = `/Volumes/${sambaConfig.share || 'media'}`;
+        return (
+          <ErrorBoundary tabName="Path Diagnostics">
+            <Suspense fallback={null}>
+              <PathDiagnosticsHubModal
+                isOpen
+                initialTab={activePathDiagTab}
+                onClose={() => {
+                  setIsPathInspectorOpen(false);
+                  setIsIntegrityModalOpen(false);
+                  setIsVerboseResolutionOpen(false);
+                  setIsDebugResolutionOpen(false);
+                }}
+                initialPath={
+                  activePathDiagTab === 'debug'
+                    ? debugSelectedPath || customScanPath || shareFallback
+                    : verboseSelectedPath || customScanPath || shareFallback
+                }
+                defaultShare={sambaConfig.share || 'media'}
+                sambaTree={sambaTree}
+                sambaConfig={sambaConfig}
+                setSambaTree={setSambaTree}
+              />
+            </Suspense>
+          </ErrorBoundary>
+        );
+      })()}
 
-      {/* Rust Diagnostic: debug_path_resolution Modal */}
-      {isDebugResolutionOpen && (
-        <ErrorBoundary tabName="Debug Path Resolution">
-          <Suspense fallback={null}>
-            <DebugPathResolutionModal
-              isOpen={isDebugResolutionOpen}
-              onClose={() => setIsDebugResolutionOpen(false)}
-              targetPath={debugSelectedPath || customScanPath || `/Volumes/${sambaConfig.share || 'media'}`}
-            />
-          </Suspense>
-        </ErrorBoundary>
-      )}
+      <ConfirmDialog
+        isOpen={isBulkDeleteConfirmOpen}
+        title="Remove Selected Items"
+        message={`Are you sure you want to remove ${selectedNodeIds.size} selected item(s) from the Samba share view?`}
+        confirmLabel="Remove Items"
+        variant="danger"
+        onConfirm={handleConfirmBulkDelete}
+        onCancel={() => setIsBulkDeleteConfirmOpen(false)}
+      />
     </div>
   );
 };

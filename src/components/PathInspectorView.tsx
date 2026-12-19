@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, Suspense, lazy } from 'react';
 import {
   Search,
   Trash2,
@@ -17,7 +17,10 @@ import {
 } from 'lucide-react';
 import { ScanDiscoveredPathRecord, clearScanDebugHistory } from '../utils/scanPathDebugger';
 import { calculatePathCleanlinessScore } from '../utils/pathSanitizer';
-import { PathTesterModal } from './PathTesterModal';
+import { ErrorBoundary } from './ErrorBoundary';
+const PathDiagnosticsHubModal = lazy(() =>
+  import('./PathDiagnosticsHubModal').then((m) => ({ default: m.PathDiagnosticsHubModal }))
+);
 import {
   ResponsiveContainer,
   AreaChart,
@@ -520,12 +523,19 @@ export const PathInspectorView: React.FC<PathInspectorViewProps> = ({ records, o
         <span>Click column headers to sort raw vs sanitized records</span>
       </div>
 
-      {/* Interactive Path Tester Sandbox Modal */}
-      <PathTesterModal
-        isOpen={isTesterOpen}
-        onClose={() => setIsTesterOpen(false)}
-        initialPath={testerInitialPath}
-      />
+      {/* Unified Path Diagnostics Modal */}
+      {isTesterOpen && (
+        <ErrorBoundary tabName="Path Diagnostics">
+          <Suspense fallback={null}>
+            <PathDiagnosticsHubModal
+              isOpen={isTesterOpen}
+              onClose={() => setIsTesterOpen(false)}
+              initialTab="tester"
+              initialPath={testerInitialPath}
+            />
+          </Suspense>
+        </ErrorBoundary>
+      )}
     </div>
   );
 };

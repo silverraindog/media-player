@@ -126,6 +126,7 @@ export const NetworkConnectionDiagnosticsCard: React.FC<NetworkConnectionDiagnos
   useEffect(() => {
     if (isLivePingActive) {
       liveIntervalRef.current = setInterval(() => {
+        if (typeof document !== 'undefined' && document.hidden) return;
         runDiagnostics(true);
       }, 2500);
     } else if (liveIntervalRef.current) {

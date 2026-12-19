@@ -299,7 +299,10 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
       }
     };
 
-    const interval = setInterval(checkBufferHealth, 1000);
+    const interval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      checkBufferHealth();
+    }, 1000);
     return () => clearInterval(interval);
   }, [duration, media.type, playerEngine]);
 

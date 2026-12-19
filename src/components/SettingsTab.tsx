@@ -418,6 +418,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = React.memo(({
         }
         let pollCount = 0;
         fdaPollIntervalRef.current = setInterval(async () => {
+          if (typeof document !== 'undefined' && document.hidden) return;
           pollCount++;
           const status = await permissionsManager.checkFullDiskAccess(true);
           setFdaStatus(status);

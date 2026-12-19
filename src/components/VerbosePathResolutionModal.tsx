@@ -26,6 +26,7 @@ interface VerbosePathResolutionModalProps {
   onClose: () => void;
   initialPath?: string;
   defaultShare?: string;
+  embedded?: boolean;
 }
 
 export const VerbosePathResolutionModal: React.FC<VerbosePathResolutionModalProps> = ({
@@ -33,6 +34,7 @@ export const VerbosePathResolutionModal: React.FC<VerbosePathResolutionModalProp
   onClose,
   initialPath = '',
   defaultShare = 'media',
+  embedded = false,
 }) => {
   const [testPath, setTestPath] = useState(initialPath || `/Volumes/${defaultShare}`);
   const [isLoading, setIsLoading] = useState(false);
@@ -147,10 +149,15 @@ export const VerbosePathResolutionModal: React.FC<VerbosePathResolutionModalProp
     return <span className="font-mono tracking-tight break-all">{parts}</span>;
   };
 
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md animate-in fade-in duration-200">
-      <div className="bg-slate-900 border border-indigo-500/40 rounded-2xl w-full max-w-4xl max-h-[92vh] flex flex-col shadow-2xl shadow-indigo-950/70 overflow-hidden text-slate-200">
-        {/* Modal Header */}
+  const content = (
+    <div
+      className={
+        embedded
+          ? 'flex flex-col flex-1 min-h-0 overflow-hidden text-slate-200'
+          : 'bg-slate-900 border border-indigo-500/40 rounded-2xl w-full max-w-4xl max-h-[92vh] flex flex-col shadow-2xl shadow-indigo-950/70 overflow-hidden text-slate-200'
+      }
+    >
+      {!embedded && (
         <div className="px-6 py-4 border-b border-slate-800 flex items-center justify-between bg-slate-950/60 shrink-0">
           <div className="flex items-center gap-3">
             <div className="p-2.5 rounded-xl bg-indigo-600/20 border border-indigo-500/40 text-indigo-400">
@@ -175,6 +182,7 @@ export const VerbosePathResolutionModal: React.FC<VerbosePathResolutionModalProp
             <X className="w-5 h-5" />
           </button>
         </div>
+      )}
 
         {/* Modal Body */}
         <div className="p-6 overflow-y-auto space-y-5 flex-1">
@@ -532,6 +540,13 @@ export const VerbosePathResolutionModal: React.FC<VerbosePathResolutionModalProp
           </button>
         </div>
       </div>
+  );
+
+  if (embedded) return content;
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md animate-in fade-in duration-200">
+      {content}
     </div>
   );
 };

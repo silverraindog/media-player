@@ -1,3 +1,4 @@
+import fs from 'fs';
 import express from 'express';
 import http from 'http';
 import { vaultRouter } from '../src/server/routes/vaultRoutes';
@@ -9,6 +10,9 @@ import { sambaUtilityRouter } from '../src/server/routes/sambaUtilityRoutes';
 import { mediaSettingsRouter } from '../src/server/routes/mediaSettingsRoutes';
 import { createMediaArtRouter, isBlockedIpAddress } from '../src/server/routes/mediaArtRoutes';
 import { createMetadataRouter } from '../src/server/routes/metadataRoutes';
+import { createSambaFsRouter } from '../src/server/routes/sambaFsRoutes';
+import { createStreamingRouter } from '../src/server/routes/streamingRoutes';
+import { getImageBufferFromUrl, resolveSambaFullPath } from '../src/server/sambaPaths';
 
 interface CheckResult {
   label: string;
@@ -73,10 +77,19 @@ async function main() {
     })
   );
 
+  app.use(
+    createSambaFsRouter({
+      callGeminiWithTimeout: async () => null,
+      getGenAI: () => null,
+    })
+  );
+
   const server = http.createServer(app);
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const addr = server.address();
   const port = typeof addr === 'object' && addr ? addr.port : 0;
+  const streaming = createStreamingRouter({ port });
+  app.use(streaming.router);
   const baseUrl = `http://127.0.0.1:${port}`;
 
   const results: CheckResult[] = [];
@@ -357,7 +370,112 @@ async function main() {
     );
     await check('POST /api/metadata/generate-synopsis missing title', 'POST', '/api/metadata/generate-synopsis', 400, undefined, {});
     await check('POST /api/metadata/batch-enrich non-array items', 'POST', '/api/metadata/batch-enrich', 400, undefined, { items: 'bad' });
+
+    // Extracted Samba FS & streaming router checks (no fake FFmpeg previews / no bogus rename placeholders)
+    const streamMissingStart = Date.now();
+    await check(
+      'GET /api/samba/stream missing file returns 404 quickly',
+      'GET',
+      '/api/samba/stream?path=%2Fnonexistent-smoke-xyz-999.mp4',
+      404,
+      () => {
+        const elapsed = Date.now() - streamMissingStart;
+        return elapsed < 5000 ? null : `took too long (${elapsed}ms)`;
+      }
+    );
+    await check(
+      'GET /api/media/stream/:id/probe missing file returns 404',
+      'GET',
+      '/api/media/stream/smoke-missing/probe?path=%2Fnonexistent-smoke-xyz-999.mp4',
+      404
+    );
+    await check(
+      'GET /api/media/stream/:id/index.m3u8 missing file returns 404',
+      'GET',
+      '/api/media/stream/smoke-missing/index.m3u8?path=%2Fnonexistent-smoke-xyz-999.mp4',
+      404
+    );
+    await check(
+      'POST /api/media/transcode missing sourcePath returns 404',
+      'POST',
+      '/api/media/transcode',
+      404,
+      undefined,
+      { sourcePath: '/nonexistent-smoke-xyz-999.mp4' }
+    );
+    await check(
+      'POST /api/media/transcode blocks metadata IP sourceUrl',
+      'POST',
+      '/api/media/transcode',
+      400,
+      undefined,
+      { sourceUrl: 'http://169.254.169.254/latest/meta-data' }
+    );
+    await check(
+      'POST /api/media/transcode blocks file:// sourceUrl',
+      'POST',
+      '/api/media/transcode',
+      400,
+      undefined,
+      { sourceUrl: 'file:///etc/passwd' }
+    );
+    await check(
+      'POST /api/media/transcode blocks external /api/samba/stream pass-through',
+      'POST',
+      '/api/media/transcode',
+      400,
+      undefined,
+      { sourceUrl: 'http://169.254.169.254/api/samba/stream?path=x.mp4' }
+    );
+
+    const ghostRenameTarget = 'should-not-exist-smoke.mp4';
+    const ghostRenameFullPath = resolveSambaFullPath(ghostRenameTarget);
+    await check(
+      'POST /api/samba/rename-item missing source returns 404 without creating file',
+      'POST',
+      '/api/samba/rename-item',
+      404,
+      (j) => {
+        if (fs.existsSync(ghostRenameFullPath)) {
+          try {
+            fs.unlinkSync(ghostRenameFullPath);
+          } catch {}
+          return 'unexpectedly created target placeholder file';
+        }
+        return j?.physicalRenamed === false && j?.physicalCreated === false
+          ? null
+          : `unexpected rename payload: ${JSON.stringify({ physicalRenamed: j?.physicalRenamed, physicalCreated: j?.physicalCreated })}`;
+      },
+      { oldPath: 'nonexistent-smoke-xyz-999.mp4', newName: ghostRenameTarget }
+    );
+    await check('POST /api/samba/check-path empty body returns 400', 'POST', '/api/samba/check-path', 400, undefined, {});
+    await check('GET /api/media/diagnostics/ffmpeg returns availability', 'GET', '/api/media/diagnostics/ffmpeg', 200, (j) =>
+      typeof j?.available === 'boolean' ? null : `missing boolean available flag: ${JSON.stringify(j)}`
+    );
+    await check(
+      'POST /api/samba/network-diagnostics reports Unknown SMB version when unmounted',
+      'POST',
+      '/api/samba/network-diagnostics',
+      200,
+      (j) =>
+        typeof j?.smbVersion === 'string' &&
+        j.smbVersion.startsWith('Unknown') &&
+        Array.isArray(j?.smbCapabilities) &&
+        j.smbCapabilities.length === 0
+          ? null
+          : `unexpected smb fields: ${JSON.stringify({ smbVersion: j?.smbVersion, smbCapabilities: j?.smbCapabilities })}`,
+      { host: '127.0.0.1', share: 'media', mountPath: '/nonexistent-smoke-mount-xyz-999', port: 445, sampleCount: 1 }
+    );
+
+    const blockedImgBuf = await getImageBufferFromUrl('http://127.0.0.1:3000/test.png');
+    results.push({
+      label: 'getImageBufferFromUrl blocks loopback URL',
+      passed: blockedImgBuf === null,
+      status: blockedImgBuf === null ? 200 : 500,
+      detail: blockedImgBuf === null ? undefined : 'expected null for loopback image URL',
+    });
   } finally {
+    streaming.cleanupHlsSessions();
     await new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
   }
 

@@ -13,7 +13,7 @@ export interface MediaArtRouterDeps {
   getImageBufferFromUrl: (url: string) => Promise<Buffer | null>;
 }
 
-const MAX_IMAGE_PROXY_BYTES = 20 * 1024 * 1024; // 20 MB cap
+export const MAX_IMAGE_PROXY_BYTES = 20 * 1024 * 1024; // 20 MB cap
 const MAX_IMAGE_REDIRECTS = 3;
 const DATA_IMAGE_RE = /^data:(image\/[A-Za-z0-9.+-]+);base64,([A-Za-z0-9+/=\s]+)$/;
 
@@ -188,7 +188,7 @@ export async function validateExternalImageUrl(rawUrl: string): Promise<string> 
   return parsed.toString();
 }
 
-async function fetchValidatedExternalImage(
+export async function fetchValidatedExternalImage(
   rawUrl: string,
   headers: Record<string, string>,
   signal: AbortSignal
@@ -230,7 +230,7 @@ function sanitizeDownloadFilename(raw: unknown): string {
   return cleaned || 'poster.jpg';
 }
 
-function decodeDataImageUrl(imageUrl: string): { contentType: string; buffer: Buffer } | { error: string; status: number } {
+export function decodeDataImageUrl(imageUrl: string): { contentType: string; buffer: Buffer } | { error: string; status: number } {
   const matches = imageUrl.match(DATA_IMAGE_RE);
   if (!matches || matches.length !== 3) {
     return { error: 'Invalid base64 data:image URL', status: 400 };

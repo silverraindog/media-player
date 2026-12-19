@@ -26,6 +26,7 @@ interface DebugPathResolutionModalProps {
   onClose: () => void;
   targetPath?: string;
   autoRun?: boolean;
+  embedded?: boolean;
 }
 
 export const DebugPathResolutionModal: React.FC<DebugPathResolutionModalProps> = ({
@@ -33,6 +34,7 @@ export const DebugPathResolutionModal: React.FC<DebugPathResolutionModalProps> =
   onClose,
   targetPath = '',
   autoRun = true,
+  embedded = false,
 }) => {
   const [currentPath, setCurrentPath] = useState(targetPath || '/Volumes/media');
   const [isLoading, setIsLoading] = useState(false);
@@ -97,10 +99,15 @@ export const DebugPathResolutionModal: React.FC<DebugPathResolutionModalProps> =
     return true;
   });
 
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md animate-in fade-in duration-200">
-      <div className="bg-slate-900 border border-amber-500/40 rounded-2xl w-full max-w-4xl max-h-[92vh] flex flex-col shadow-2xl shadow-amber-950/70 overflow-hidden text-slate-200">
-        {/* Header */}
+  const content = (
+    <div
+      className={
+        embedded
+          ? 'flex flex-col flex-1 min-h-0 overflow-hidden text-slate-200'
+          : 'bg-slate-900 border border-amber-500/40 rounded-2xl w-full max-w-4xl max-h-[92vh] flex flex-col shadow-2xl shadow-amber-950/70 overflow-hidden text-slate-200'
+      }
+    >
+      {!embedded && (
         <div className="px-6 py-4 border-b border-slate-800 flex items-center justify-between bg-slate-950/70 shrink-0">
           <div className="flex items-center gap-3">
             <div className="p-2.5 rounded-xl bg-amber-500/20 border border-amber-500/40 text-amber-400">
@@ -127,6 +134,7 @@ export const DebugPathResolutionModal: React.FC<DebugPathResolutionModalProps> =
             <X className="w-5 h-5" />
           </button>
         </div>
+      )}
 
         {/* Input Bar */}
         <div className="p-4 border-b border-slate-800 bg-slate-950/40 flex items-center gap-2 shrink-0">
@@ -398,6 +406,13 @@ export const DebugPathResolutionModal: React.FC<DebugPathResolutionModalProps> =
           </button>
         </div>
       </div>
+  );
+
+  if (embedded) return content;
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md animate-in fade-in duration-200">
+      {content}
     </div>
   );
 };

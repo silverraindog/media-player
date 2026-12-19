@@ -22,8 +22,8 @@ import {
 import { SyncLog, DeepRefreshJobState } from '../types';
 import { SyncHealthDashboard } from './SyncHealthDashboard';
 import { ErrorBoundary } from './ErrorBoundary';
-const VerbosePathResolutionModal = lazy(() =>
-  import('./VerbosePathResolutionModal').then((m) => ({ default: m.VerbosePathResolutionModal }))
+const PathDiagnosticsHubModal = lazy(() =>
+  import('./PathDiagnosticsHubModal').then((m) => ({ default: m.PathDiagnosticsHubModal }))
 );
 
 interface ConsoleLogSectionProps {
@@ -453,11 +453,12 @@ export const ConsoleLogSection: React.FC<ConsoleLogSectionProps> = ({
       </div>
 
       {isVerboseInspectorOpen && (
-        <ErrorBoundary tabName="Path Resolution Logs">
+        <ErrorBoundary tabName="Path Diagnostics">
           <Suspense fallback={null}>
-            <VerbosePathResolutionModal
+            <PathDiagnosticsHubModal
               isOpen={isVerboseInspectorOpen}
               onClose={() => setIsVerboseInspectorOpen(false)}
+              initialTab="verbose"
               initialPath="/Volumes/media"
             />
           </Suspense>

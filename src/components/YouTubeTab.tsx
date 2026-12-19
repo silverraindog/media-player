@@ -147,6 +147,7 @@ export const YouTubeTab: React.FC = () => {
     if (!accessToken) return;
 
     const intervalId = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       console.log('[YouTubeTab] Triggering background sync...');
       fetchYouTubeData(accessToken);
     }, 30 * 60 * 1000);

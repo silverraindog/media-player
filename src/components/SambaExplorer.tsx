@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect, useRef } from 'react';
+import React, { useState, useMemo, useEffect, useRef, Suspense, lazy } from 'react';
 import {
   HardDrive,
   Folder,
@@ -47,6 +47,7 @@ import {
   Compass,
   Code,
   ChevronRight,
+  ChevronDown,
   FolderInput,
   Wand2,
   History,
@@ -80,8 +81,12 @@ import { ConsoleLogSection } from './ConsoleLogSection';
 import { MediaExtensionManager } from './MediaExtensionManager';
 import { ThumbnailCacheBar } from './ThumbnailCacheBar';
 import { CachedThumbnail } from './CachedThumbnail';
-import { BatchRenamerModal } from './BatchRenamerModal';
-import { ScanResultsOverlay } from './ScanResultsOverlay';
+const BatchRenamerModal = lazy(() =>
+  import('./BatchRenamerModal').then((m) => ({ default: m.BatchRenamerModal }))
+);
+const ScanResultsOverlay = lazy(() =>
+  import('./ScanResultsOverlay').then((m) => ({ default: m.ScanResultsOverlay }))
+);
 import { LastScanSummaryCard } from './LastScanSummaryCard';
 import { thumbnailStorage } from '../utils/thumbnailStorage';
 import { normalizeFranchiseHierarchy, isFranchisePath } from '../utils/franchiseHierarchy';
@@ -105,11 +110,21 @@ import {
   applyResolvedSeriesToVaultAndDisk,
   FALLBACK_PROVIDERS_CHAIN,
 } from '../utils/deepRefreshService';
-import { JsonPathInspectorModal } from './JsonPathInspectorModal';
-import { PathIntegrityDiagnosticModal } from './PathIntegrityDiagnosticModal';
-import { SanitizationHistoryPanel } from './SanitizationHistoryPanel';
-import { VerbosePathResolutionModal } from './VerbosePathResolutionModal';
-import { DebugPathResolutionModal } from './DebugPathResolutionModal';
+const JsonPathInspectorModal = lazy(() =>
+  import('./JsonPathInspectorModal').then((m) => ({ default: m.JsonPathInspectorModal }))
+);
+const PathIntegrityDiagnosticModal = lazy(() =>
+  import('./PathIntegrityDiagnosticModal').then((m) => ({ default: m.PathIntegrityDiagnosticModal }))
+);
+const SanitizationHistoryPanel = lazy(() =>
+  import('./SanitizationHistoryPanel').then((m) => ({ default: m.SanitizationHistoryPanel }))
+);
+const VerbosePathResolutionModal = lazy(() =>
+  import('./VerbosePathResolutionModal').then((m) => ({ default: m.VerbosePathResolutionModal }))
+);
+const DebugPathResolutionModal = lazy(() =>
+  import('./DebugPathResolutionModal').then((m) => ({ default: m.DebugPathResolutionModal }))
+);
 import { sanitizationTracker } from '../utils/sanitizationTracker';
 import { pathDebugLogger } from '../utils/debugPathLogger';
 import { logger } from '../utils/loggerService';
@@ -784,6 +799,8 @@ export const SambaExplorer: React.FC<SambaExplorerProps> = ({
   const [verboseSelectedPath, setVerboseSelectedPath] = useState<string>('');
   const [isDebugResolutionOpen, setIsDebugResolutionOpen] = useState(false);
   const [debugSelectedPath, setDebugSelectedPath] = useState<string>('');
+  const [isDiagnosticsMenuOpen, setIsDiagnosticsMenuOpen] = useState(false);
+  const diagnosticsMenuRef = useRef<HTMLDivElement | null>(null);
   const [lastPathError, setLastPathError] = useState<{ path: string; resolvedPath: string; message?: string } | null>(null);
 
   // Auto-listen for filesystem path errors dispatched across the app
@@ -1787,16 +1804,26 @@ export const SambaExplorer: React.FC<SambaExplorerProps> = ({
   } | null>(null);
   const [copyToast, setCopyToast] = useState<string | null>(null);
 
-  // Close context menu on outside click or escape
+  // Close context menu and diagnostics dropdown on outside click or escape
   useEffect(() => {
-    const handleClickOutside = () => {
+    const handleClickOutside = (e: MouseEvent) => {
       if (contextMenu.visible) {
         setContextMenu({ visible: false, x: 0, y: 0, node: null });
+      }
+      if (
+        isDiagnosticsMenuOpen &&
+        diagnosticsMenuRef.current &&
+        !diagnosticsMenuRef.current.contains(e.target as Node)
+      ) {
+        setIsDiagnosticsMenuOpen(false);
       }
     };
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setContextMenu({ visible: false, x: 0, y: 0, node: null });
+        if (isDiagnosticsMenuOpen) {
+          setIsDiagnosticsMenuOpen(false);
+        }
         if (isRenameModalOpen && !isRenameSubmitting) {
           setIsRenameModalOpen(false);
         }
@@ -1808,7 +1835,7 @@ export const SambaExplorer: React.FC<SambaExplorerProps> = ({
       window.removeEventListener('click', handleClickOutside);
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [contextMenu.visible, isRenameModalOpen, isRenameSubmitting]);
+  }, [contextMenu.visible, isDiagnosticsMenuOpen, isRenameModalOpen, isRenameSubmitting]);
 
   // Subtitle availability map computed from current sambaTree
   const subtitleAvailabilityMap = useMemo(() => {
@@ -2210,7 +2237,11 @@ export const SambaExplorer: React.FC<SambaExplorerProps> = ({
     if (pendingFolders.length === 0) return;
 
     let isSubscribed = true;
+    let isPollingTickActive = false;
     const pollInterval = setInterval(async () => {
+      if (isPollingTickActive || (typeof document !== 'undefined' && document.hidden)) return;
+      isPollingTickActive = true;
+      try {
       for (const folder of pendingFolders) {
         if (!isSubscribed) return;
         try {
@@ -2280,6 +2311,9 @@ export const SambaExplorer: React.FC<SambaExplorerProps> = ({
         } catch (err) {
           console.warn('Samba pending artwork verify failed:', folder.path, err);
         }
+      }
+      } finally {
+        isPollingTickActive = false;
       }
     }, 5000);
 
@@ -3475,74 +3509,126 @@ export const SambaExplorer: React.FC<SambaExplorerProps> = ({
               <span>Batch Renamer</span>
             </button>
 
-            {/* JSON Path & Scan Inspector Button */}
-            <button
-              id="samba-json-inspector-btn"
-              onClick={() => setIsPathInspectorOpen(true)}
-              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-cyan-950/60 hover:bg-cyan-900/80 text-cyan-200 border border-cyan-500/40 text-xs font-semibold shadow transition cursor-pointer"
-              title="Open JSON Path & Scan Inspector: View raw paths, resolved URLs, and sanitization status in real time"
-            >
-              <Code className="w-3.5 h-3.5 text-cyan-400" />
-              <span>JSON Path Inspector</span>
-            </button>
+            {/* Consolidated Diagnostics & Path Tools Menu */}
+            <div ref={diagnosticsMenuRef} className="relative">
+              <button
+                type="button"
+                id="samba-diagnostics-menu-btn"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setIsDiagnosticsMenuOpen((prev) => !prev);
+                }}
+                aria-expanded={isDiagnosticsMenuOpen}
+                className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold border transition shadow cursor-pointer ${
+                  isDiagnosticsMenuOpen
+                    ? 'bg-slate-700 text-white border-indigo-500/60'
+                    : 'bg-slate-800/90 hover:bg-slate-700 text-slate-200 border-slate-700'
+                }`}
+                title="Path diagnostics, sanitizer, history, and inspector tools"
+              >
+                <ShieldAlert className="w-3.5 h-3.5 text-amber-400" />
+                <span>Diagnostics</span>
+                <ChevronDown
+                  className={`w-3.5 h-3.5 text-slate-400 transition-transform ${
+                    isDiagnosticsMenuOpen ? 'rotate-180' : ''
+                  }`}
+                />
+              </button>
 
-            {/* Path Integrity Diagnostic Button */}
-            <button
-              id="samba-integrity-diagnostic-btn"
-              onClick={() => setIsIntegrityModalOpen(true)}
-              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-950/60 hover:bg-emerald-900/80 text-emerald-200 border border-emerald-500/40 text-xs font-semibold shadow transition cursor-pointer"
-              title="Run Path Integrity Diagnostic: Cross-reference vault paths against filesystem and detect unreachable paths or mismatches"
-            >
-              <Compass className="w-3.5 h-3.5 text-emerald-400" />
-              <span>Path Integrity Diagnostic</span>
-            </button>
+              {isDiagnosticsMenuOpen && (
+                <div
+                  role="menu"
+                  className="absolute right-0 mt-1.5 w-64 rounded-xl bg-slate-900 border border-slate-700 shadow-2xl p-1.5 z-40 space-y-0.5"
+                >
+                  <button
+                    type="button"
+                    id="samba-json-inspector-btn"
+                    onClick={() => {
+                      setIsDiagnosticsMenuOpen(false);
+                      setIsPathInspectorOpen(true);
+                    }}
+                    className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-left text-xs font-medium text-cyan-200 hover:bg-slate-800 transition cursor-pointer"
+                    title="Open JSON Path & Scan Inspector: View raw paths, resolved URLs, and sanitization status in real time"
+                  >
+                    <Code className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                    <span>JSON Path Inspector</span>
+                  </button>
 
-            {/* Global Path Sanitizer Button */}
-            <button
-              id="samba-global-sanitizer-btn"
-              onClick={handleGlobalSanitize}
-              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-teal-950/70 hover:bg-teal-900/90 text-teal-200 border border-teal-500/50 text-xs font-semibold shadow transition cursor-pointer"
-              title="Global Path Sanitizer: Bulk scan and automatically repair common path formatting errors like double-slashes and incorrect volume prefixes across the entire Samba tree"
-            >
-              <Wand2 className="w-3.5 h-3.5 text-teal-400" />
-              <span>Global Path Sanitizer</span>
-            </button>
+                  <button
+                    type="button"
+                    id="samba-integrity-diagnostic-btn"
+                    onClick={() => {
+                      setIsDiagnosticsMenuOpen(false);
+                      setIsIntegrityModalOpen(true);
+                    }}
+                    className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-left text-xs font-medium text-emerald-200 hover:bg-slate-800 transition cursor-pointer"
+                    title="Run Path Integrity Diagnostic: Cross-reference vault paths against filesystem and detect unreachable paths or mismatches"
+                  >
+                    <Compass className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                    <span>Path Integrity Diagnostic</span>
+                  </button>
 
-            {/* Sanitization History Button */}
-            <button
-              id="samba-sanitization-history-btn"
-              onClick={() => setIsSanitizationHistoryOpen(true)}
-              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-teal-950/70 hover:bg-teal-900/90 text-teal-200 border border-teal-500/50 text-xs font-semibold shadow transition cursor-pointer"
-              title="Open Sanitization History Panel: Track transformation logs performed by sanitizeSambaPath on folder paths and verify if corrected from dirty states"
-            >
-              <History className="w-3.5 h-3.5 text-teal-400" />
-              <span>Sanitization History</span>
-            </button>
+                  <button
+                    type="button"
+                    id="samba-global-sanitizer-btn"
+                    onClick={() => {
+                      setIsDiagnosticsMenuOpen(false);
+                      handleGlobalSanitize();
+                    }}
+                    className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-left text-xs font-medium text-teal-200 hover:bg-slate-800 transition cursor-pointer"
+                    title="Global Path Sanitizer: Bulk scan and automatically repair common path formatting errors like double-slashes and incorrect volume prefixes across the entire Samba tree"
+                  >
+                    <Wand2 className="w-3.5 h-3.5 text-teal-400 shrink-0" />
+                    <span>Global Path Sanitizer</span>
+                  </button>
 
-            {/* Verbose Path Resolution Log Button */}
-            <button
-              id="samba-verbose-resolution-btn"
-              onClick={() => {
-                setVerboseSelectedPath(customScanPath || `/Volumes/${sambaConfig.share || 'media'}`);
-                setIsVerboseResolutionOpen(true);
-              }}
-              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-950/70 hover:bg-indigo-900/90 text-indigo-200 border border-indigo-500/50 text-xs font-semibold shadow transition cursor-pointer"
-              title="Verbose Path Resolution Log: View raw input, normalized string, and backend std::path::Path object to verify hidden characters like \\r or trailing spaces"
-            >
-              <Terminal className="w-3.5 h-3.5 text-indigo-400" />
-              <span>Verbose Path Log</span>
-            </button>
+                  <button
+                    type="button"
+                    id="samba-sanitization-history-btn"
+                    onClick={() => {
+                      setIsDiagnosticsMenuOpen(false);
+                      setIsSanitizationHistoryOpen(true);
+                    }}
+                    className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-left text-xs font-medium text-teal-200 hover:bg-slate-800 transition cursor-pointer"
+                    title="Open Sanitization History Panel: Track transformation logs performed by sanitizeSambaPath on folder paths and verify if corrected from dirty states"
+                  >
+                    <History className="w-3.5 h-3.5 text-teal-400 shrink-0" />
+                    <span>Sanitization History</span>
+                  </button>
 
-            {/* Debug Path Resolution Button */}
-            <button
-              id="samba-toolbar-debug-stat-btn"
-              onClick={() => triggerDebugPathResolution(customScanPath || `/Volumes/${sambaConfig.share || 'media'}`)}
-              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-950/70 hover:bg-amber-900/90 text-amber-200 border border-amber-500/50 text-xs font-semibold shadow transition cursor-pointer"
-              title="Debug Path Resolution: Run full fs::metadata and fs::read_dir check to inspect permissions, file count, and OsString artifacts"
-            >
-              <ShieldAlert className="w-3.5 h-3.5 text-amber-400" />
-              <span>Debug Resolution</span>
-            </button>
+                  <div className="my-1 border-t border-slate-800" />
+
+                  <button
+                    type="button"
+                    id="samba-verbose-resolution-btn"
+                    onClick={() => {
+                      setIsDiagnosticsMenuOpen(false);
+                      setVerboseSelectedPath(customScanPath || `/Volumes/${sambaConfig.share || 'media'}`);
+                      setIsVerboseResolutionOpen(true);
+                    }}
+                    className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-left text-xs font-medium text-indigo-200 hover:bg-slate-800 transition cursor-pointer"
+                    title="Verbose Path Resolution Log: View raw input, normalized string, and backend std::path::Path object to verify hidden characters like \\r or trailing spaces"
+                  >
+                    <Terminal className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
+                    <span>Verbose Path Log</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    id="samba-toolbar-debug-stat-btn"
+                    onClick={() => {
+                      setIsDiagnosticsMenuOpen(false);
+                      triggerDebugPathResolution(customScanPath || `/Volumes/${sambaConfig.share || 'media'}`);
+                    }}
+                    className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-left text-xs font-medium text-amber-200 hover:bg-slate-800 transition cursor-pointer"
+                    title="Debug Path Resolution: Run full fs::metadata and fs::read_dir check to inspect permissions, file count, and OsString artifacts"
+                  >
+                    <ShieldAlert className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                    <span>Debug Resolution</span>
+                  </button>
+                </div>
+              )}
+            </div>
 
             {/* Preview Mode Toggle Button */}
             <button
@@ -4871,25 +4957,29 @@ export const SambaExplorer: React.FC<SambaExplorerProps> = ({
         </>
       )}
 
-      {/* Batch Renamer Modal */}
-      <BatchRenamerModal
-        isOpen={isBatchRenamerOpen}
-        onClose={() => setIsBatchRenamerOpen(false)}
-        nodes={sambaTree}
-        onApplyRename={(renamedMap) => {
-          const updateTreeNames = (nodes: SambaShareNode[]): SambaShareNode[] => {
-            return nodes.map((n) => {
-              const newName = renamedMap[n.id];
-              return {
-                ...n,
-                name: newName || n.name,
-                children: n.children ? updateTreeNames(n.children) : undefined,
+      {/* Batch Renamer Modal (lazy-mounted only when open) */}
+      {isBatchRenamerOpen && (
+        <Suspense fallback={null}>
+          <BatchRenamerModal
+            isOpen={isBatchRenamerOpen}
+            onClose={() => setIsBatchRenamerOpen(false)}
+            nodes={sambaTree}
+            onApplyRename={(renamedMap) => {
+              const updateTreeNames = (nodes: SambaShareNode[]): SambaShareNode[] => {
+                return nodes.map((n) => {
+                  const newName = renamedMap[n.id];
+                  return {
+                    ...n,
+                    name: newName || n.name,
+                    children: n.children ? updateTreeNames(n.children) : undefined,
+                  };
+                });
               };
-            });
-          };
-          setSambaTree(updateTreeNames(sambaTree));
-        }}
-      />
+              setSambaTree(updateTreeNames(sambaTree));
+            }}
+          />
+        </Suspense>
+      )}
 
       {/* Preview Mode Floating Card Tooltip */}
       {isPreviewMode && hoveredFolder && (
@@ -5250,27 +5340,37 @@ export const SambaExplorer: React.FC<SambaExplorerProps> = ({
 
       {/* Scan Statistics Overlay */}
       {showStatsOverlay && statsData && (
-        <ScanResultsOverlay
-          isOpen={showStatsOverlay}
-          onClose={() => setShowStatsOverlay(false)}
-          stats={statsData}
-        />
+        <Suspense fallback={null}>
+          <ScanResultsOverlay
+            isOpen={showStatsOverlay}
+            onClose={() => setShowStatsOverlay(false)}
+            stats={statsData}
+          />
+        </Suspense>
       )}
 
       {/* JSON Path & Scan Inspector Modal */}
-      <JsonPathInspectorModal
-        isOpen={isPathInspectorOpen}
-        onClose={() => setIsPathInspectorOpen(false)}
-      />
+      {isPathInspectorOpen && (
+        <Suspense fallback={null}>
+          <JsonPathInspectorModal
+            isOpen={isPathInspectorOpen}
+            onClose={() => setIsPathInspectorOpen(false)}
+          />
+        </Suspense>
+      )}
 
       {/* Path Integrity Diagnostic Modal */}
-      <PathIntegrityDiagnosticModal
-        isOpen={isIntegrityModalOpen}
-        onClose={() => setIsIntegrityModalOpen(false)}
-        sambaTree={sambaTree}
-        sambaConfig={sambaConfig}
-        setSambaTree={setSambaTree}
-      />
+      {isIntegrityModalOpen && (
+        <Suspense fallback={null}>
+          <PathIntegrityDiagnosticModal
+            isOpen={isIntegrityModalOpen}
+            onClose={() => setIsIntegrityModalOpen(false)}
+            sambaTree={sambaTree}
+            sambaConfig={sambaConfig}
+            setSambaTree={setSambaTree}
+          />
+        </Suspense>
+      )}
 
       {/* Bulk Move Destination Picker Modal */}
       {isMoveModalOpen && (
@@ -5369,26 +5469,38 @@ export const SambaExplorer: React.FC<SambaExplorerProps> = ({
       )}
 
       {/* Sanitization History Panel */}
-      <SanitizationHistoryPanel
-        isOpen={isSanitizationHistoryOpen}
-        onClose={() => setIsSanitizationHistoryOpen(false)}
-        sambaTree={sambaTree}
-      />
+      {isSanitizationHistoryOpen && (
+        <Suspense fallback={null}>
+          <SanitizationHistoryPanel
+            isOpen={isSanitizationHistoryOpen}
+            onClose={() => setIsSanitizationHistoryOpen(false)}
+            sambaTree={sambaTree}
+          />
+        </Suspense>
+      )}
 
       {/* Verbose Path Resolution Log Modal */}
-      <VerbosePathResolutionModal
-        isOpen={isVerboseResolutionOpen}
-        onClose={() => setIsVerboseResolutionOpen(false)}
-        initialPath={verboseSelectedPath || customScanPath || `/Volumes/${sambaConfig.share || 'media'}`}
-        defaultShare={sambaConfig.share || 'media'}
-      />
+      {isVerboseResolutionOpen && (
+        <Suspense fallback={null}>
+          <VerbosePathResolutionModal
+            isOpen={isVerboseResolutionOpen}
+            onClose={() => setIsVerboseResolutionOpen(false)}
+            initialPath={verboseSelectedPath || customScanPath || `/Volumes/${sambaConfig.share || 'media'}`}
+            defaultShare={sambaConfig.share || 'media'}
+          />
+        </Suspense>
+      )}
 
       {/* Rust Diagnostic: debug_path_resolution Modal */}
-      <DebugPathResolutionModal
-        isOpen={isDebugResolutionOpen}
-        onClose={() => setIsDebugResolutionOpen(false)}
-        targetPath={debugSelectedPath || customScanPath || `/Volumes/${sambaConfig.share || 'media'}`}
-      />
+      {isDebugResolutionOpen && (
+        <Suspense fallback={null}>
+          <DebugPathResolutionModal
+            isOpen={isDebugResolutionOpen}
+            onClose={() => setIsDebugResolutionOpen(false)}
+            targetPath={debugSelectedPath || customScanPath || `/Volumes/${sambaConfig.share || 'media'}`}
+          />
+        </Suspense>
+      )}
     </div>
   );
 };

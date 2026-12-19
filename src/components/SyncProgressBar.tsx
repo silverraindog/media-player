@@ -342,6 +342,19 @@ export const SyncProgressBar: React.FC<SyncProgressBarProps> = ({
   const [stallDuration, setStallDuration] = useState(0);
 
   // Monitor updates to detect stalls (e.g. no progress for 20 seconds)
+  // Track last progress update without resetting the stall-detection interval on every tick
+  useEffect(() => {
+    if (!progress.isActive || progress.phase === 'completed' || progress.phase === 'idle') {
+      return;
+    }
+    if (progress.processedCount !== lastProcessedRef.current || progress.currentStep !== lastStepRef.current) {
+      lastUpdateRef.current = Date.now();
+      lastProcessedRef.current = progress.processedCount;
+      lastStepRef.current = progress.currentStep;
+      setIsStalled(false);
+    }
+  }, [progress.processedCount, progress.currentStep, progress.isActive, progress.phase]);
+
   useEffect(() => {
     if (!progress.isActive || progress.phase === 'completed' || progress.phase === 'idle') {
       setIsStalled(false);
@@ -349,10 +362,10 @@ export const SyncProgressBar: React.FC<SyncProgressBarProps> = ({
       return;
     }
 
+    lastUpdateRef.current = Date.now();
     const checkStall = () => {
-      const now = Date.now();
-      const timeSinceUpdate = now - lastUpdateRef.current;
-      
+      const timeSinceUpdate = Date.now() - lastUpdateRef.current;
+
       if (timeSinceUpdate > 15000) { // 15 seconds threshold
         setIsStalled(true);
         setStallDuration(Math.floor(timeSinceUpdate / 1000));
@@ -363,17 +376,8 @@ export const SyncProgressBar: React.FC<SyncProgressBarProps> = ({
     };
 
     const interval = setInterval(checkStall, 2000);
-
-    // Update last seen progress
-    if (progress.processedCount !== lastProcessedRef.current || progress.currentStep !== lastStepRef.current) {
-      lastUpdateRef.current = Date.now();
-      lastProcessedRef.current = progress.processedCount;
-      lastStepRef.current = progress.currentStep;
-      setIsStalled(false);
-    }
-
     return () => clearInterval(interval);
-  }, [progress.processedCount, progress.currentStep, progress.isActive, progress.phase]);
+  }, [progress.isActive, progress.phase]);
 
   // Dynamic processing speed tracking (items per second)
   const scanStartTimeRef = useRef<number | null>(null);

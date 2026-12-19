@@ -280,13 +280,17 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
     if (!el) return;
 
     const checkBufferHealth = () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       try {
         if (el.buffered && el.buffered.length > 0) {
           const bufferedEnd = el.buffered.end(el.buffered.length - 1);
           const current = el.currentTime;
           const bufferRemaining = Math.max(0, bufferedEnd - current);
-          setBufferSecondsRemaining(bufferRemaining);
-          setIsBufferingCache(bufferRemaining < 1.5 && !el.paused && !el.ended && el.readyState < 3);
+          setBufferSecondsRemaining((prev) =>
+            Math.abs(prev - bufferRemaining) >= 0.1 ? bufferRemaining : prev
+          );
+          const nextBuffering = bufferRemaining < 1.5 && !el.paused && !el.ended && el.readyState < 3;
+          setIsBufferingCache((prev) => (prev === nextBuffering ? prev : nextBuffering));
         }
       } catch {
         // Ignore
@@ -1006,7 +1010,10 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
   // Periodic 1-second interval to check buffer health & stall state
   useEffect(() => {
     inspectBufferHealth();
-    const interval = setInterval(inspectBufferHealth, 1000);
+    const interval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      inspectBufferHealth();
+    }, 1000);
     return () => clearInterval(interval);
   }, [inspectBufferHealth]);
 
@@ -1117,6 +1124,7 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
     }
     
     const interval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       inspectVideoSrc();
     }, 2000);
     

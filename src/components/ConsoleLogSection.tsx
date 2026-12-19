@@ -444,11 +444,13 @@ export const ConsoleLogSection: React.FC<ConsoleLogSectionProps> = ({
         )}
       </div>
 
-      <VerbosePathResolutionModal
-        isOpen={isVerboseInspectorOpen}
-        onClose={() => setIsVerboseInspectorOpen(false)}
-        initialPath="/Volumes/media"
-      />
+      {isVerboseInspectorOpen && (
+        <VerbosePathResolutionModal
+          isOpen={isVerboseInspectorOpen}
+          onClose={() => setIsVerboseInspectorOpen(false)}
+          initialPath="/Volumes/media"
+        />
+      )}
     </div>
   );
 };

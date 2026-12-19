@@ -7,8 +7,8 @@ export const FfmpegTranscodeLogsCard: React.FC = () => {
   const [autoRefresh, setAutoRefresh] = useState<boolean>(true);
   const [copied, setCopied] = useState<boolean>(false);
 
-  const fetchLogs = useCallback(async () => {
-    setLoading(true);
+  const fetchLogs = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
       const res = await fetch('/api/media/stream/logs');
       if (res.ok) {
@@ -28,14 +28,17 @@ export const FfmpegTranscodeLogsCard: React.FC = () => {
     } catch (err) {
       console.warn('Failed to fetch transcode logs:', err);
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
     fetchLogs();
     if (!autoRefresh) return;
-    const interval = setInterval(fetchLogs, 4000);
+    const interval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      fetchLogs(true);
+    }, 4000);
     return () => clearInterval(interval);
   }, [fetchLogs, autoRefresh]);
 
@@ -82,11 +85,11 @@ export const FfmpegTranscodeLogsCard: React.FC = () => {
               onChange={(e) => setAutoRefresh(e.target.checked)}
               className="rounded bg-slate-800 border-slate-700 text-cyan-600 focus:ring-0"
             />
-            <span>Auto-poll (3s)</span>
+            <span>Auto-poll (4s)</span>
           </label>
 
           <button
-            onClick={fetchLogs}
+            onClick={() => fetchLogs(false)}
             disabled={loading}
             className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold rounded-lg transition flex items-center gap-1.5 cursor-pointer"
             title="Refresh Logs"

@@ -87,6 +87,7 @@ export const SambaVolumeHealthCard: React.FC<SambaVolumeHealthCardProps> = ({
     runNetworkProbe();
 
     const interval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       runNetworkProbe();
     }, isScanningOrSyncing ? 4000 : 12000); // Probe faster when active scans are running
 
@@ -99,6 +100,7 @@ export const SambaVolumeHealthCard: React.FC<SambaVolumeHealthCardProps> = ({
   // Dynamic simulated throughput rates
   useEffect(() => {
     const interval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       setHistory((prev) => {
         const now = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
         

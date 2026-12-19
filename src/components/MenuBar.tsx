@@ -777,84 +777,97 @@ export const MenuBar: React.FC<MenuBarProps> = React.memo(({
             </div>
           </div>
 
-          {/* High-Level Management Navigation (Search, Explorer, Mounts) */}
+          {/* Grouped Management Navigation (Library | Storage | System) */}
           <div className="flex items-center gap-1.5 flex-wrap">
-            <span className="text-[10px] uppercase font-bold tracking-wider text-slate-500 hidden xl:inline mr-1">
-              Management:
-            </span>
+            {/* Library */}
+            <div className="flex items-center gap-1">
+              <span className="text-[10px] uppercase font-bold tracking-wider text-slate-500 hidden xl:inline mr-0.5">
+                Library
+              </span>
+              <button
+                id="mgmt-nav-search-btn"
+                onClick={() => {
+                  setActiveTab('search');
+                  if (onSelectViewMediaType) onSelectViewMediaType('all');
+                }}
+                className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold transition cursor-pointer ${
+                  activeTab === 'search' && selectedMediaType === 'all'
+                    ? 'bg-indigo-600 text-white shadow-xs ring-1 ring-indigo-400/50'
+                    : 'bg-slate-900 text-slate-300 hover:text-white hover:bg-slate-850 border border-slate-800'
+                }`}
+              >
+                <Search className="w-3.5 h-3.5 text-indigo-400" />
+                <span>Search</span>
+              </button>
+            </div>
 
-            {/* Search & Ingest Button */}
-            <button
-              id="mgmt-nav-search-btn"
-              onClick={() => {
-                setActiveTab('search');
-                if (onSelectViewMediaType) onSelectViewMediaType('all');
-              }}
-              className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold transition cursor-pointer ${
-                activeTab === 'search' && selectedMediaType === 'all'
-                  ? 'bg-indigo-600 text-white shadow-xs ring-1 ring-indigo-400/50'
-                  : 'bg-slate-900 text-slate-300 hover:text-white hover:bg-slate-850 border border-slate-800'
-              }`}
-            >
-              <Search className="w-3.5 h-3.5 text-indigo-400" />
-              <span>Search</span>
-            </button>
+            <span className="h-4 w-px bg-slate-800 hidden sm:inline-block" aria-hidden="true" />
 
-            {/* Samba Explorer Button */}
-            <button
-              id="mgmt-nav-explorer-btn"
-              onClick={() => setActiveTab('explorer')}
-              className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold transition cursor-pointer ${
-                activeTab === 'explorer'
-                  ? 'bg-emerald-600 text-white shadow-xs ring-1 ring-emerald-400/50'
-                  : 'bg-slate-900 text-slate-300 hover:text-white hover:bg-slate-850 border border-slate-800'
-              }`}
-            >
-              <FolderTree className="w-3.5 h-3.5 text-emerald-400" />
-              <span>Explorer</span>
-            </button>
+            {/* Storage */}
+            <div className="flex items-center gap-1">
+              <span className="text-[10px] uppercase font-bold tracking-wider text-slate-500 hidden xl:inline mr-0.5">
+                Storage
+              </span>
+              <button
+                id="mgmt-nav-explorer-btn"
+                onClick={() => setActiveTab('explorer')}
+                className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold transition cursor-pointer ${
+                  activeTab === 'explorer'
+                    ? 'bg-emerald-600 text-white shadow-xs ring-1 ring-emerald-400/50'
+                    : 'bg-slate-900 text-slate-300 hover:text-white hover:bg-slate-850 border border-slate-800'
+                }`}
+              >
+                <FolderTree className="w-3.5 h-3.5 text-emerald-400" />
+                <span>Explorer</span>
+              </button>
 
-            {/* Mounts & Connection Button */}
-            <button
-              id="mgmt-nav-mounts-btn"
-              onClick={() => setActiveTab('samba-mount')}
-              className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold transition cursor-pointer ${
-                activeTab === 'samba-mount'
-                  ? 'bg-amber-600 text-white shadow-xs ring-1 ring-amber-400/50'
-                  : 'bg-slate-900 text-slate-300 hover:text-white hover:bg-slate-850 border border-slate-800'
-              }`}
-            >
-              <HardDrive className="w-3.5 h-3.5 text-amber-400" />
-              <span>Mounts</span>
-            </button>
+              <button
+                id="mgmt-nav-mounts-btn"
+                onClick={() => setActiveTab('samba-mount')}
+                className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold transition cursor-pointer ${
+                  activeTab === 'samba-mount'
+                    ? 'bg-amber-600 text-white shadow-xs ring-1 ring-amber-400/50'
+                    : 'bg-slate-900 text-slate-300 hover:text-white hover:bg-slate-850 border border-slate-800'
+                }`}
+              >
+                <HardDrive className="w-3.5 h-3.5 text-amber-400" />
+                <span>Mounts</span>
+              </button>
+            </div>
 
-            {/* Console Log Button */}
-            <button
-              id="mgmt-nav-console-btn"
-              onClick={() => setActiveTab('console')}
-              className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold transition cursor-pointer ${
-                activeTab === 'console'
-                  ? 'bg-cyan-600 text-white shadow-xs ring-1 ring-cyan-400/50'
-                  : 'bg-slate-900 text-slate-300 hover:text-white hover:bg-slate-850 border border-slate-800'
-              }`}
-            >
-              <Terminal className="w-3.5 h-3.5 text-cyan-400" />
-              <span>Console</span>
-            </button>
+            <span className="h-4 w-px bg-slate-800 hidden sm:inline-block" aria-hidden="true" />
 
-            {/* Settings & Schedule Button */}
-            <button
-              id="mgmt-nav-settings-btn"
-              onClick={() => setActiveTab('settings')}
-              className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold transition cursor-pointer ${
-                activeTab === 'settings'
-                  ? 'bg-indigo-600 text-white shadow-xs ring-1 ring-indigo-400/50'
-                  : 'bg-slate-900 text-slate-300 hover:text-white hover:bg-slate-850 border border-slate-800'
-              }`}
-            >
-              <Settings className="w-3.5 h-3.5 text-indigo-400" />
-              <span>Settings</span>
-            </button>
+            {/* System */}
+            <div className="flex items-center gap-1">
+              <span className="text-[10px] uppercase font-bold tracking-wider text-slate-500 hidden xl:inline mr-0.5">
+                System
+              </span>
+              <button
+                id="mgmt-nav-console-btn"
+                onClick={() => setActiveTab('console')}
+                className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold transition cursor-pointer ${
+                  activeTab === 'console'
+                    ? 'bg-cyan-600 text-white shadow-xs ring-1 ring-cyan-400/50'
+                    : 'bg-slate-900 text-slate-300 hover:text-white hover:bg-slate-850 border border-slate-800'
+                }`}
+              >
+                <Terminal className="w-3.5 h-3.5 text-cyan-400" />
+                <span>Console</span>
+              </button>
+
+              <button
+                id="mgmt-nav-settings-btn"
+                onClick={() => setActiveTab('settings')}
+                className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold transition cursor-pointer ${
+                  activeTab === 'settings'
+                    ? 'bg-indigo-600 text-white shadow-xs ring-1 ring-indigo-400/50'
+                    : 'bg-slate-900 text-slate-300 hover:text-white hover:bg-slate-850 border border-slate-800'
+                }`}
+              >
+                <Settings className="w-3.5 h-3.5 text-indigo-400" />
+                <span>Settings</span>
+              </button>
+            </div>
           </div>
 
           {/* Right Status Summary */}

@@ -373,10 +373,18 @@ export const SettingsTab: React.FC<SettingsTabProps> = React.memo(({
   const [copiedSettingsPath, setCopiedSettingsPath] = useState(false);
   const [isHelpModalOpen, setIsHelpModalOpen] = useState(false);
 
+  const fdaPollIntervalRef = React.useRef<ReturnType<typeof setInterval> | null>(null);
+
   useEffect(() => {
     permissionsManager.checkFullDiskAccess().then(setFdaStatus);
     const unsub = permissionsManager.subscribe(setFdaStatus);
-    return () => unsub();
+    return () => {
+      unsub();
+      if (fdaPollIntervalRef.current) {
+        clearInterval(fdaPollIntervalRef.current);
+        fdaPollIntervalRef.current = null;
+      }
+    };
   }, []);
 
   const handleRequestFullDiskAccess = async () => {
@@ -405,13 +413,19 @@ export const SettingsTab: React.FC<SettingsTabProps> = React.memo(({
         });
 
         // Live polling every 1s for 15s to detect when user flips toggle in System Settings
+        if (fdaPollIntervalRef.current) {
+          clearInterval(fdaPollIntervalRef.current);
+        }
         let pollCount = 0;
-        const interval = setInterval(async () => {
+        fdaPollIntervalRef.current = setInterval(async () => {
           pollCount++;
           const status = await permissionsManager.checkFullDiskAccess(true);
           setFdaStatus(status);
           if (status.hasFullDiskAccess) {
-            clearInterval(interval);
+            if (fdaPollIntervalRef.current) {
+              clearInterval(fdaPollIntervalRef.current);
+              fdaPollIntervalRef.current = null;
+            }
             setIsPollingFda(false);
             setFdaToast({
               type: 'success',
@@ -419,7 +433,10 @@ export const SettingsTab: React.FC<SettingsTabProps> = React.memo(({
             });
             setFdaActionMessage('✓ Full Disk Access successfully allowed and verified!');
           } else if (pollCount >= 15) {
-            clearInterval(interval);
+            if (fdaPollIntervalRef.current) {
+              clearInterval(fdaPollIntervalRef.current);
+              fdaPollIntervalRef.current = null;
+            }
             setIsPollingFda(false);
             setFdaToast({
               type: 'warning',

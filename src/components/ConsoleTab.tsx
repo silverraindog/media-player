@@ -1145,9 +1145,9 @@ export const ConsoleTab: React.FC<ConsoleTabProps> = ({
   const ffmpegLogsEndRef = useRef<HTMLDivElement | null>(null);
 
   // Fetch backend FFmpeg stream stderr lines and transcode queue
-  const fetchFfmpegLogs = async () => {
+  const fetchFfmpegLogs = async (silent = false) => {
     try {
-      setIsFfmpegLoading(true);
+      if (!silent) setIsFfmpegLoading(true);
       const res = await fetch('/api/media/stream/logs?limit=300');
       if (res.ok) {
         const data = await res.json();
@@ -1173,15 +1173,18 @@ export const ConsoleTab: React.FC<ConsoleTabProps> = ({
     } catch (err) {
       // ignore transient polling errors
     } finally {
-      setIsFfmpegLoading(false);
+      if (!silent) setIsFfmpegLoading(false);
     }
   };
 
   // Poll FFmpeg logs and queue periodically when viewing or active
   useEffect(() => {
-    fetchFfmpegLogs();
+    fetchFfmpegLogs(false);
     if (activeDiagnosticTab === 'ffmpeg-transcode' && isFfmpegAutoRefresh) {
-      const interval = setInterval(fetchFfmpegLogs, 3500);
+      const interval = setInterval(() => {
+        if (typeof document !== 'undefined' && document.hidden) return;
+        fetchFfmpegLogs(true);
+      }, 3500);
       return () => clearInterval(interval);
     }
   }, [activeDiagnosticTab, isFfmpegAutoRefresh]);
@@ -1991,7 +1994,7 @@ export const ConsoleTab: React.FC<ConsoleTabProps> = ({
 
               <button
                 type="button"
-                onClick={fetchFfmpegLogs}
+                onClick={() => fetchFfmpegLogs(false)}
                 disabled={isFfmpegLoading}
                 className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 rounded-xl text-xs font-semibold transition flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
               >

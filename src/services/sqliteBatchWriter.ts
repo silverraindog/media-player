@@ -304,7 +304,7 @@ class SqliteBatchWriterService {
       if (this.secondsRemaining <= 0) {
         this.secondsRemaining = BATCH_INTERVAL_SECONDS;
         this.flushNow();
-      } else {
+      } else if (typeof document === 'undefined' || !document.hidden) {
         this.notifySubscribers();
       }
     }, 1000);

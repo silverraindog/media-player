@@ -28,6 +28,8 @@ import {
   getMediaDistributionStatsFromDb,
   hardResetAndDeleteDatabaseFiles,
 } from '../database';
+import { isReadOnlySql } from '../db/sqlGuard';
+import { authorizeSqlWriteRequest } from '../authGuard';
 
 export const dbMediaRouter = Router();
 
@@ -418,14 +420,34 @@ dbMediaRouter.delete('/api/db/history', async (_req: Request, res: Response) => 
   }
 });
 
-// Run custom SQL query in SQLite for data exploration (read-only by default)
+// Run custom SQL query in SQLite for data exploration (read-only by default; writes require server flag + admin token)
 dbMediaRouter.post('/api/db/query', async (req: Request, res: Response) => {
   try {
     const { sql, allowWrite } = req.body || {};
     if (typeof sql !== 'string' || !sql.trim()) {
       return res.status(400).json({ success: false, error: 'SQL statement is required' });
     }
-    const result = await executeRawSqlQuery(sql, { allowWrite: allowWrite === true });
+    const readOnly = isReadOnlySql(sql);
+    const wantsWrite = allowWrite === true || !readOnly;
+    if (wantsWrite) {
+      if (!readOnly && allowWrite !== true) {
+        return res.status(403).json({
+          success: false,
+          error: 'Read-only SQL mode',
+          message:
+            'Write, schema-changing, or multi-statement SQL is blocked in read-only mode. Only single SELECT, WITH, EXPLAIN, or read-only PRAGMA queries are allowed by default.',
+        });
+      }
+      const authResult = authorizeSqlWriteRequest(req.headers);
+      if (!authResult.authorized) {
+        return res.status(403).json({
+          success: false,
+          error: 'SQL write forbidden',
+          message: authResult.reason,
+        });
+      }
+    }
+    const result = await executeRawSqlQuery(sql, { allowWrite: wantsWrite && allowWrite === true });
     return res.json({ success: true, result });
   } catch (error: any) {
     if (error?.code === 'SQL_WRITE_FORBIDDEN') {

@@ -57,7 +57,6 @@ import {
 } from './utils/folderClassifier';
 import {
   DEFAULT_MEDIA_SCAN_CONFIG,
-  detectMediaType,
   extractAllMediaFromSambaTreeAsync,
   parseTitleAndYear,
   parsedFileToMediaMetadata,
@@ -74,7 +73,6 @@ import {
   VolumeMountInfo,
 } from './utils/tauriBridge';
 import { normalizeFranchiseHierarchy } from './utils/franchiseHierarchy';
-import { extractCollectionFromPath } from './utils/collections';
 import { logger } from './utils/loggerService';
 import { apiCall } from './lib/api';
 import { sqliteBatchWriter } from './services/sqliteBatchWriter';
@@ -84,6 +82,7 @@ import { mediaLibraryReducer } from './reducers/mediaLibraryReducer';
 import { createMediaLibrarySelectors } from './selectors/mediaLibrarySelectors';
 import { backgroundSyncService } from './services/backgroundSyncService';
 import { metadataSearchWorkerClient } from './services/metadataSearchWorkerClient';
+import { mediaScannerWorkerPool } from './workers/mediaScannerWorkerPool';
 import { createRafLatest } from './utils/rafBatcher';
 import {
   buildVaultStatePatch,
@@ -91,151 +90,21 @@ import {
   compactVaultSnapshot,
   VaultStateSections,
 } from './utils/vaultStateDiff';
+import {
+  DEFAULT_SAMBA_CONFIG,
+  DEFAULT_TRANSCODE_CONFIG,
+  INITIAL_SYNC_PROGRESS,
+  readStorageJson,
+  stripDeadBlobUrls,
+  hydrateMediaRecord,
+  buildImportedMediaItemsFromInputs,
+  mergeCollectionsFromSources,
+  countSambaTreeNodesCapped,
+} from './utils/appSyncHelpers';
 import { APP_VERSION, APP_RELEASE_TAG } from './version';
 import { AlertTriangle, RotateCw } from 'lucide-react';
 
-const DEFAULT_SAMBA_CONFIG: SambaConfig = {
-  enabled: false,
-  hostPath: '/Volumes/media',
-  server: '192.168.1.150',
-  share: 'media',
-  port: 445,
-  workgroup: 'WORKGROUP',
-  username: 'guest',
-  password: '',
-  isGuest: true,
-  targetPlatform: 'all',
-  baseMountPath: '/Volumes/media',
-  mountPath: '/Volumes/media',
-  customMountPaths: [],
-  depthLimit: 30,
-};
 
-const DEFAULT_TRANSCODE_CONFIG: TranscodeConfig = {
-  codec: 'h264',
-  resolution: '1080p',
-  maxCacheSizeGb: 20,
-  hwAccel: {
-    enabled: true,
-    nvenc: false,
-    videotoolbox: true,
-    vaapi: false,
-    h264: true,
-    hevc: true,
-    av1: false,
-  },
-  presets: [
-    {
-      id: 'preset-balanced-1080p',
-      name: 'Balanced 1080p Stream',
-      resolution: '1080p',
-      bitrate: '8 Mbps',
-      hwAccelType: 'videotoolbox',
-    },
-    {
-      id: 'preset-direct-4k',
-      name: 'Direct / High Bitrate 4K',
-      resolution: '4k',
-      bitrate: '25 Mbps',
-      hwAccelType: 'none',
-    },
-  ],
-  activePresetId: 'preset-balanced-1080p',
-};
-
-const INITIAL_SYNC_PROGRESS: SyncProgressState = {
-  isActive: false,
-  phase: 'idle',
-  currentStep: 0,
-  totalSteps: 0,
-  currentPath: '',
-  processedCount: 0,
-  totalCount: 0,
-};
-
-function readStorageJson<T>(key: string, fallback: T): T {
-  try {
-    const raw = localStorage.getItem(key);
-    if (!raw) return fallback;
-    return JSON.parse(raw) as T;
-  } catch {
-    return fallback;
-  }
-}
-
-let loadedWorkerPool: { terminateAll: () => void } | null = null;
-
-function stripDeadBlobUrls(item: MediaMetadata): MediaMetadata {
-  const cleaned: MediaMetadata = { ...item };
-  if (cleaned.localBlobUrl && cleaned.localBlobUrl.startsWith('blob:')) {
-    delete cleaned.localBlobUrl;
-  }
-  if (cleaned.playbackUrl && cleaned.playbackUrl.startsWith('blob:')) {
-    cleaned.playbackUrl = cleaned.path || undefined;
-  }
-  return cleaned;
-}
-
-function hydrateMediaRecord(row: any): MediaMetadata | null {
-  if (!row) return null;
-  let parsedRaw: any = null;
-  if (row.raw_data) {
-    try {
-      parsedRaw = typeof row.raw_data === 'string' ? JSON.parse(row.raw_data) : row.raw_data;
-    } catch {}
-  }
-
-  if (parsedRaw && typeof parsedRaw === 'object' && parsedRaw.title) {
-    return stripDeadBlobUrls({
-      ...parsedRaw,
-      id: parsedRaw.id || row.id,
-      type: parsedRaw.type || row.media_type || 'movie',
-      title: parsedRaw.title || row.title,
-      posterUrl: parsedRaw.posterUrl || row.poster_url || '',
-      fanartUrl: parsedRaw.fanartUrl || row.fanart_url || parsedRaw.posterUrl || row.poster_url || '',
-      path: parsedRaw.path || row.file_path || undefined,
-      folderPath: parsedRaw.folderPath || parsedRaw.recommendedFolderStructure || row.recommended_folder || undefined,
-      recommendedFolderStructure: parsedRaw.recommendedFolderStructure || row.recommended_folder || '',
-    } as MediaMetadata);
-  }
-
-  if (!row.title && !row.id) return null;
-
-  let genres: string[] = ['Media'];
-  try {
-    if (Array.isArray(row.genres)) {
-      genres = row.genres;
-    } else if (typeof row.genres === 'string' && row.genres.trim()) {
-      const parsedGenres = JSON.parse(row.genres);
-      if (Array.isArray(parsedGenres)) genres = parsedGenres;
-    }
-  } catch {
-    if (typeof row.genres === 'string' && row.genres.trim()) genres = [row.genres];
-  }
-
-  const normalizedType: MediaType =
-    row.media_type === 'series' || row.media_type === 'album' || row.media_type === 'movie'
-      ? row.media_type
-      : 'movie';
-
-  return stripDeadBlobUrls({
-    id: row.id,
-    type: normalizedType,
-    title: row.title || 'Untitled',
-    originalTitle: row.original_title || row.title || 'Untitled',
-    overview: row.synopsis || '',
-    year: row.year || new Date().getFullYear(),
-    rating: typeof row.rating === 'number' ? row.rating : 0,
-    posterUrl: row.poster_url || '',
-    fanartUrl: row.fanart_url || row.poster_url || '',
-    genres,
-    recommendedFolderStructure: row.recommended_folder || '',
-    recommendedFilenames: [],
-    folderPath: row.recommended_folder || undefined,
-    path: row.file_path || undefined,
-    source: 'sqlite-vault',
-  } as MediaMetadata);
-}
 
 function initMediaLibrary(): MediaMetadata[] {
   return readStorageJson<MediaMetadata[]>('sambavault_media_library_v2', []);
@@ -396,24 +265,9 @@ export default function App() {
         method: 'POST',
       });
       if (res?.success) return res;
-    } catch {}
-
-    // Fallback direct SQL schema index interaction via /api/db/query
-    try {
-      await apiCall('/api/db/query', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          allowWrite: true,
-          sql: [
-            'CREATE INDEX IF NOT EXISTS idx_media_items_title ON media_items(title);',
-            'CREATE INDEX IF NOT EXISTS idx_media_items_type ON media_items(media_type);',
-            'CREATE INDEX IF NOT EXISTS idx_media_items_title_nocase ON media_items(title COLLATE NOCASE);',
-            'CREATE INDEX IF NOT EXISTS idx_media_items_type_title ON media_items(media_type, title COLLATE NOCASE);',
-          ].join(' '),
-        }),
-      });
-    } catch {}
+    } catch (err) {
+      console.warn('[App] Failed to ensure SQLite media indexes:', err);
+    }
     return null;
   }, []);
 
@@ -437,7 +291,8 @@ export default function App() {
         dispatchMediaLibrary({ type: 'UPSERT_ITEMS', items: hydrated });
       }
       return hydrated;
-    } catch {
+    } catch (err) {
+      console.warn('[App] Failed querying indexed SQLite media:', err);
       return [];
     }
   }, []);
@@ -451,16 +306,36 @@ export default function App() {
 
       try {
         const [vaultData, dbMediaData, colData, wlData, storageRes, versionRes] = await Promise.all([
-          apiCall<any>('/api/vault/state').catch(() => null),
-          apiCall<any>('/api/db/media?ensureIndexes=1').catch(() => null),
-          apiCall<any>('/api/collections').catch(() => null),
-          apiCall<any>('/api/db/watchlist').catch(() => null),
-          fetch('/api/vault/storage-info').then((r) => (r.ok ? r.json() : null)).catch(() => null),
-          fetch('/api/version').then((r) => (r.ok ? r.json() : null)).catch(() => null),
+          apiCall<any>('/api/vault/state').catch((err) => {
+            console.warn('[App] Failed loading vault state:', err);
+            return null;
+          }),
+          apiCall<any>('/api/db/media?ensureIndexes=1').catch((err) => {
+            console.warn('[App] Failed loading SQLite media:', err);
+            return null;
+          }),
+          apiCall<any>('/api/collections').catch((err) => {
+            console.warn('[App] Failed loading collections:', err);
+            return null;
+          }),
+          apiCall<any>('/api/db/watchlist').catch((err) => {
+            console.warn('[App] Failed loading watchlist:', err);
+            return null;
+          }),
+          fetch('/api/vault/storage-info').then((r) => (r.ok ? r.json() : null)).catch((err) => {
+            console.warn('[App] Failed loading vault storage info:', err);
+            return null;
+          }),
+          fetch('/api/version').then((r) => (r.ok ? r.json() : null)).catch((err) => {
+            console.warn('[App] Failed loading app version:', err);
+            return null;
+          }),
         ]);
 
         if (dbMediaData && !Array.isArray(dbMediaData.indexes)) {
-          ensureSqliteMediaIndexes().catch(() => null);
+          ensureSqliteMediaIndexes().catch((err) => {
+            console.warn('[App] Deferred ensureSqliteMediaIndexes error:', err);
+          });
         }
 
         if (cancelled) return;
@@ -470,18 +345,28 @@ export default function App() {
         // Secondary recovery for Tauri desktop upgrades (legacy state.json or AppData media_state.json)
         if (!st && isTauriEnvironment()) {
           try {
-            const legacyState = await getState().catch(() => null);
+            const legacyState = await getState().catch((err) => {
+              console.warn('[App] Tauri legacy getState failed:', err);
+              return null;
+            });
             if (legacyState && (Array.isArray(legacyState.mediaLibrary) || Array.isArray(legacyState.sambaTree))) {
               st = legacyState;
             }
-          } catch {}
+          } catch (err) {
+            console.warn('[App] Tauri legacy state recovery failed:', err);
+          }
           if (!st) {
             try {
-              const appDataState = await loadAppPersistenceState().catch(() => null);
+              const appDataState = await loadAppPersistenceState().catch((err) => {
+                console.warn('[App] Tauri AppData persistence load failed:', err);
+                return null;
+              });
               if (appDataState && (Array.isArray(appDataState.mediaLibrary) || Array.isArray(appDataState.sambaTree))) {
                 st = appDataState;
               }
-            } catch {}
+            } catch (err) {
+              console.warn('[App] Tauri AppData persistence recovery failed:', err);
+            }
           }
         }
 
@@ -491,7 +376,9 @@ export default function App() {
           setRemovedMediaIds(mergedRemoved);
           try {
             localStorage.setItem('sambavault_removed_media_ids', JSON.stringify(mergedRemoved));
-          } catch {}
+          } catch (err) {
+            console.warn('[App] Failed persisting removedMediaIds to localStorage:', err);
+          }
         }
         const removedSet = new Set(removedMediaIdsRef.current);
 
@@ -548,7 +435,9 @@ export default function App() {
           if (wasReset) {
             try {
               localStorage.removeItem('sambavault_db_reset');
-            } catch {}
+            } catch (err) {
+              console.warn('[App] Failed clearing sambavault_db_reset flag:', err);
+            }
           }
         } else if (wasReset) {
           dispatchMediaLibrary({ type: 'HYDRATE', items: [] });
@@ -569,14 +458,13 @@ export default function App() {
           colData?.success && Array.isArray(colData.collections) ? colData.collections : [];
         const diskCols: MediaCollection[] = Array.isArray(st?.customCollections) ? st.customCollections : [];
         if (apiCols.length > 0 || diskCols.length > 0) {
-          const colMap = new Map<string, MediaCollection>();
-          apiCols.forEach((c) => c?.id && colMap.set(c.id, c));
-          diskCols.forEach((c) => c?.id && !colMap.has(c.id) && colMap.set(c.id, c));
-          const mergedCols = Array.from(colMap.values());
+          const mergedCols = mergeCollectionsFromSources(apiCols, diskCols);
           setCustomCollections(mergedCols);
           try {
             localStorage.setItem('media_vault_collections_cache', JSON.stringify(mergedCols));
-          } catch {}
+          } catch (err) {
+            console.warn('[App] Failed caching merged collections in localStorage:', err);
+          }
         }
 
         if (wlData?.success && Array.isArray(wlData.watchlist)) {
@@ -650,8 +538,12 @@ export default function App() {
               }
             }
           }
-          detectFFmpegPath().catch(() => null);
-        } catch {}
+          detectFFmpegPath().catch((err) => {
+            console.warn('[App] FFmpeg deferred path detection error:', err);
+          });
+        } catch (err) {
+          console.warn('[App] Deferred startup diagnostics failed:', err);
+        }
       };
 
       if (typeof window !== 'undefined') {
@@ -691,7 +583,9 @@ export default function App() {
             JSON.stringify(mediaLibrary.map((item) => compactVaultMediaItem(item)))
           );
           lastSavedLocalMediaRef.current = mediaLibrary;
-        } catch {}
+        } catch (err) {
+          console.warn('[App] Failed persisting media library to localStorage:', err);
+        }
       };
       if (typeof window !== 'undefined' && 'requestIdleCallback' in window) {
         idleHandle = (window as any).requestIdleCallback(writeLib, { timeout: 3000 });
@@ -711,7 +605,9 @@ export default function App() {
     if (!didMountSettingsPersistRef.current) return;
     try {
       localStorage.setItem('sambavault_samba_config', JSON.stringify(sambaConfig));
-    } catch {}
+    } catch (err) {
+      console.warn('[App] Failed persisting sambaConfig to localStorage:', err);
+    }
   }, [sambaConfig]);
 
   useEffect(() => {
@@ -721,23 +617,15 @@ export default function App() {
       const writeTree = () => {
         try {
           if (lastSavedLocalTreeRef.current === sambaTree) return;
-          // Count nodes with a quick capped stack walk; skip synchronous localStorage JSON.stringify for huge trees
-          let nodeCount = 0;
-          const stack: SambaShareNode[] = [...sambaTree];
-          while (stack.length > 0 && nodeCount <= 2500) {
-            const n = stack.pop()!;
-            nodeCount++;
-            if (Array.isArray(n.children)) {
-              for (let i = 0; i < n.children.length; i++) stack.push(n.children[i]);
-            }
-          }
-          if (nodeCount > 2500) {
+          if (countSambaTreeNodesCapped(sambaTree, 2500) > 2500) {
             lastSavedLocalTreeRef.current = sambaTree;
             return;
           }
           localStorage.setItem('samba_vault_tree', JSON.stringify(sambaTree));
           lastSavedLocalTreeRef.current = sambaTree;
-        } catch {}
+        } catch (err) {
+          console.warn('[App] Failed persisting sambaTree to localStorage:', err);
+        }
       };
       if (typeof window !== 'undefined' && 'requestIdleCallback' in window) {
         idleHandle = (window as any).requestIdleCallback(writeTree, { timeout: 3000 });
@@ -757,14 +645,18 @@ export default function App() {
     if (!didMountSettingsPersistRef.current) return;
     try {
       localStorage.setItem('sambavault_classifier_settings', JSON.stringify(classifierSettings));
-    } catch {}
+    } catch (err) {
+      console.warn('[App] Failed persisting classifierSettings to localStorage:', err);
+    }
   }, [classifierSettings]);
 
   useEffect(() => {
     if (!didMountSettingsPersistRef.current) return;
     try {
       localStorage.setItem('sambavault_extension_config', JSON.stringify(mediaExtensionConfig));
-    } catch {}
+    } catch (err) {
+      console.warn('[App] Failed persisting mediaExtensionConfig to localStorage:', err);
+    }
   }, [mediaExtensionConfig]);
 
   useEffect(() => {
@@ -774,7 +666,9 @@ export default function App() {
     }
     try {
       localStorage.setItem('sambavault_transcode_config', JSON.stringify(transcodeConfig));
-    } catch {}
+    } catch (err) {
+      console.warn('[App] Failed persisting transcodeConfig to localStorage:', err);
+    }
   }, [transcodeConfig]);
 
   const buildChangedVaultDiff = useCallback((payload: VaultStateSections | null | undefined) => {
@@ -813,7 +707,10 @@ export default function App() {
               body: JSON.stringify(patch),
             })
               .then(() => true)
-              .catch(() => false);
+              .catch((err) => {
+                console.warn('[App] Failed flushing vault state PATCH to disk:', err);
+                return false;
+              });
 
             if (ok) {
               recordPersistedVaultSnapshot(targetPayload);
@@ -821,8 +718,12 @@ export default function App() {
 
             if (isTauriEnvironment()) {
               const compacted = compactVaultSnapshot(targetPayload);
-              saveState(compacted).catch(() => null);
-              saveAppPersistenceState(compacted).catch(() => null);
+              saveState(compacted).catch((err) => {
+                console.warn('[App] Tauri saveState failed:', err);
+              });
+              saveAppPersistenceState(compacted).catch((err) => {
+                console.warn('[App] Tauri saveAppPersistenceState failed:', err);
+              });
             }
           }
 
@@ -883,7 +784,9 @@ export default function App() {
       window.clearTimeout(vaultPersistTimerRef.current);
     }
     vaultPersistTimerRef.current = window.setTimeout(() => {
-      flushVaultPayloadToDisk(latestVaultPayloadRef.current).catch(() => null);
+      flushVaultPayloadToDisk(latestVaultPayloadRef.current).catch((err) => {
+        console.warn('[App] Auto-persist vault state failed:', err);
+      });
     }, 1000);
 
     return () => {
@@ -902,7 +805,9 @@ export default function App() {
         try {
           localStorage.setItem('sambavault_media_library_v2', JSON.stringify(payload.mediaLibrary || []));
           lastSavedLocalMediaRef.current = payload.mediaLibrary;
-        } catch {}
+        } catch (err) {
+          console.warn('[App] Before-unload localStorage persist failed:', err);
+        }
       }
       if (vaultPersistTimerRef.current) {
         window.clearTimeout(vaultPersistTimerRef.current);
@@ -911,14 +816,18 @@ export default function App() {
       const patch = buildChangedVaultDiff(payload);
       if (!patch) return;
       if (isTauriEnvironment()) {
-        flushVaultPayloadToDisk(payload).catch(() => null);
+        flushVaultPayloadToDisk(payload).catch((err) => {
+          console.warn('[App] Before-unload Tauri vault flush failed:', err);
+        });
       } else if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
         try {
           const blob = new Blob([JSON.stringify(patch)], { type: 'application/json' });
           if (navigator.sendBeacon('/api/vault/state', blob)) {
             recordPersistedVaultSnapshot(payload);
           }
-        } catch {}
+        } catch (err) {
+          console.warn('[App] Before-unload sendBeacon failed:', err);
+        }
       }
     };
 
@@ -990,7 +899,7 @@ export default function App() {
         URL.revokeObjectURL(blobUrl);
       }
       createdBlobUrlsRef.current.clear();
-      loadedWorkerPool?.terminateAll();
+      mediaScannerWorkerPool.terminateAll();
       backgroundSyncService.stop();
       metadataSearchWorkerClient.terminate();
     };
@@ -1047,7 +956,9 @@ export default function App() {
         const next = [collection, ...filtered];
         try {
           localStorage.setItem('media_vault_collections_cache', JSON.stringify(next));
-        } catch {}
+        } catch (err) {
+          console.warn('[App] Failed caching collections in localStorage:', err);
+        }
         return next;
       });
 
@@ -1057,7 +968,8 @@ export default function App() {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(collection),
         });
-      } catch {
+      } catch (err) {
+        console.warn('[App] Falling back to localDbFallback on collection create:', err);
         const { localDbFallback } = await import('./utils/localDatabaseFallback');
         localDbFallback.saveCollection(collection);
       }
@@ -1075,7 +987,9 @@ export default function App() {
           : [collection, ...prev];
         try {
           localStorage.setItem('media_vault_collections_cache', JSON.stringify(next));
-        } catch {}
+        } catch (err) {
+          console.warn('[App] Failed caching updated collections in localStorage:', err);
+        }
         return next;
       });
 
@@ -1085,7 +999,8 @@ export default function App() {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(collection),
         });
-      } catch {
+      } catch (err) {
+        console.warn('[App] Falling back to localDbFallback on collection update:', err);
         const { localDbFallback } = await import('./utils/localDatabaseFallback');
         localDbFallback.saveCollection(collection);
       }
@@ -1100,7 +1015,9 @@ export default function App() {
         const next = prev.filter((c) => c.id !== id);
         try {
           localStorage.setItem('media_vault_collections_cache', JSON.stringify(next));
-        } catch {}
+        } catch (err) {
+          console.warn('[App] Failed caching remaining collections in localStorage:', err);
+        }
         return next;
       });
 
@@ -1108,7 +1025,8 @@ export default function App() {
         await apiCall(`/api/collections/${encodeURIComponent(id)}`, {
           method: 'DELETE',
         });
-      } catch {
+      } catch (err) {
+        console.warn('[App] Falling back to localDbFallback on collection delete:', err);
         const { localDbFallback } = await import('./utils/localDatabaseFallback');
         localDbFallback.deleteCollection(id);
       }
@@ -1125,7 +1043,9 @@ export default function App() {
       // Clear DB reset flag once user imports or adds new media
       try {
         localStorage.removeItem('sambavault_db_reset');
-      } catch {}
+      } catch (err) {
+        console.warn('[App] Failed clearing sambavault_db_reset flag:', err);
+      }
 
       const incomingIds = new Set(incoming.map((i) => i.id));
       if (removedMediaIdsRef.current.length > 0) {
@@ -1135,7 +1055,9 @@ export default function App() {
           setRemovedMediaIds(nextRemoved);
           try {
             localStorage.setItem('sambavault_removed_media_ids', JSON.stringify(nextRemoved));
-          } catch {}
+          } catch (err) {
+            console.warn('[App] Failed updating removedMediaIds in localStorage:', err);
+          }
         }
       }
 
@@ -1149,10 +1071,14 @@ export default function App() {
       })
         .then(() => {
           if (incoming.length >= 10) {
-            ensureSqliteMediaIndexes().catch(() => null);
+            ensureSqliteMediaIndexes().catch((err) => {
+              console.warn('[App] Post-batch ensureSqliteMediaIndexes error:', err);
+            });
           }
         })
-        .catch(() => null);
+        .catch((err) => {
+          console.warn('[App] Batch upsert to SQLite failed:', err);
+        });
     },
     [ensureSqliteMediaIndexes]
   );
@@ -1165,7 +1091,9 @@ export default function App() {
     setRemovedMediaIds(mergedRemoved);
     try {
       localStorage.setItem('sambavault_removed_media_ids', JSON.stringify(mergedRemoved));
-    } catch {}
+    } catch (err) {
+      console.warn('[App] Failed saving removedMediaIds to localStorage:', err);
+    }
     dispatchMediaLibrary({ type: 'REMOVE_BY_IDS', ids });
     sqliteBatchWriter.removeFromCache(ids);
   }, []);
@@ -1173,7 +1101,9 @@ export default function App() {
   const handleRemoveSingleMediaItem = useCallback(
     (id: string) => {
       removeMediaItemsByIds([id]);
-      apiCall(`/api/db/media/${encodeURIComponent(id)}`, { method: 'DELETE' }).catch(() => null);
+      apiCall(`/api/db/media/${encodeURIComponent(id)}`, { method: 'DELETE' }).catch((err) => {
+        console.warn('[App] Failed deleting media item from SQLite:', id, err);
+      });
       showToast('Duplicate item removed from library.');
     },
     [removeMediaItemsByIds, showToast]
@@ -1184,75 +1114,9 @@ export default function App() {
     async (filesOrPaths: File[] | string[]) => {
       if (!filesOrPaths || filesOrPaths.length === 0) return;
 
-      const rawInputs = filesOrPaths.map((entry) => {
-        if (typeof entry === 'string') {
-          const cleanName = entry.split('/').pop() || entry;
-          return { path: entry, rel_path: entry, name: cleanName, is_dir: false };
-        }
-        const relPath = (entry as any).webkitRelativePath || (entry as any).path || entry.name;
-        return { path: relPath, rel_path: relPath, name: entry.name, is_dir: false };
+      const importedItems = await buildImportedMediaItemsFromInputs(filesOrPaths, (url) => {
+        createdBlobUrlsRef.current.add(url);
       });
-
-      const { mediaScannerWorkerPool } = await import('./workers/mediaScannerWorkerPool');
-      loadedWorkerPool = mediaScannerWorkerPool;
-      const parsedBatch = await mediaScannerWorkerPool.parseRawFilesWithPool(rawInputs, '');
-      const importedItems: MediaMetadata[] = [];
-
-      for (let i = 0; i < filesOrPaths.length; i++) {
-        const entry = filesOrPaths[i];
-        const parsedEntry = parsedBatch[i];
-        const fullPath = parsedEntry?.path || rawInputs[i].path || rawInputs[i].name;
-        const cleanName = parsedEntry?.name || rawInputs[i].name;
-        const colMatch = extractCollectionFromPath(fullPath);
-        const parentFolder = fullPath.includes('/') ? fullPath.slice(0, fullPath.lastIndexOf('/')) : undefined;
-
-        if (typeof entry === 'string') {
-          const blobMedia = parsedFileToMediaMetadata({
-            id: `imported-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-            originalFilename: cleanName,
-            detectedType: parsedEntry.mediaType,
-            detectedTitle: parsedEntry.title,
-            detectedYear: parsedEntry.year,
-            detectedSeason: parsedEntry.season,
-            detectedEpisode: parsedEntry.episode,
-            cleanFormattedFilename: cleanName,
-            cleanFolderPath: parentFolder || `Media/${parsedEntry.title}`,
-            status: 'matched',
-          });
-          importedItems.push({
-            ...blobMedia,
-            folderPath: parentFolder || blobMedia.recommendedFolderStructure,
-            path: entry,
-            playbackUrl: entry,
-            collectionNames: colMatch ? [colMatch.name] : undefined,
-          });
-        } else {
-          const objectUrl = URL.createObjectURL(entry);
-          createdBlobUrlsRef.current.add(objectUrl);
-
-          const meta = parsedFileToMediaMetadata({
-            id: `imported-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-            originalFilename: entry.name,
-            detectedType: parsedEntry.mediaType,
-            detectedTitle: parsedEntry.title,
-            detectedYear: parsedEntry.year,
-            detectedSeason: parsedEntry.season,
-            detectedEpisode: parsedEntry.episode,
-            cleanFormattedFilename: entry.name,
-            cleanFolderPath: parentFolder || `Media/${parsedEntry.title}`,
-            status: 'matched',
-          });
-
-          importedItems.push({
-            ...meta,
-            folderPath: parentFolder || meta.recommendedFolderStructure,
-            path: fullPath,
-            localBlobUrl: objectUrl,
-            playbackUrl: objectUrl,
-            collectionNames: colMatch ? [colMatch.name] : undefined,
-          });
-        }
-      }
 
       upsertMediaItems(importedItems);
       appendSyncLog({
@@ -1390,7 +1254,9 @@ export default function App() {
           : [];
         try {
           localStorage.setItem('samba_vault_last_scan_errors', JSON.stringify(scanErrors));
-        } catch {}
+        } catch (err) {
+          console.warn('[App] Failed storing last scan errors in localStorage:', err);
+        }
 
         const baseMount = (
           currentSambaConfig.hostPath ||
@@ -1407,8 +1273,6 @@ export default function App() {
           }
         }
 
-        const { mediaScannerWorkerPool } = await import('./workers/mediaScannerWorkerPool');
-        loadedWorkerPool = mediaScannerWorkerPool;
         const { roots, fileCount, folderCount } = await mediaScannerWorkerPool.buildTreeFromItemsWithWorker(
           rawItems,
           effectivePrefix
@@ -1522,7 +1386,10 @@ export default function App() {
             targetFolder,
             sambaConfig: sambaConfigRef.current,
           }),
-        }).catch(() => null);
+        }).catch((err) => {
+          console.warn('[App] Failed pushing NFO metadata to Samba:', err);
+          return null;
+        });
       } finally {
         appendSyncLog({
           type: 'samba_pushed',
@@ -1590,9 +1457,14 @@ export default function App() {
 
   const handleClearThumbnailCache = useCallback(async () => {
     try {
-      await fetch('/api/thumbnails/cache', { method: 'DELETE' }).catch(() => null);
+      const res = await fetch('/api/thumbnails/cache', { method: 'DELETE' });
+      if (!res.ok) {
+        console.warn('[App] Clear thumbnail cache HTTP error:', res.status);
+      }
       showToast('Thumbnail cache cleared.');
-    } catch {}
+    } catch (err) {
+      console.warn('[App] Clear thumbnail cache failed:', err);
+    }
   }, [showToast]);
 
   const handleSelectViewMediaType = useCallback((type: 'all' | MediaType | 'collections') => {
@@ -1684,7 +1556,9 @@ export default function App() {
       .then((items) => {
         if (items.length > 0) upsertMediaItems(items);
       })
-      .catch(() => null);
+      .catch((err) => {
+        console.warn('[App] Failed extracting media from Samba tree:', err);
+      });
   }, [sambaTree, upsertMediaItems]);
 
   const handleDismissLastScanSummary = useCallback(() => {

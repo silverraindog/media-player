@@ -447,7 +447,9 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
           if (typeof convert === 'function') {
             try {
               return convert(readyOut);
-            } catch {}
+            } catch (err) {
+              console.warn('[MediaPlayerModal] convertFileSrc failed for transcoded output:', err);
+            }
           }
           return getDirectMediaPlayUrl(readyOut, sambaConfig);
         }
@@ -724,7 +726,9 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
       // Cancel reader to avoid continuing download
       try {
         res.body?.cancel();
-      } catch {}
+      } catch (err) {
+        console.warn('[MediaPlayerModal] Failed cancelling probe response stream:', err);
+      }
 
       const is206 = res.status === 206;
       const hasAcceptRangesBytes = acceptRanges?.toLowerCase().includes('bytes') ?? false;
@@ -881,7 +885,9 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
     el.src = '';
     try {
       el.load();
-    } catch {}
+    } catch (err) {
+      console.warn('[MediaPlayerModal] Failed resetting HTMLMediaElement pipeline:', err);
+    }
 
     // Step 2: Re-assign original URL and preserve currentTime
     const step2Timer = window.setTimeout(() => {

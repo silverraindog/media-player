@@ -1,51 +1,11 @@
 import React, { useState, useMemo, useRef, useEffect, useCallback, Suspense, lazy } from 'react';
-import { motion, useReducedMotion } from 'motion/react';
+import { useReducedMotion } from 'motion/react';
 import {
-  Search,
-  Film,
-  Tv,
-  Music,
-  Eye,
-  Star,
-  Calendar,
-  Clock,
-  Sparkles,
-  Layers,
-  Check,
-  HardDrive,
-  Upload,
-  FolderSync,
-  Play,
-  FileAudio,
-  CheckCircle2,
-  Loader2,
-  Filter,
-  Globe,
-  Tag,
-  Rocket,
-  Smile,
-  ShieldAlert,
-  SearchCode,
-  Flame,
-  Wand2,
-  ListFilter,
+  AlertTriangle,
   RefreshCw,
-  Bookmark,
-  ChevronLeft,
-  ChevronRight,
-  ChevronDown,
-  ChevronUp,
-  SlidersHorizontal,
   X,
-  Target,
-  ArrowUpDown,
-  TrendingUp,
-  Info,
-  HelpCircle,
-  Languages,
-  Bug,
 } from 'lucide-react';
-import { MediaMetadata, MediaType, MediaCollection, SambaConfig, EpisodeMetadata, TrackMetadata, MediaSortOption, GenreAffinityScore, SambaShareNode } from '../types';
+import { MediaMetadata, MediaType, MediaCollection, SambaConfig, EpisodeMetadata, TrackMetadata, MediaSortOption, SambaShareNode } from '../types';
 import { logger } from '../utils/loggerService';
 import { listMountedVolumes } from '../utils/tauriBridge';
 import { globalSearchIndexer, SmartSearchSuggestion, IndexerTelemetry } from '../utils/globalSearchIndexer';
@@ -54,15 +14,23 @@ import { categorizeMediaWithRetry } from '../utils/metadataCategorizer';
 import { isMediaUncategorized } from '../utils/mediaExtractor';
 import { createRafBatcher } from '../utils/rafBatcher';
 import { metadataSearchWorkerClient } from '../services/metadataSearchWorkerClient';
-import { buildUnifiedCollections, COLLECTION_FALLBACK_POSTER, UnifiedCollection } from '../utils/collections';
+import { buildUnifiedCollections } from '../utils/collections';
 import { VirtualizedMediaGrid } from './VirtualizedMediaGrid';
-import { LazyThumbnail } from './LazyThumbnail';
 import { RecentlyAddedShelf } from './media/RecentlyAddedShelf';
 import { MediaSearchSidebar } from './media/MediaSearchSidebar';
 import { MediaCategoryAndGenreFilters } from './media/MediaCategoryAndGenreFilters';
 import { SmartSearchSuggestionsBanner } from './media/SmartSearchSuggestionsBanner';
 import { MediaResultsHeaderBar } from './media/MediaResultsHeaderBar';
 import { MediaSearchEmptyState } from './media/MediaSearchEmptyState';
+import { MediaSearchHeroBanner } from './media/MediaSearchHeroBanner';
+import { MediaTypeFilterToolbar } from './media/MediaTypeFilterToolbar';
+import { MediaCollectionsGridPanel } from './media/MediaCollectionsGridPanel';
+import {
+  getGenreIcon,
+  computeGenreAffinitySummary,
+  buildMediaAffinityMap,
+} from '../utils/mediaAffinity';
+import { logFullFileDiagnostics } from '../utils/fileImportDiagnostics';
 const GenreAffinityModal = lazy(() =>
   import('./media/GenreAffinityModal').then((m) => ({ default: m.GenreAffinityModal }))
 );
@@ -143,10 +111,6 @@ export {
 const RECENT_CARD_VARIANTS = {
   rest: { y: 0 },
   hover: { y: -3 },
-};
-const COLLECTION_CARD_VARIANTS = {
-  rest: { y: 0 },
-  hover: { y: -4 },
 };
 const CARD_VARIANTS_REDUCED = {
   rest: { y: 0 },
@@ -292,6 +256,11 @@ export const MediaSearch: React.FC<MediaSearchProps> = React.memo(({
   const [categorizerInitialType, setCategorizerInitialType] = useState<MediaType | 'all'>('all');
   const [isBatchCategorizing, setIsBatchCategorizing] = useState(false);
   const [batchCategorizeSuccess, setBatchCategorizeSuccess] = useState<string | null>(null);
+  const [retryBanner, setRetryBanner] = useState<{
+    message: string;
+    source: 'recent' | 'watchlist' | 'history' | 'batch' | 'uncategorized';
+    retryAction: () => void;
+  } | null>(null);
 
   // Watched / Unwatched persistent history check & Genre Affinity
   const [watchedItemsMap, setWatchedItemsMap] = useState<Record<string, { isCompleted: boolean; progress: number }>>({});
@@ -366,35 +335,49 @@ export const MediaSearch: React.FC<MediaSearchProps> = React.memo(({
     };
   }, [debouncedSearchQuery, selectedType, onIndexedDbSearch]);
 
-  useEffect(() => {
-    let isCancelled = false;
-    const fetchWatchStatus = async () => {
-      try {
-        const res = await fetch('/api/db/history?limit=500');
-        const data = await res.json();
-        if (!isCancelled && data.success && Array.isArray(data.history)) {
-          setRawHistory(data.history);
-          const map: Record<string, { isCompleted: boolean; progress: number }> = {};
-          data.history.forEach((h: any) => {
-            const isComp = h.is_completed || (h.progress_percentage || 0) >= 90;
-            if (h.media_id) {
-              map[h.media_id] = { isCompleted: isComp, progress: h.progress_percentage || 0 };
-            }
-            if (h.title) {
-              map[h.title.toLowerCase()] = { isCompleted: isComp, progress: h.progress_percentage || 0 };
-            }
-          });
-          setWatchedItemsMap(map);
-        }
-      } catch (err) {
-        console.warn('Failed to load watch status badges:', err);
+  const fetchWatchStatus = useCallback(async (isCancelledRef?: { cancelled: boolean }) => {
+    try {
+      const res = await fetch('/api/db/history?limit=500');
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
       }
-    };
-    fetchWatchStatus();
-    return () => {
-      isCancelled = true;
-    };
+      const data = await res.json();
+      if (!isCancelledRef?.cancelled && data.success && Array.isArray(data.history)) {
+        setRawHistory(data.history);
+        const map: Record<string, { isCompleted: boolean; progress: number }> = {};
+        data.history.forEach((h: any) => {
+          const isComp = h.is_completed || (h.progress_percentage || 0) >= 90;
+          if (h.media_id) {
+            map[h.media_id] = { isCompleted: isComp, progress: h.progress_percentage || 0 };
+          }
+          if (h.title) {
+            map[h.title.toLowerCase()] = { isCompleted: isComp, progress: h.progress_percentage || 0 };
+          }
+        });
+        setWatchedItemsMap(map);
+        setRetryBanner((prev) => (prev?.source === 'history' ? null : prev));
+      }
+    } catch (err) {
+      console.warn('Failed to load watch status badges:', err);
+      if (!isCancelledRef?.cancelled) {
+        setRetryBanner({
+          source: 'history',
+          message: 'Could not load watch history badges from the local database.',
+          retryAction: () => {
+            void fetchWatchStatus();
+          },
+        });
+      }
+    }
   }, []);
+
+  useEffect(() => {
+    const token = { cancelled: false };
+    void fetchWatchStatus(token);
+    return () => {
+      token.cancelled = true;
+    };
+  }, [fetchWatchStatus]);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const diagnosticFileInputRef = useRef<HTMLInputElement>(null);
@@ -455,6 +438,32 @@ export const MediaSearch: React.FC<MediaSearchProps> = React.memo(({
     setYearRange([minLibraryYear, maxLibraryYear]);
   }, [minLibraryYear, maxLibraryYear]);
 
+  const fetchWatchlist = useCallback(async (isCancelledRef?: { cancelled: boolean }) => {
+    try {
+      const res = await fetch('/api/db/watchlist');
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
+      const data = await res.json();
+      if (!isCancelledRef?.cancelled && data.success && Array.isArray(data.watchlist)) {
+        const idSet = new Set<string>(data.watchlist.map((item: any) => item.media_id));
+        setWatchlistIds(idSet);
+        setRetryBanner((prev) => (prev?.source === 'watchlist' ? null : prev));
+      }
+    } catch (err) {
+      console.error('Failed to load watchlist from SQLite:', err);
+      if (!isCancelledRef?.cancelled) {
+        setRetryBanner({
+          source: 'watchlist',
+          message: 'Could not load your saved watchlist from the local database.',
+          retryAction: () => {
+            void fetchWatchlist();
+          },
+        });
+      }
+    }
+  }, []);
+
   // Sync Watchlist IDs from parent hydration prop or fallback to SQLite on standalone mount
   useEffect(() => {
     if (Array.isArray(initialWatchlistIds)) {
@@ -464,30 +473,21 @@ export const MediaSearch: React.FC<MediaSearchProps> = React.memo(({
     if (initialWatchlistIds === null) {
       return;
     }
-    let cancelled = false;
-    const fetchWatchlist = async () => {
-      try {
-        const res = await fetch('/api/db/watchlist');
-        const data = await res.json();
-        if (!cancelled && data.success && Array.isArray(data.watchlist)) {
-          const idSet = new Set<string>(data.watchlist.map((item: any) => item.media_id));
-          setWatchlistIds(idSet);
-        }
-      } catch (err) {
-        console.error('Failed to load watchlist from SQLite:', err);
-      }
-    };
-    fetchWatchlist();
+    const token = { cancelled: false };
+    void fetchWatchlist(token);
     return () => {
-      cancelled = true;
+      token.cancelled = true;
     };
-  }, [initialWatchlistIds]);
+  }, [initialWatchlistIds, fetchWatchlist]);
 
   // Fetch Top Recently Added from SQLite using ref-backed library lookup for callback stability
   const fetchRecentMedia = useCallback(async () => {
     setIsRecentLoading(true);
     try {
       const res = await fetch('/api/db/media/recent?limit=20');
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
       const data = await res.json();
       if (data.success && Array.isArray(data.items)) {
         const currentLibrary = mediaLibraryRef.current || [];
@@ -508,7 +508,8 @@ export const MediaSearch: React.FC<MediaSearchProps> = React.memo(({
           let parsedGenres: string[] = [];
           try {
             parsedGenres = JSON.parse(row.genres || '[]');
-          } catch {
+          } catch (parseErr) {
+            console.warn('[MediaSearch] Failed parsing recent item genres JSON:', parseErr);
             parsedGenres = row.genres ? row.genres.split(',').map((g: string) => g.trim()) : [];
           }
 
@@ -528,9 +529,17 @@ export const MediaSearch: React.FC<MediaSearchProps> = React.memo(({
           };
         });
         setRecentlyAdded(mapped);
+        setRetryBanner((prev) => (prev?.source === 'recent' ? null : prev));
       }
     } catch (err) {
       console.error('Failed to fetch recent media from SQLite:', err);
+      setRetryBanner({
+        source: 'recent',
+        message: 'Failed to load recently added titles from the local database.',
+        retryAction: () => {
+          void fetchRecentMedia();
+        },
+      });
     } finally {
       setIsRecentLoading(false);
     }
@@ -558,7 +567,7 @@ export const MediaSearch: React.FC<MediaSearchProps> = React.memo(({
     });
 
     try {
-      await fetch('/api/db/watchlist/toggle', {
+      const res = await fetch('/api/db/watchlist/toggle', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -572,8 +581,28 @@ export const MediaSearch: React.FC<MediaSearchProps> = React.memo(({
           synopsis: media.overview,
         }),
       });
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
+      setRetryBanner((prev) => (prev?.source === 'watchlist' ? null : prev));
     } catch (err) {
       console.error('Failed to toggle watchlist in DB:', err);
+      setWatchlistIds((prev) => {
+        const reverted = new Set(prev);
+        if (isCurrentlySaved) {
+          reverted.add(media.id);
+        } else {
+          reverted.delete(media.id);
+        }
+        return reverted;
+      });
+      setRetryBanner({
+        source: 'watchlist',
+        message: `Could not update watchlist for "${media.title}".`,
+        retryAction: () => {
+          void toggleWatchlist(media);
+        },
+      });
     }
   }, []);
 
@@ -810,28 +839,6 @@ export const MediaSearch: React.FC<MediaSearchProps> = React.memo(({
     return list;
   }, [availableGenres, genreSearchInput, showAllGenreChips]);
 
-  // Contextual icon / emoji for recognized genre names
-  const getGenreIcon = (genre: string): string => {
-    const g = genre.toLowerCase();
-    if (g.includes('sci-fi') || g.includes('science fiction') || g.includes('space') || g.includes('dystopian')) return '🚀';
-    if (g.includes('action') || g.includes('superhero') || g.includes('explosive')) return '💥';
-    if (g.includes('drama') || g.includes('tragedy')) return '🎭';
-    if (g.includes('comedy') || g.includes('sitcom') || g.includes('humor')) return '😂';
-    if (g.includes('thriller') || g.includes('suspense') || g.includes('espionage')) return '🔍';
-    if (g.includes('crime') || g.includes('gangster') || g.includes('noir') || g.includes('detective')) return '🕵️';
-    if (g.includes('horror') || g.includes('slasher') || g.includes('zombie')) return '👻';
-    if (g.includes('animation') || g.includes('anime') || g.includes('cartoon')) return '🎨';
-    if (g.includes('documentary') || g.includes('docuseries') || g.includes('biography') || g.includes('history')) return '📽️';
-    if (g.includes('romance') || g.includes('romantic')) return '💖';
-    if (g.includes('fantasy') || g.includes('mythical') || g.includes('sorcery')) return '🧙';
-    if (g.includes('mystery') || g.includes('whodunit')) return '🧩';
-    if (g.includes('adventure')) return '🧭';
-    if (g.includes('rock') || g.includes('metal') || g.includes('punk')) return '🎸';
-    if (g.includes('electronic') || g.includes('synth') || g.includes('dance') || g.includes('disco')) return '🎛️';
-    if (g.includes('music') || g.includes('audio') || g.includes('pop') || g.includes('jazz')) return '🎵';
-    return '🏷️';
-  };
-
   // Handle multi-select genre toggle
   const handleToggleGenre = (genreName: string) => {
     setSelectedGenres((prev) =>
@@ -848,139 +855,16 @@ export const MediaSearch: React.FC<MediaSearchProps> = React.memo(({
   };
 
   // Calculate Genre Affinity from Watch History Data
-  const { genreAffinityMap, topAffinityGenres, maxPossibleAffinityScore, totalWatchEventsCount } = useMemo(() => {
-    const affinityMap: Record<string, GenreAffinityScore> = {};
-
-    if (!rawHistory || rawHistory.length === 0) {
-      return {
-        genreAffinityMap: affinityMap,
-        topAffinityGenres: [] as GenreAffinityScore[],
-        maxPossibleAffinityScore: 0,
-        totalWatchEventsCount: 0,
-      };
-    }
-
-    let validEvents = 0;
-    const mediaById = new Map<string, MediaMetadata>();
-    const mediaByTitle = new Map<string, MediaMetadata>();
-    for (const m of safeMediaLibrary) {
-      mediaById.set(m.id, m);
-      if (m.title) mediaByTitle.set(m.title.toLowerCase(), m);
-    }
-
-    rawHistory.forEach((h: any) => {
-      // Find matching media in library in O(1)
-      const matched =
-        (h.media_id && mediaById.get(h.media_id)) ||
-        (h.series_id && mediaById.get(h.series_id)) ||
-        (h.title ? mediaByTitle.get(String(h.title).toLowerCase()) : undefined);
-
-      let genres = matched?.genres && matched.genres.length > 0 ? matched.genres : [];
-
-      // Fallback if not found in library
-      if (genres.length === 0 && h.genres) {
-        try {
-          genres = JSON.parse(h.genres);
-        } catch {
-          genres = String(h.genres).split(',').map((g: string) => g.trim());
-        }
-      }
-
-      if (genres.length === 0) return;
-      validEvents++;
-
-      const progress = typeof h.progress_percentage === 'number' ? h.progress_percentage : (h.is_completed ? 100 : 50);
-      const isCompleted = Boolean(h.is_completed || progress >= 90);
-      const durationSeconds = h.playback_position_seconds || h.duration_seconds || 1800;
-      const durationMinutes = Math.round(durationSeconds / 60);
-
-      // Score weight: Completed watch gives 2.5x base score, partial gives proportional score
-      const progressWeight = isCompleted ? 2.5 : 1.0 + (progress / 100);
-      // Duration bonus: longer watches contribute more affinity
-      const durationBonus = Math.min(2.0, Math.max(0.5, durationMinutes / 45));
-      const eventScore = progressWeight * durationBonus;
-
-      genres.forEach((g: string) => {
-        const key = g.trim().toLowerCase();
-        if (!key) return;
-
-        if (!affinityMap[key]) {
-          affinityMap[key] = {
-            genre: g.trim(),
-            score: 0,
-            watchCount: 0,
-            totalDurationMinutes: 0,
-            completedCount: 0,
-          };
-        }
-        affinityMap[key].score += eventScore;
-        affinityMap[key].watchCount += 1;
-        affinityMap[key].totalDurationMinutes += durationMinutes;
-        if (isCompleted) affinityMap[key].completedCount += 1;
-      });
-    });
-
-    const topAffinityGenres = Object.values(affinityMap).sort((a, b) => b.score - a.score);
-
-    // Calculate maximum affinity score among items in library for percentage scaling
-    let maxPossible = 0;
-    safeMediaLibrary.forEach((m) => {
-      const score = (m.genres || []).reduce(
-        (sum, g) => sum + (affinityMap[g.trim().toLowerCase()]?.score || 0),
-        0
-      );
-      if (score > maxPossible) maxPossible = score;
-    });
-
-    return {
-      genreAffinityMap: affinityMap,
-      topAffinityGenres,
-      maxPossibleAffinityScore: maxPossible,
-      totalWatchEventsCount: validEvents,
-    };
-  }, [rawHistory, safeMediaLibrary]);
+  const { genreAffinityMap, topAffinityGenres, maxPossibleAffinityScore, totalWatchEventsCount } = useMemo(
+    () => computeGenreAffinitySummary(rawHistory, safeMediaLibrary),
+    [rawHistory, safeMediaLibrary]
+  );
 
   // Precompute affinity map once per library/history change instead of per card render
-  const mediaAffinityById = useMemo(() => {
-    const result = new Map<string, { score: number; percentage: number; topMatchingGenre: string | null; matchingGenres: string[] }>();
-    if (topAffinityGenres.length === 0) return result;
-
-    for (const media of safeMediaLibrary) {
-      const safeGenres = Array.isArray(media.genres) ? media.genres : getSafeGenres(media.genres);
-      if (safeGenres.length === 0) continue;
-
-      let totalScore = 0;
-      let bestGenre: string | null = null;
-      let bestScore = -1;
-      const matching: string[] = [];
-
-      for (const g of safeGenres) {
-        const entry = genreAffinityMap[g.trim().toLowerCase()];
-        if (entry && entry.score > 0) {
-          totalScore += entry.score;
-          matching.push(entry.genre);
-          if (entry.score > bestScore) {
-            bestScore = entry.score;
-            bestGenre = entry.genre;
-          }
-        }
-      }
-
-      if (totalScore > 0) {
-        const percentage =
-          maxPossibleAffinityScore > 0
-            ? Math.min(100, Math.round((totalScore / maxPossibleAffinityScore) * 100))
-            : 0;
-        result.set(media.id, {
-          score: totalScore,
-          percentage,
-          topMatchingGenre: bestGenre,
-          matchingGenres: matching,
-        });
-      }
-    }
-    return result;
-  }, [safeMediaLibrary, genreAffinityMap, maxPossibleAffinityScore, topAffinityGenres]);
+  const mediaAffinityById = useMemo(
+    () => buildMediaAffinityMap(safeMediaLibrary, genreAffinityMap, maxPossibleAffinityScore, topAffinityGenres),
+    [safeMediaLibrary, genreAffinityMap, maxPossibleAffinityScore, topAffinityGenres]
+  );
 
   // Memoized Search Index for safeMediaLibrary
   // Normalizes titles, genres, overviews, tokens, acronyms once per library update to eliminate allocation churn
@@ -1459,6 +1343,15 @@ export const MediaSearch: React.FC<MediaSearchProps> = React.memo(({
       batchFlusher.flushNow();
       setBatchCategorizeSuccess(`Local Fallback: Categorized ${successCount} items!`);
       setTimeout(() => setBatchCategorizeSuccess(null), 4000);
+      if (successCount === 0 && mediaLibrary.length > 0) {
+        setRetryBanner({
+          source: 'batch',
+          message: 'Batch metadata categorization could not reach web providers.',
+          retryAction: () => {
+            void handleBatchCategorizeAll();
+          },
+        });
+      }
     } finally {
       batchFlusher.cancel();
       setIsBatchCategorizing(false);
@@ -1521,10 +1414,18 @@ export const MediaSearch: React.FC<MediaSearchProps> = React.memo(({
       batchFlusher.flushNow();
       setBatchCategorizeSuccess(`Categorized ${successCount} uncategorized items successfully!`);
       setTimeout(() => setBatchCategorizeSuccess(null), 4000);
+      setRetryBanner((prev) => (prev?.source === 'uncategorized' ? null : prev));
     } catch (err) {
       console.error('[MediaSearch] Categorize uncategorized error:', err);
       setBatchCategorizeSuccess('Categorization finished with some warnings.');
       setTimeout(() => setBatchCategorizeSuccess(null), 4000);
+      setRetryBanner({
+        source: 'uncategorized',
+        message: 'Categorizing uncategorized items ran into network or provider errors.',
+        retryAction: () => {
+          void handleCategorizeUncategorized();
+        },
+      });
     } finally {
       batchFlusher.cancel();
       setIsCategorizingUncategorized(false);
@@ -1550,90 +1451,6 @@ export const MediaSearch: React.FC<MediaSearchProps> = React.memo(({
       const scrollAmount = direction === 'left' ? -320 : 320;
       recentScrollRef.current.scrollBy({ left: scrollAmount, behavior: 'smooth' });
     }
-  };
-
-  const logFullFileDiagnostics = (
-    source: 'selected' | 'dropped',
-    filesArray: File[],
-    dataTransfer?: DataTransfer
-  ) => {
-    if (!import.meta.env.DEV) return;
-    const inspectedFiles = filesArray.map((file, index) => {
-      const ownProps: Record<string, any> = {};
-      try {
-        for (const key of Object.getOwnPropertyNames(file)) {
-          const val = (file as any)[key];
-          if (typeof val !== 'function') ownProps[key] = val;
-        }
-      } catch {}
-
-      const protoProps: Record<string, any> = {};
-      try {
-        const proto = Object.getPrototypeOf(file);
-        if (proto) {
-          for (const key of Object.getOwnPropertyNames(proto)) {
-            if (key === 'constructor') continue;
-            try {
-              const val = (file as any)[key];
-              if (typeof val !== 'function') protoProps[key] = val;
-            } catch {}
-          }
-        }
-      } catch {}
-
-      return {
-        index,
-        source,
-        name: file.name,
-        size: file.size,
-        type: file.type,
-        lastModified: file.lastModified,
-        lastModifiedISO: file.lastModified ? new Date(file.lastModified).toISOString() : null,
-        webkitRelativePath: file.webkitRelativePath,
-        nativePath: (file as any).path ?? null,
-        constructorName: file?.constructor?.name ?? null,
-        isFileInstance: file instanceof File,
-        isBlobInstance: file instanceof Blob,
-        ownProps,
-        protoProps,
-        rawFile: file,
-      };
-    });
-
-    console.group(`[Diagnostic Import] Inspecting ${filesArray.length} ${source} File object(s) BEFORE parser runs`);
-    console.table(
-      inspectedFiles.map(({ index, source: src, name, size, type, lastModified, webkitRelativePath, nativePath, constructorName }) => ({
-        index,
-        source: src,
-        name,
-        size,
-        type: type || '(empty)',
-        lastModified,
-        webkitRelativePath: webkitRelativePath || '(empty)',
-        nativePath: nativePath ?? '(none)',
-        constructorName,
-      }))
-    );
-    inspectedFiles.forEach((entry) => {
-      console.log(`[Diagnostic Import] File[${entry.index}] full inspection:`, entry);
-    });
-    if (dataTransfer) {
-      const itemsSummary = Array.from(dataTransfer.items || []).map((item, idx) => {
-        let entryFullPath: string | null = null;
-        try {
-          const webkitEntry = typeof item.webkitGetAsEntry === 'function' ? item.webkitGetAsEntry() : null;
-          entryFullPath = webkitEntry?.fullPath ?? null;
-        } catch {}
-        return { index: idx, kind: item.kind, type: item.type, entryFullPath };
-      });
-      console.log('[Diagnostic Import] DataTransfer metadata:', {
-        dropEffect: dataTransfer.dropEffect,
-        effectAllowed: dataTransfer.effectAllowed,
-        types: Array.from(dataTransfer.types || []),
-        items: itemsSummary,
-      });
-    }
-    console.groupEnd();
   };
 
   // Drag and drop handler
@@ -1752,230 +1569,93 @@ export const MediaSearch: React.FC<MediaSearchProps> = React.memo(({
         </Suspense>
       )}
 
-      {/* Top Banner & Quick Ingestion */}
-      <div
+      <MediaSearchHeroBanner
+        isDragging={isDragging}
         onDragOver={handleDragOver}
         onDragLeave={handleDragLeave}
         onDrop={handleDrop}
-        className={`bg-gradient-to-r from-slate-900 via-indigo-950/40 to-slate-900 border rounded-2xl p-6 shadow-xl transition-all ${
-          isDragging
-            ? 'border-indigo-500 bg-indigo-950/70 ring-4 ring-indigo-500/30'
-            : 'border-slate-800'
-        }`}
-      >
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6">
-          <div className="max-w-2xl">
-            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-indigo-500/10 border border-indigo-500/20 text-indigo-300 text-xs font-medium mb-3">
-              <Sparkles className="w-3.5 h-3.5 text-indigo-400" />
-              <span>Unified Media Scraper, Categorizer & Samba Sync</span>
-            </div>
-            <h1 className="text-2xl sm:text-3xl font-bold text-white tracking-tight">
-              All Media Library & Network Downloader
-            </h1>
-            <p className="mt-2 text-sm text-slate-300 leading-relaxed">
-              Populated with <span className="text-white font-semibold">{allCount}</span> total items ({seriesCount} TV Series, {moviesCount} Movies, and {albumsCount} Music Albums) categorized across Sci-Fi, Drama, Comedy, Action, and more.
-            </p>
-            {isDragging && (
-              <div className="mt-2 inline-flex items-center gap-2 px-3 py-1 rounded-lg bg-indigo-500/20 border border-indigo-400/40 text-indigo-200 text-xs font-medium">
-                <Upload className="w-3.5 h-3.5" />
-                <span>Drop media files to import into your library</span>
-              </div>
-            )}
+        allCount={allCount}
+        seriesCount={seriesCount}
+        moviesCount={moviesCount}
+        albumsCount={albumsCount}
+        importedCount={importedCount}
+        originFilter={originFilter}
+        onChangeOriginFilter={setOriginFilter}
+        hasImportAction={Boolean(onTriggerLocalImport || onImportFiles)}
+        onTriggerImport={() => {
+          if (onTriggerLocalImport) {
+            onTriggerLocalImport();
+          } else {
+            fileInputRef.current?.click();
+          }
+        }}
+        isDiagnosticImportArmed={isDiagnosticImportArmed}
+        onTriggerDiagnosticImport={() => {
+          setIsDiagnosticImportArmed(true);
+          console.info('[Diagnostic Import] Armed: logging full File properties before parsing (select files now or drop files onto the banner / button).');
+          diagnosticFileInputRef.current?.click();
+        }}
+        onDiagnosticDragOver={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          setIsDragging(true);
+        }}
+        onDiagnosticDrop={async (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          setIsDragging(false);
+          setIsDiagnosticImportArmed(true);
+          if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+            const filesArray = Array.from(e.dataTransfer.files) as File[];
+            logFullFileDiagnostics('dropped', filesArray, e.dataTransfer);
+            if (onImportFiles) {
+              await onImportFiles(filesArray);
+            }
+          }
+        }}
+        onOpenWebCategorizer={() => {
+          setCategorizerInitialQuery(searchQuery || '');
+          setCategorizerInitialType(selectedType === 'collections' ? 'all' : selectedType);
+          setIsCategorizerModalOpen(true);
+        }}
+        onOpenBulkSubtitles={() => setIsBulkSubtitlesModalOpen(true)}
+        onOpenApiDebugger={onOpenApiDebugger}
+        onSyncFromSamba={onSyncFromSamba}
+        isSyncing={isSyncing}
+        onPresetClick={handlePresetClick}
+      />
+
+      {retryBanner && (
+        <div
+          id="media-search-retry-banner"
+          role="alert"
+          className="bg-rose-950/80 border border-rose-500/40 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-rose-100 shadow-lg"
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+            <span className="font-medium truncate">{retryBanner.message}</span>
           </div>
-
-          {/* Quick Actions: Web Search Categorizer, Import Files & Ingestion */}
-          <div className="flex flex-wrap items-center gap-3 shrink-0">
-            {(onTriggerLocalImport || onImportFiles) && (
-              <button
-                id="btn-import-local-files"
-                type="button"
-                onClick={() => {
-                  if (onTriggerLocalImport) {
-                    onTriggerLocalImport();
-                  } else {
-                    fileInputRef.current?.click();
-                  }
-                }}
-                className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold shadow-lg shadow-cyan-500/25 transition cursor-pointer"
-                title="Import local video, audio, or media files (⌘O) — or drag and drop files here"
-              >
-                <Upload className="w-4 h-4" />
-                <span>Import Files</span>
-              </button>
-            )}
-
+          <div className="flex items-center gap-2 shrink-0">
             <button
-              id="btn-diagnostic-import"
               type="button"
-              onClick={() => {
-                setIsDiagnosticImportArmed(true);
-                console.info('[Diagnostic Import] Armed: logging full File properties before parsing (select files now or drop files onto the banner / button).');
-                diagnosticFileInputRef.current?.click();
-              }}
-              onDragOver={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                setIsDragging(true);
-              }}
-              onDrop={async (e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                setIsDragging(false);
-                setIsDiagnosticImportArmed(true);
-                if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-                  const filesArray = Array.from(e.dataTransfer.files) as File[];
-                  logFullFileDiagnostics('dropped', filesArray, e.dataTransfer);
-                  if (onImportFiles) {
-                    await onImportFiles(filesArray);
-                  }
-                }
-              }}
-              className={`flex items-center gap-2 px-3.5 py-2.5 rounded-xl text-xs font-semibold border transition cursor-pointer shadow-sm ${
-                isDiagnosticImportArmed
-                  ? 'bg-amber-600/30 hover:bg-amber-600/40 text-amber-200 border-amber-400/70 ring-1 ring-amber-400/40'
-                  : 'bg-slate-800 hover:bg-slate-750 text-amber-300 hover:text-amber-200 border-amber-500/40'
-              }`}
-              title="Temporary: Select or drop files here to log full File properties (webkitRelativePath, lastModified, type, etc.) to console before parsing"
+              onClick={() => retryBanner.retryAction()}
+              className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-semibold flex items-center gap-1.5 transition cursor-pointer shadow-sm"
             >
-              <Bug className="w-4 h-4 text-amber-400" />
-              <span>Diagnostic Import</span>
-            </button>
-
-            <button
-              id="btn-open-web-categorizer"
-              onClick={() => {
-                setCategorizerInitialQuery(searchQuery || '');
-                setCategorizerInitialType(selectedType === 'collections' ? 'all' : selectedType);
-                setIsCategorizerModalOpen(true);
-              }}
-              className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-500 hover:to-purple-500 text-white text-xs font-bold shadow-lg shadow-indigo-500/25 transition cursor-pointer"
-            >
-              <Globe className="w-4 h-4" />
-              <span>Web Search & Categorize</span>
-            </button>
-
-            <button
-              id="btn-open-bulk-subtitles"
-              onClick={() => setIsBulkSubtitlesModalOpen(true)}
-              className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-750 text-indigo-300 hover:text-white text-xs font-semibold border border-indigo-500/30 transition cursor-pointer shadow-sm"
-              title="Automatically scan and fetch missing .srt subtitles for unwatched items"
-            >
-              <Languages className="w-4 h-4 text-indigo-400" />
-              <span>Bulk Subtitles</span>
-            </button>
-
-            {onOpenApiDebugger && (
-              <button
-                id="btn-open-api-debugger-search"
-                onClick={onOpenApiDebugger}
-                className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-amber-950/40 hover:bg-amber-900/50 text-amber-300 hover:text-white text-xs font-semibold border border-amber-500/40 transition cursor-pointer shadow-sm"
-                title="Open API Debugger to inspect outbound and inbound metadata requests (OMDb, TVMaze, TMDB)"
-              >
-                <Bug className="w-4 h-4 text-amber-400" />
-                <span>API Debugger</span>
-              </button>
-            )}
-
-            {onSyncFromSamba && (
-              <button
-                id="btn-sync-samba-all-media"
-                onClick={onSyncFromSamba}
-                disabled={isSyncing}
-                className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-lg shadow-emerald-500/20 transition cursor-pointer disabled:opacity-50"
-              >
-                <FolderSync className={`w-4 h-4 ${isSyncing ? 'animate-spin' : ''}`} />
-                <span>{isSyncing ? 'Scanning Share...' : 'Sync from Samba'}</span>
-              </button>
-            )}
-          </div>
-        </div>
-
-        {/* Quick Suggestion Pills & Origin Filters */}
-        <div className="mt-5 pt-4 border-t border-slate-800/80 flex flex-wrap items-center justify-between gap-3 text-xs">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-slate-400 font-medium">Quick Suggestions:</span>
-            <button
-              id="preset-24-series"
-              onClick={() => handlePresetClick('24', 'series')}
-              className="px-2.5 py-1 rounded-full bg-slate-800 hover:bg-slate-700 text-amber-300 border border-amber-500/40 transition cursor-pointer font-medium"
-            >
-              ⏱️ 24 (Action/Thriller)
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>Retry</span>
             </button>
             <button
-              id="preset-severance"
-              onClick={() => handlePresetClick('Severance', 'series')}
-              className="px-2.5 py-1 rounded-full bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition cursor-pointer"
+              type="button"
+              onClick={() => setRetryBanner(null)}
+              className="p-1.5 rounded-lg text-rose-300 hover:text-white hover:bg-rose-900/60 transition cursor-pointer"
+              title="Dismiss error"
+              aria-label="Dismiss error"
             >
-              🚀 Severance (Sci-Fi)
-            </button>
-            <button
-              id="preset-breaking-bad"
-              onClick={() => handlePresetClick('Breaking Bad', 'series')}
-              className="px-2.5 py-1 rounded-full bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition cursor-pointer"
-            >
-              🎭 Breaking Bad (Drama)
-            </button>
-            <button
-              id="preset-ted-lasso"
-              onClick={() => handlePresetClick('Ted Lasso', 'series')}
-              className="px-2.5 py-1 rounded-full bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition cursor-pointer"
-            >
-              😂 Ted Lasso (Comedy)
-            </button>
-            <button
-              id="preset-dune-two"
-              onClick={() => handlePresetClick('Dune', 'movie')}
-              className="px-2.5 py-1 rounded-full bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition cursor-pointer"
-            >
-              🎬 Dune: Part Two (Sci-Fi)
-            </button>
-            <button
-              id="preset-interstellar"
-              onClick={() => handlePresetClick('Interstellar', 'movie')}
-              className="px-2.5 py-1 rounded-full bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition cursor-pointer"
-            >
-              🚀 Interstellar (Sci-Fi)
-            </button>
-          </div>
-
-          <div className="flex items-center gap-2">
-            <span className="text-slate-400 font-medium">Origin:</span>
-            <button
-              id="filter-origin-all"
-              onClick={() => setOriginFilter('all')}
-              className={`px-2.5 py-1 rounded-lg transition ${
-                originFilter === 'all'
-                  ? 'bg-slate-700 text-white font-medium'
-                  : 'text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              All ({allCount})
-            </button>
-            <button
-              id="filter-origin-imported"
-              onClick={() => setOriginFilter('imported')}
-              className={`px-2.5 py-1 rounded-lg transition ${
-                originFilter === 'imported'
-                  ? 'bg-emerald-600 text-white font-medium'
-                  : 'text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              Imported ({importedCount})
-            </button>
-            <button
-              id="filter-origin-curated"
-              onClick={() => setOriginFilter('curated')}
-              className={`px-2.5 py-1 rounded-lg transition ${
-                originFilter === 'curated'
-                  ? 'bg-indigo-600 text-white font-medium'
-                  : 'text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              Curated ({allCount - importedCount})
+              <X className="w-3.5 h-3.5" />
             </button>
           </div>
         </div>
-      </div>
+      )}
 
       <RecentlyAddedShelf
         items={recentlyAdded}
@@ -1987,344 +1667,34 @@ export const MediaSearch: React.FC<MediaSearchProps> = React.memo(({
         onPlayMedia={onPlayMedia}
         cardVariants={shouldReduceMotion ? CARD_VARIANTS_REDUCED : RECENT_CARD_VARIANTS}
         cardTransition={MEDIA_CARD_TRANSITION}
-        posterVariants={shouldReduceMotion ? POSTER_IMG_VARIANTS_REDUCED : POSTER_IMG_VARIANTS}
-        posterTransition={POSTER_IMG_TRANSITION}
+        posterVariants={
+          shouldReduceMotion
+            ? { rest: { scale: 1 }, hover: { scale: 1 } }
+            : { rest: { scale: 1 }, hover: { scale: 1.05 } }
+        }
+        posterTransition={{ duration: 0.25, ease: [0.16, 1, 0.3, 1] }}
       />
 
-      {/* Main Type Tabs, Dropdown Filter & Search Bar */}
-      <div className="flex flex-col xl:flex-row gap-4 items-stretch xl:items-center justify-between">
-        {/* Type Tabs with live counts (Desktop view) */}
-        <div className="hidden sm:flex bg-slate-900 p-1.5 rounded-2xl border border-slate-800 text-xs sm:text-sm overflow-x-auto shrink-0">
-          <button
-            id="search-filter-all"
-            onClick={() => setSelectedType('all')}
-            className={`flex items-center gap-2 px-4 py-2.5 rounded-xl font-semibold transition cursor-pointer whitespace-nowrap ${
-              selectedType === 'all'
-                ? 'bg-indigo-600 text-white shadow-md'
-                : 'text-slate-400 hover:text-white hover:bg-slate-800/60'
-            }`}
-          >
-            <Layers className="w-4 h-4" />
-            <span>All Media</span>
-            <span
-              className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${
-                selectedType === 'all' ? 'bg-indigo-800 text-indigo-100' : 'bg-slate-800 text-slate-400'
-              }`}
-            >
-              {allCount}
-            </span>
-          </button>
-
-          <button
-            id="search-filter-series"
-            onClick={() => setSelectedType('series')}
-            className={`flex items-center gap-2 px-4 py-2.5 rounded-xl font-semibold transition cursor-pointer whitespace-nowrap ${
-              selectedType === 'series'
-                ? 'bg-purple-600 text-white shadow-md'
-                : 'text-slate-400 hover:text-white hover:bg-slate-800/60'
-            }`}
-          >
-            <Tv className="w-4 h-4" />
-            <span>TV Series</span>
-            <span
-              className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${
-                selectedType === 'series'
-                  ? 'bg-purple-800 text-purple-100'
-                  : 'bg-slate-800 text-slate-400'
-              }`}
-            >
-              {seriesCount}
-            </span>
-          </button>
-
-          <button
-            id="search-filter-movie"
-            onClick={() => setSelectedType('movie')}
-            className={`flex items-center gap-2 px-4 py-2.5 rounded-xl font-semibold transition cursor-pointer whitespace-nowrap ${
-              selectedType === 'movie'
-                ? 'bg-cyan-600 text-white shadow-md'
-                : 'text-slate-400 hover:text-white hover:bg-slate-800/60'
-            }`}
-          >
-            <Film className="w-4 h-4" />
-            <span>Movies</span>
-            <span
-              className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${
-                selectedType === 'movie' ? 'bg-cyan-800 text-cyan-100' : 'bg-slate-800 text-slate-400'
-              }`}
-            >
-              {moviesCount}
-            </span>
-          </button>
-
-          <button
-            id="search-filter-album"
-            onClick={() => setSelectedType('album')}
-            className={`flex items-center gap-2 px-4 py-2.5 rounded-xl font-semibold transition cursor-pointer whitespace-nowrap ${
-              selectedType === 'album'
-                ? 'bg-emerald-600 text-white shadow-md'
-                : 'text-slate-400 hover:text-white hover:bg-slate-800/60'
-            }`}
-          >
-            <Music className="w-4 h-4" />
-            <span>Music Albums</span>
-            <span
-              className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${
-                selectedType === 'album'
-                  ? 'bg-emerald-800 text-emerald-100'
-                  : 'bg-slate-800 text-slate-400'
-              }`}
-            >
-              {albumsCount}
-            </span>
-          </button>
-
-          <button
-            id="search-filter-collections"
-            onClick={() => {
-              setSelectedType('collections');
-              setActiveCollectionTab('collections');
-            }}
-            className={`flex items-center gap-2 px-4 py-2.5 rounded-xl font-semibold transition cursor-pointer whitespace-nowrap ${
-              selectedType === 'collections' || activeCollectionTab === 'collections'
-                ? 'bg-amber-600 text-white shadow-md'
-                : 'text-slate-400 hover:text-white hover:bg-slate-800/60'
-            }`}
-          >
-            <Layers className="w-4 h-4" />
-            <span>Collections</span>
-            <span
-              className={`px-2 py-0.5 rounded-full text-[11px] font-bold tabular-nums ${
-                selectedType === 'collections' || activeCollectionTab === 'collections'
-                  ? 'bg-amber-800 text-amber-100'
-                  : 'bg-slate-800 text-slate-400'
-              }`}
-            >
-              {universeCollections.length}
-            </span>
-          </button>
-        </div>
-
-        {/* Action Controls & Search Input Row */}
-        <div className="flex flex-1 items-center gap-3 flex-wrap lg:flex-nowrap justify-end">
-          {/* Dropdown Filter for MediaType (Interactive dropdown with popover menu + native accessible selector) */}
-          <div ref={typeDropdownRef} className="relative shrink-0">
-            <button
-              id="dropdown-mediatype-trigger"
-              type="button"
-              onClick={() => setIsTypeDropdownOpen((prev) => !prev)}
-              className={`flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl border text-xs sm:text-sm font-semibold transition cursor-pointer shadow-sm ${
-                selectedType !== 'all'
-                  ? selectedType === 'series'
-                    ? 'bg-purple-950/70 border-purple-500/50 text-purple-200 ring-1 ring-purple-500/30'
-                    : selectedType === 'movie'
-                    ? 'bg-cyan-950/70 border-cyan-500/50 text-cyan-200 ring-1 ring-cyan-500/30'
-                    : selectedType === 'collections'
-                    ? 'bg-amber-950/70 border-amber-500/50 text-amber-200 ring-1 ring-amber-500/30'
-                    : 'bg-emerald-950/70 border-emerald-500/50 text-emerald-200 ring-1 ring-emerald-500/30'
-                  : 'bg-slate-900 border-slate-800 hover:border-slate-700 text-slate-200 hover:text-white'
-              }`}
-            >
-              <div className="flex items-center gap-2">
-                {selectedType === 'series' ? (
-                  <Tv className="w-4 h-4 text-purple-400" />
-                ) : selectedType === 'movie' ? (
-                  <Film className="w-4 h-4 text-cyan-400" />
-                ) : selectedType === 'album' ? (
-                  <Music className="w-4 h-4 text-emerald-400" />
-                ) : selectedType === 'collections' ? (
-                  <Layers className="w-4 h-4 text-amber-400" />
-                ) : (
-                  <Filter className="w-4 h-4 text-indigo-400" />
-                )}
-                <span>
-                  {selectedType === 'series'
-                    ? 'Series'
-                    : selectedType === 'movie'
-                    ? 'Movies'
-                    : selectedType === 'album'
-                    ? 'Albums'
-                    : selectedType === 'collections'
-                    ? 'Collections'
-                    : 'All Media Types'}
-                </span>
-                <span className="px-1.5 py-0.2 rounded-full bg-slate-800 text-[10px] font-mono text-slate-300 font-bold border border-slate-700">
-                  {selectedType === 'series'
-                    ? seriesCount
-                    : selectedType === 'movie'
-                    ? moviesCount
-                    : selectedType === 'album'
-                    ? albumsCount
-                    : selectedType === 'collections'
-                    ? universeCollections.length
-                    : allCount}
-                </span>
-              </div>
-              <ChevronDown className={`w-3.5 h-3.5 text-slate-400 transition-transform duration-200 ${isTypeDropdownOpen ? 'rotate-180 text-indigo-400' : ''}`} />
-            </button>
-
-            {/* Dropdown Menu Popover */}
-            {isTypeDropdownOpen && (
-              <div className="absolute right-0 mt-2 w-64 bg-slate-900 border border-slate-700/80 rounded-xl p-1.5 shadow-2xl z-50 space-y-1">
-                <div className="px-2.5 py-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-400 border-b border-slate-800">
-                  Filter Library by Type
-                </div>
-                <button
-                  id="dropdown-filter-all"
-                  type="button"
-                  onClick={() => {
-                    setSelectedType('all');
-                    setIsTypeDropdownOpen(false);
-                  }}
-                  className={`w-full flex items-center justify-between px-3 py-2 rounded-lg text-xs font-medium transition cursor-pointer ${
-                    selectedType === 'all'
-                      ? 'bg-indigo-600 text-white font-semibold'
-                      : 'text-slate-300 hover:bg-slate-800 hover:text-white'
-                  }`}
-                >
-                  <div className="flex items-center gap-2.5">
-                    <Layers className="w-4 h-4 text-indigo-300" />
-                    <span>All Media Types</span>
-                  </div>
-                  <span className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-black/30 text-slate-200">
-                    {allCount}
-                  </span>
-                </button>
-
-                <button
-                  id="dropdown-filter-series"
-                  type="button"
-                  onClick={() => {
-                    setSelectedType('series');
-                    setIsTypeDropdownOpen(false);
-                  }}
-                  className={`w-full flex items-center justify-between px-3 py-2 rounded-lg text-xs font-medium transition cursor-pointer ${
-                    selectedType === 'series'
-                      ? 'bg-purple-600 text-white font-semibold'
-                      : 'text-slate-300 hover:bg-slate-800 hover:text-white'
-                  }`}
-                >
-                  <div className="flex items-center gap-2.5">
-                    <Tv className="w-4 h-4 text-purple-300" />
-                    <span>TV Series</span>
-                  </div>
-                  <span className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-black/30 text-purple-200">
-                    {seriesCount}
-                  </span>
-                </button>
-
-                <button
-                  id="dropdown-filter-movie"
-                  type="button"
-                  onClick={() => {
-                    setSelectedType('movie');
-                    setIsTypeDropdownOpen(false);
-                  }}
-                  className={`w-full flex items-center justify-between px-3 py-2 rounded-lg text-xs font-medium transition cursor-pointer ${
-                    selectedType === 'movie'
-                      ? 'bg-cyan-600 text-white font-semibold'
-                      : 'text-slate-300 hover:bg-slate-800 hover:text-white'
-                  }`}
-                >
-                  <div className="flex items-center gap-2.5">
-                    <Film className="w-4 h-4 text-cyan-300" />
-                    <span>Movies</span>
-                  </div>
-                  <span className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-black/30 text-cyan-200">
-                    {moviesCount}
-                  </span>
-                </button>
-
-                <button
-                  id="dropdown-filter-album"
-                  type="button"
-                  onClick={() => {
-                    setSelectedType('album');
-                    setIsTypeDropdownOpen(false);
-                  }}
-                  className={`w-full flex items-center justify-between px-3 py-2 rounded-lg text-xs font-medium transition cursor-pointer ${
-                    selectedType === 'album'
-                      ? 'bg-emerald-600 text-white font-semibold'
-                      : 'text-slate-300 hover:bg-slate-800 hover:text-white'
-                  }`}
-                >
-                  <div className="flex items-center gap-2.5">
-                    <Music className="w-4 h-4 text-emerald-300" />
-                    <span>Music Albums</span>
-                  </div>
-                  <span className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-black/30 text-emerald-200">
-                    {albumsCount}
-                  </span>
-                </button>
-
-                <button
-                  id="dropdown-filter-collections"
-                  type="button"
-                  onClick={() => {
-                    setSelectedType('collections');
-                    setActiveCollectionTab('collections');
-                    setIsTypeDropdownOpen(false);
-                  }}
-                  className={`w-full flex items-center justify-between px-3 py-2 rounded-lg text-xs font-medium transition cursor-pointer ${
-                    selectedType === 'collections'
-                      ? 'bg-amber-600 text-white font-semibold'
-                      : 'text-slate-300 hover:bg-slate-800 hover:text-white'
-                  }`}
-                >
-                  <div className="flex items-center gap-2.5">
-                    <Layers className="w-4 h-4 text-amber-300" />
-                    <span>Collections & Universes</span>
-                  </div>
-                  <span className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-black/30 text-amber-200 tabular-nums">
-                    {universeCollections.length}
-                  </span>
-                </button>
-              </div>
-            )}
-          </div>
-
-          {/* Search Bar with Debounce indicator & Clear Action */}
-          <form onSubmit={handleSearchSubmit} className="flex-1 max-w-xl flex gap-2 w-full">
-            <div className="relative flex-1">
-              <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
-              <input
-                id="media-search-input"
-                type="text"
-                value={rawSearchInput}
-                onChange={(e) => setRawSearchInput(e.target.value)}
-                placeholder="Search or enter movie/series name to web categorize..."
-                className="w-full bg-slate-900 border border-slate-800 rounded-xl pl-10 pr-10 py-2.5 text-sm text-slate-100 placeholder-slate-500 focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500"
-              />
-              <div className="absolute right-3 top-1/2 -translate-y-1/2 flex items-center gap-1.5">
-                {isDebouncing && (
-                  <span title="Debouncing search...">
-                    <Loader2 className="w-3.5 h-3.5 text-indigo-400 animate-spin" />
-                  </span>
-                )}
-                {rawSearchInput && (
-                  <button
-                    type="button"
-                    onClick={() => setRawSearchInput('')}
-                    className="p-1 rounded-md text-slate-500 hover:text-slate-300 hover:bg-slate-800 transition cursor-pointer"
-                    title="Clear search"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                )}
-              </div>
-            </div>
-            <button
-              id="media-search-submit-btn"
-              type="submit"
-              disabled={isLoading}
-              className="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-semibold flex items-center gap-2 transition shadow-md shadow-indigo-600/20 disabled:opacity-50 cursor-pointer shrink-0"
-            >
-              <Globe className="w-4 h-4 text-indigo-200" />
-              <span>Search</span>
-            </button>
-          </form>
-        </div>
-      </div>
+      <MediaTypeFilterToolbar
+        selectedType={selectedType}
+        onSelectType={setSelectedType}
+        activeCollectionTab={activeCollectionTab}
+        onSelectCollectionTab={setActiveCollectionTab}
+        allCount={allCount}
+        seriesCount={seriesCount}
+        moviesCount={moviesCount}
+        albumsCount={albumsCount}
+        collectionsCount={universeCollections.length}
+        typeDropdownRef={typeDropdownRef}
+        isTypeDropdownOpen={isTypeDropdownOpen}
+        onToggleTypeDropdown={() => setIsTypeDropdownOpen((prev) => !prev)}
+        onCloseTypeDropdown={() => setIsTypeDropdownOpen(false)}
+        rawSearchInput={rawSearchInput}
+        onChangeSearchInput={setRawSearchInput}
+        isDebouncing={isDebouncing}
+        isLoading={isLoading}
+        onSearchSubmit={handleSearchSubmit}
+      />
 
       {/* 2-COLUMN LAYOUT: Filter Sidebar (Multi-Select Genres + Date Slider) + Main Content Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-4 gap-6 items-start">
@@ -2429,224 +1799,51 @@ export const MediaSearch: React.FC<MediaSearchProps> = React.memo(({
             />
           )}
 
-          {/* Top Collections Panel with Movies, Series, Music & Collections */}
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 shadow-lg flex flex-wrap items-center justify-between gap-4 mb-6">
-            <div className="flex items-center gap-2">
-              <div className="p-2 rounded-xl bg-indigo-600/20 text-indigo-400">
-                <Layers className="w-5 h-5" />
-              </div>
-              <div>
-                <h3 className="text-sm font-bold text-white">Media Collections & Universes</h3>
-                <p className="text-xs text-slate-400">Browse unified franchise collections across movies, series, and music</p>
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                onClick={() => {
-                  setActiveCollectionTab('collections');
-                  setSelectedType('collections');
-                }}
-                className={`px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                  activeCollectionTab === 'collections' || selectedType === 'collections'
-                    ? 'bg-gradient-to-r from-indigo-600 to-purple-600 text-white shadow-md'
-                    : 'bg-slate-800 hover:bg-slate-750 text-slate-300 border border-slate-700'
-                }`}
-              >
-                <Layers className="w-3.5 h-3.5 text-amber-300" />
-                <span>Collections / Universes ({universeCollections.length})</span>
-              </button>
-              <button
-                onClick={() => {
-                  setActiveCollectionTab('all');
-                  setSelectedType('all');
-                }}
-                className={`px-3.5 py-2 rounded-xl text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                  activeCollectionTab === 'all' && selectedType === 'all'
-                    ? 'bg-indigo-600 text-white shadow-md'
-                    : 'bg-slate-800 hover:bg-slate-750 text-slate-300 border border-slate-700'
-                }`}
-              >
-                <span>All Media ({allCount})</span>
-              </button>
-              <button
-                onClick={() => {
-                  setActiveCollectionTab('movie');
-                  setSelectedType('movie');
-                }}
-                className={`px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                  activeCollectionTab === 'movie' || selectedType === 'movie'
-                    ? 'bg-emerald-600 text-white shadow-md'
-                    : 'bg-slate-800 hover:bg-slate-750 text-slate-300 border border-slate-700'
-                }`}
-              >
-                <Film className="w-3.5 h-3.5 text-emerald-300" />
-                <span>Movies ({moviesCount})</span>
-              </button>
-              <button
-                onClick={() => {
-                  setActiveCollectionTab('series');
-                  setSelectedType('series');
-                }}
-                className={`px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                  activeCollectionTab === 'series' || selectedType === 'series'
-                    ? 'bg-cyan-600 text-white shadow-md'
-                    : 'bg-slate-800 hover:bg-slate-750 text-slate-300 border border-slate-700'
-                }`}
-              >
-                <Tv className="w-3.5 h-3.5 text-cyan-300" />
-                <span>Series ({seriesCount})</span>
-              </button>
-              <button
-                onClick={() => {
-                  setActiveCollectionTab('album');
-                  setSelectedType('album');
-                }}
-                className={`px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                  activeCollectionTab === 'album' || selectedType === 'album'
-                    ? 'bg-purple-600 text-white shadow-md'
-                    : 'bg-slate-800 hover:bg-slate-750 text-slate-300 border border-slate-700'
-                }`}
-              >
-                <Music className="w-3.5 h-3.5 text-purple-300" />
-                <span>Music ({albumsCount})</span>
-              </button>
-              {onOpenCollectionsTab && (
-                <button
-                  onClick={onOpenCollectionsTab}
-                  className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-indigo-300 border border-indigo-500/30 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-                >
-                  Manage Collections
-                </button>
-              )}
-            </div>
-          </div>
-
-          {/* Media Results Area (CSS Grid layout with consistent 16:10 thumbnails & Framer Motion hover zoom) */}
-          <section id="media-results-area" aria-label="Media results" className="w-full">
-            {activeCollectionTab === 'collections' || selectedType === 'collections' ? (
-              <div
-                id="media-collections-grid"
-                className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5 items-stretch"
-              >
-                {universeCollections
-                  .filter((col) => {
-                    const q = debouncedSearchQuery.trim().toLowerCase();
-                    if (!q) return true;
-                    return (
-                      col.name.toLowerCase().includes(q) ||
-                      (col.folderPath || '').toLowerCase().includes(q) ||
-                      col.items.some((item) => item.title.toLowerCase().includes(q))
-                    );
-                  })
-                  .map((col) => (
-                  <motion.article
-                    key={col.id}
-                    initial="rest"
-                    animate="rest"
-                    whileHover="hover"
-                    variants={shouldReduceMotion ? CARD_VARIANTS_REDUCED : COLLECTION_CARD_VARIANTS}
-                    transition={MEDIA_CARD_TRANSITION}
-                    onClick={() => setSelectedUniverseModal(col)}
-                    className="bg-slate-900 border border-slate-800 hover:border-indigo-500/60 rounded-xl overflow-hidden flex flex-col group cursor-pointer transition-colors"
-                  >
-                    <div className="relative w-full aspect-[16/10] bg-slate-950 overflow-hidden border-b border-slate-800 shrink-0">
-                      <LazyThumbnail
-                        src={col.posterUrl || COLLECTION_FALLBACK_POSTER}
-                        alt={col.name}
-                        variants={shouldReduceMotion ? POSTER_IMG_VARIANTS_REDUCED : POSTER_IMG_VARIANTS}
-                        transition={POSTER_IMG_TRANSITION}
-                        className="w-full h-full object-cover opacity-90 group-hover:opacity-100 transition-opacity duration-200 will-change-transform"
-                        fallback={
-                          <motion.img
-                            src={COLLECTION_FALLBACK_POSTER}
-                            alt={col.name}
-                            variants={shouldReduceMotion ? POSTER_IMG_VARIANTS_REDUCED : POSTER_IMG_VARIANTS}
-                            transition={POSTER_IMG_TRANSITION}
-                            className="w-full h-full object-cover opacity-90 group-hover:opacity-100 transition-opacity duration-200 will-change-transform"
-                          />
-                        }
-                      />
-                      <div className="absolute inset-0 bg-gradient-to-t from-slate-950 via-slate-950/40 to-transparent" />
-                      <div className="absolute bottom-3 left-4 right-4">
-                        <p className="text-[11px] font-mono text-indigo-300 truncate">
-                          {col.folderPath
-                            ? `Folder: ${col.folderPath}`
-                            : col.source === 'custom' || col.source === 'hybrid'
-                            ? 'Custom Universe'
-                            : 'Franchise Universe'}
-                        </p>
-                        <h4 className="text-base font-bold text-white group-hover:text-indigo-300 transition-colors truncate">
-                          {col.name}
-                        </h4>
-                      </div>
-                    </div>
-
-                    <div className="p-4 flex-1 flex flex-col justify-between space-y-4">
-                      <div className="space-y-2.5">
-                        <p className="text-xs text-slate-400 line-clamp-2 leading-relaxed">
-                          {col.overview}
-                        </p>
-                        <div className="flex flex-wrap items-center gap-2.5 text-xs text-slate-300 tabular-nums">
-                          <span className="inline-flex items-center gap-1">
-                            <Film className="w-3.5 h-3.5 text-cyan-400" />
-                            <span>{col.movies.length} Movies</span>
-                          </span>
-                          <span className="text-slate-600">·</span>
-                          <span className="inline-flex items-center gap-1">
-                            <Tv className="w-3.5 h-3.5 text-purple-400" />
-                            <span>{col.series.length} Series</span>
-                          </span>
-                          <span className="text-slate-600">·</span>
-                          <span className="inline-flex items-center gap-1">
-                            <Music className="w-3.5 h-3.5 text-emerald-400" />
-                            <span>{col.music.length} Albums</span>
-                          </span>
-                        </div>
-                      </div>
-
-                      <div className="pt-3 border-t border-slate-800/80 flex items-center justify-between text-xs">
-                        <span className="text-slate-400 font-mono text-[11px] tabular-nums">
-                          {col.items.length} Joined Titles
-                        </span>
-                        <button className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white font-semibold rounded-lg text-xs transition-colors whitespace-nowrap shrink-0">
-                          Explore Universe
-                        </button>
-                      </div>
-                    </div>
-                  </motion.article>
-                ))}
-              </div>
-            ) : (
-              <VirtualizedMediaGrid
-                items={sortedAndFilteredMedia}
-                layoutKey={`${selectedType}-${originFilter}-${activeCategory}-${selectedGenres.join(',')}-${yearRange[0]}-${yearRange[1]}-${debouncedSearchQuery}-${sortBy}`}
-                enableVirtualization={enableVirtualization}
-                pushedIds={pushedIds}
-                savedDbIds={savedDbIds}
-                watchlistIds={watchlistIds}
-                expandedCardIds={expandedCardIds}
-                watchedItemsMap={watchedItemsMap}
-                fileIntegrityMap={fileIntegrityMap}
-                mediaAffinityById={mediaAffinityById}
-                genreAffinityMap={genreAffinityMap}
-                sortBy={sortBy}
-                scanRootPath={scanRootPath}
-                sambaConfig={sambaConfig}
-                onToggleExpand={toggleExpandCard}
-                onToggleWatched={toggleWatchedStatus}
-                onToggleWatchlist={toggleWatchlist}
-                onOpenCategorizer={handleOpenCategorizerForTitle}
-                onPlayMedia={onPlayMedia}
-                onOpenDetails={onOpenDetails}
-                onSelectGenreOrCategory={handleSelectGenreOrCategory}
-                onVerifyFileIntegrity={verifyFileIntegrity}
-                onPushToSamba={handlePush}
-                onSaveToSqlite={handleSaveToSqlite}
-                onOpenInNfoStudio={onOpenInNfoStudio}
-              />
-            )}
-          </section>
+          <MediaCollectionsGridPanel
+            activeCollectionTab={activeCollectionTab}
+            selectedType={selectedType}
+            onSelectCollectionTabAndType={(tab, type) => {
+              setActiveCollectionTab(tab);
+              setSelectedType(type);
+            }}
+            universeCollections={universeCollections}
+            allCount={allCount}
+            moviesCount={moviesCount}
+            seriesCount={seriesCount}
+            albumsCount={albumsCount}
+            onOpenCollectionsTab={onOpenCollectionsTab}
+            debouncedSearchQuery={debouncedSearchQuery}
+            shouldReduceMotion={shouldReduceMotion}
+            onSelectCollection={setSelectedUniverseModal}
+          >
+            <VirtualizedMediaGrid
+              items={sortedAndFilteredMedia}
+              layoutKey={`${selectedType}-${originFilter}-${activeCategory}-${selectedGenres.join(',')}-${yearRange[0]}-${yearRange[1]}-${debouncedSearchQuery}-${sortBy}`}
+              enableVirtualization={enableVirtualization}
+              pushedIds={pushedIds}
+              savedDbIds={savedDbIds}
+              watchlistIds={watchlistIds}
+              expandedCardIds={expandedCardIds}
+              watchedItemsMap={watchedItemsMap}
+              fileIntegrityMap={fileIntegrityMap}
+              mediaAffinityById={mediaAffinityById}
+              genreAffinityMap={genreAffinityMap}
+              sortBy={sortBy}
+              scanRootPath={scanRootPath}
+              sambaConfig={sambaConfig}
+              onToggleExpand={toggleExpandCard}
+              onToggleWatched={toggleWatchedStatus}
+              onToggleWatchlist={toggleWatchlist}
+              onOpenCategorizer={handleOpenCategorizerForTitle}
+              onPlayMedia={onPlayMedia}
+              onOpenDetails={onOpenDetails}
+              onSelectGenreOrCategory={handleSelectGenreOrCategory}
+              onVerifyFileIntegrity={verifyFileIntegrity}
+              onPushToSamba={handlePush}
+              onSaveToSqlite={handleSaveToSqlite}
+              onOpenInNfoStudio={onOpenInNfoStudio}
+            />
+          </MediaCollectionsGridPanel>
         </main>
       </div>
 
@@ -2661,13 +1858,14 @@ export const MediaSearch: React.FC<MediaSearchProps> = React.memo(({
         </Suspense>
       )}
 
-      {/* Bulk Subtitles Fetcher Modal (lazy-mounted when opened) */}
+      {/* Bulk Subtitles Scanner Modal (lazy-mounted when opened) */}
       {isBulkSubtitlesModalOpen && (
         <Suspense fallback={null}>
           <BulkSubtitlesModal
             isOpen={isBulkSubtitlesModalOpen}
             onClose={() => setIsBulkSubtitlesModalOpen(false)}
             mediaLibrary={mediaLibrary}
+            sambaTree={sambaTree}
             watchedItemsMap={watchedItemsMap}
           />
         </Suspense>

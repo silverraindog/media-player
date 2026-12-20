@@ -38,12 +38,9 @@ import {
   Legend,
 } from 'recharts';
 import {
-  ScanStepMetric,
   FullScanPerformanceRun,
   getScanPerformanceHistory,
   subscribeScanPerformance,
-  clearScanPerformanceHistory,
-  getSamplePerformanceRuns,
 } from '../utils/scanPerformanceCollector';
 
 interface ScanPerformanceDashboardProps {
@@ -105,7 +102,7 @@ export const ScanPerformanceDashboard: React.FC<ScanPerformanceDashboardProps> =
       const match = runsHistory.find((r) => r.id === selectedRunId);
       if (match) return match;
     }
-    return filteredRuns[0] || runsHistory[0] || getSamplePerformanceRuns()[0];
+    return filteredRuns[0] || runsHistory[0] || null;
   }, [selectedRunId, runsHistory, filteredRuns]);
 
   // Identify primary stall phase
@@ -281,6 +278,16 @@ export const ScanPerformanceDashboard: React.FC<ScanPerformanceDashboardProps> =
         </div>
       </div>
 
+      {!currentRun ? (
+        <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-10 text-center space-y-3">
+          <Gauge className="w-8 h-8 text-slate-500 mx-auto" />
+          <h3 className="text-sm font-bold text-white">No Recorded Scan Runs Yet</h3>
+          <p className="text-xs text-slate-400 max-w-md mx-auto">
+            Run a library sync from your Samba mount or click <strong>Trigger Scan Benchmark</strong> above to capture real traversal, classification, and metadata timings.
+          </p>
+        </div>
+      ) : (
+      <>
       {/* TOP METRICS SUMMARY CARDS */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         {/* Total Sync Time */}
@@ -651,6 +658,8 @@ export const ScanPerformanceDashboard: React.FC<ScanPerformanceDashboardProps> =
           </table>
         </div>
       </div>
+      </>
+      )}
     </div>
   );
 };

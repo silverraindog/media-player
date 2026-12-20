@@ -106,7 +106,9 @@ export const BatchRenamerModal: React.FC<BatchRenamerModalProps> = ({
         try {
           const rx = new RegExp(regexFind, 'g');
           newName = newName.replace(rx, regexReplace);
-        } catch {}
+        } catch (err) {
+          console.warn('[BatchRenamerModal] Invalid regex pattern:', regexFind, err);
+        }
       }
 
       if (toLowerCase) {

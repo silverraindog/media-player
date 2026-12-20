@@ -210,7 +210,7 @@ export const SambaPerformanceBanner: React.FC<SambaPerformanceBannerProps> = ({
           <span>{sambaConfig.enabled === false ? 'Storage Access' : 'SMB Ping Latency'}</span>
         </div>
         <div className="text-sm font-bold text-cyan-300">
-          {sambaConfig.enabled === false ? 'Direct FS' : networkLatencyMs > 0 ? `${networkLatencyMs} ms` : '14 ms'}
+          {sambaConfig.enabled === false ? 'Direct FS' : networkLatencyMs > 0 ? `${networkLatencyMs} ms` : '—'}
         </div>
         <div className="text-[9px] text-slate-500 truncate">
           {sambaConfig.enabled === false
@@ -229,7 +229,7 @@ export const SambaPerformanceBanner: React.FC<SambaPerformanceBannerProps> = ({
         <div className="text-sm font-bold text-indigo-300">
           {performanceMetrics.lastScanDurationMs > 0
             ? `${Math.round(performanceMetrics.itemsDiscovered / (performanceMetrics.lastScanDurationMs / 1000) || 0).toLocaleString()} items/s`
-            : '3,800 items/s'}
+            : '—'}
         </div>
         <div className="text-[9px] text-slate-500 truncate">
           {performanceMetrics.timestamp || 'Just now'}

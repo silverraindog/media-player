@@ -1,67 +1,17 @@
 import React, { useState, useMemo, useEffect, useRef, Suspense, lazy } from 'react';
 import {
   HardDrive,
-  Folder,
-  FolderOpen,
-  FileVideo,
-  FileAudio,
-  FileCode2,
-  Image,
-  Plus,
-  Trash2,
-  Upload,
-  Download,
-  CloudDownload,
   Sparkles,
   CheckCircle2,
-  RefreshCw,
-  Clock,
-  ArrowUpRight,
-  Tv,
-  Film,
-  Music,
   FolderTree,
-  RotateCw,
-  FolderSearch,
-  Search,
   Terminal,
-  Disc,
-  BookOpen,
-  FileText,
-  Zap,
-  Layers,
+  FolderSearch,
+  PieChart,
   Eye,
   EyeOff,
   Captions,
-  Pencil,
-  Copy,
   Check,
-  ExternalLink,
   X,
-  AlertCircle,
-  AlertTriangle,
-  Shield,
-  ShieldAlert,
-  ShieldCheck,
-  PieChart,
-  Compass,
-  Code,
-  ChevronRight,
-  ChevronDown,
-  FolderInput,
-  Wand2,
-  History,
-  Wifi,
-  Activity,
-  ArrowUpDown,
-  ArrowDownAZ,
-  ArrowUpAZ,
-  ArrowDownWideNarrow,
-  ArrowUpNarrowWide,
-  SlidersHorizontal,
-  Calendar,
-  FileType,
-  File,
 } from 'lucide-react';
 import {
   SambaConfig,
@@ -70,7 +20,6 @@ import {
   MediaMetadata,
   MediaScanExtensionConfig,
   DeepRefreshJobState,
-  DeepRefreshProviderAudit,
   LastScanSummary,
 } from '../types';
 import { SambaStorageSummaryDashboard } from './SambaStorageSummaryDashboard';
@@ -84,7 +33,6 @@ import { DiscoveredFilesInspector } from './DiscoveredFilesInspector';
 import { ConsoleLogSection } from './ConsoleLogSection';
 import { MediaExtensionManager } from './MediaExtensionManager';
 import { ThumbnailCacheBar } from './ThumbnailCacheBar';
-import { CachedThumbnail } from './CachedThumbnail';
 const BatchRenamerModal = lazy(() =>
   import('./BatchRenamerModal').then((m) => ({ default: m.BatchRenamerModal }))
 );
@@ -93,7 +41,7 @@ const ScanResultsOverlay = lazy(() =>
 );
 import { LastScanSummaryCard } from './LastScanSummaryCard';
 import { thumbnailStorage } from '../utils/thumbnailStorage';
-import { normalizeFranchiseHierarchy, isFranchisePath } from '../utils/franchiseHierarchy';
+import { normalizeFranchiseHierarchy } from '../utils/franchiseHierarchy';
 import {
   DEFAULT_MEDIA_SCAN_CONFIG,
   getFileCategory,
@@ -104,9 +52,6 @@ import {
   sanitizeSambaPath,
   encodeSambaPathForUrl,
   sanitizeFilename,
-  diagnoseSambaPath,
-  calculatePathCleanlinessScore,
-  PathDiagnosticReport,
 } from '../utils/pathSanitizer';
 import {
   queryFallbackProvidersSequentially,
@@ -118,11 +63,15 @@ import { ConfirmDialog } from './ConfirmDialog';
 import { PathHealthScoreIndicator, PathHealthScoreIndicatorProps } from './samba/PathHealthScoreIndicator';
 import { SambaQuickRenameModal } from './samba/SambaQuickRenameModal';
 import { SambaBulkMoveModal } from './samba/SambaBulkMoveModal';
-import { SambaFileIcon } from './samba/SambaFileIcon';
 import { SambaSyncProgressBanner } from './samba/SambaSyncProgressBanner';
 import { SambaPerformanceBanner } from './samba/SambaPerformanceBanner';
 import { SambaFolderPreviewCard } from './samba/SambaFolderPreviewCard';
 import { SambaNodeContextMenu } from './samba/SambaNodeContextMenu';
+import { SambaExplorerToolbar } from './samba/SambaExplorerToolbar';
+import { SambaNodeDetailsCard } from './samba/SambaNodeDetailsCard';
+import { SambaTreeNodeRow } from './samba/SambaTreeNodeRow';
+import { SambaBreadcrumbAndBulkToolbar } from './samba/SambaBreadcrumbAndBulkToolbar';
+import { SambaTreeSearchAndSortBar } from './samba/SambaTreeSearchAndSortBar';
 import type { PathDiagnosticsTab } from './PathDiagnosticsHubModal';
 const PathDiagnosticsHubModal = lazy(() =>
   import('./PathDiagnosticsHubModal').then((m) => ({ default: m.PathDiagnosticsHubModal }))
@@ -288,7 +237,9 @@ export const SambaExplorer: React.FC<SambaExplorerProps> = ({
       try {
         const saved = localStorage.getItem('samba_vault_last_scan_errors');
         if (saved) setScanErrors(JSON.parse(saved));
-      } catch {}
+      } catch (err) {
+        console.warn('[SambaExplorer] Failed loading saved scan errors from localStorage:', err);
+      }
     };
     loadErrors();
     window.addEventListener('storage', loadErrors);
@@ -337,7 +288,9 @@ export const SambaExplorer: React.FC<SambaExplorerProps> = ({
     try {
       const saved = localStorage.getItem('samba_vault_last_scan_summary');
       if (saved) return JSON.parse(saved);
-    } catch {}
+    } catch (err) {
+      console.warn('[SambaExplorer] Failed parsing last scan summary from localStorage:', err);
+    }
 
     // Initialize baseline summary if files are currently loaded in sambaTree
     if (sambaTree && sambaTree.length > 0) {
@@ -668,7 +621,9 @@ export const SambaExplorer: React.FC<SambaExplorerProps> = ({
       if (saved && ['name', 'size', 'modified', 'type'].includes(saved)) {
         return saved as SambaSortField;
       }
-    } catch {}
+    } catch (err) {
+      console.warn('[SambaExplorer] Failed reading sort field preference:', err);
+    }
     return 'name';
   });
 
@@ -678,7 +633,9 @@ export const SambaExplorer: React.FC<SambaExplorerProps> = ({
       if (saved && ['asc', 'desc'].includes(saved)) {
         return saved as SambaSortOrder;
       }
-    } catch {}
+    } catch (err) {
+      console.warn('[SambaExplorer] Failed reading sort order preference:', err);
+    }
     return 'asc';
   });
 
@@ -688,7 +645,9 @@ export const SambaExplorer: React.FC<SambaExplorerProps> = ({
       if (saved !== null) {
         return saved === 'true';
       }
-    } catch {}
+    } catch (err) {
+      console.warn('[SambaExplorer] Failed reading foldersFirst preference:', err);
+    }
     return true;
   });
 
@@ -697,7 +656,9 @@ export const SambaExplorer: React.FC<SambaExplorerProps> = ({
       localStorage.setItem('samba_explorer_sort_field', sortField);
       localStorage.setItem('samba_explorer_sort_order', sortOrder);
       localStorage.setItem('samba_explorer_folders_first', String(foldersFirst));
-    } catch {}
+    } catch (err) {
+      console.warn('[SambaExplorer] Failed saving sort preferences to localStorage:', err);
+    }
   }, [sortField, sortOrder, foldersFirst]);
 
   // Compute filtered tree and match telemetry based on real-time search query
@@ -894,7 +855,9 @@ export const SambaExplorer: React.FC<SambaExplorerProps> = ({
     setIsLastScanSummaryDismissed(false);
     try {
       localStorage.setItem('samba_vault_last_scan_summary', JSON.stringify(folderSummary));
-    } catch {}
+    } catch (err) {
+      console.warn('[SambaExplorer] Failed saving last scan summary to localStorage:', err);
+    }
   };
 
   // Keep performance metrics item count synchronized with sambaTree updates
@@ -1640,8 +1603,12 @@ export const SambaExplorer: React.FC<SambaExplorerProps> = ({
           } else {
             unlistenTauri = unlisten;
           }
-        }).catch(() => {});
-      } catch {}
+        }).catch((err: any) => {
+          console.warn('[SambaExplorer] Tauri scan-progress listen registration failed:', err);
+        });
+      } catch (err) {
+        console.warn('[SambaExplorer] Tauri event bridge unavailable for scan-progress:', err);
+      }
     }
 
     // 2. Custom DOM event listeners for browser preview / server stream forwarding
@@ -2396,992 +2363,84 @@ export const SambaExplorer: React.FC<SambaExplorerProps> = ({
     }));
   };
 
-  const renderFileIcon = (fileName: string) => <SambaFileIcon fileName={fileName} />;
+  const handleFolderMouseEnter = (node: SambaShareNode, clientX: number, clientY: number) => {
+    if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current);
+    hoverTimerRef.current = setTimeout(() => {
+      setHoveredFolder({ node, x: clientX, y: clientY });
+    }, 120);
+  };
 
-  // Render tree node recursive
-  const renderNode = (node: SambaShareNode, depth: number = 0) => {
-    const isExpanded = expandedFolderIds[node.id];
-    const isSelected = selectedNode?.id === node.id;
-    const isFolder = node.type === 'folder';
-    const ext = !isFolder ? getFileExtension(node.name) : null;
-    const matchesActiveExt = activeFilterExtension ? ext === activeFilterExtension : true;
-    const category = !isFolder ? getFileCategory(node.name) : null;
-    const isMediaFile = ['video', 'disc_images', 'audio', 'books'].includes(category || '');
-    const thumb = (!isFolder && isMediaFile) || node.hasPoster || node.matchedMedia
-      ? thumbnailStorage.get(node.path || node.name)
-      : null;
+  const handleFolderMouseMove = (node: SambaShareNode, clientX: number, clientY: number) => {
+    if (hoveredFolder?.node.id === node.id) {
+      setHoveredFolder((prev) => (prev ? { ...prev, x: clientX, y: clientY } : null));
+    }
+  };
 
-    // Subtitle detection info for this node
-    const subtitleInfo = subtitleAvailabilityMap.get(node.id) || subtitleAvailabilityMap.get(node.path);
-
-    return (
-      <div key={node.id} className="select-none text-xs">
-        <div
-          id={`tree-node-${node.id}`}
-          onClick={() => {
-            setSelectedNode(node);
-            if (isFolder) toggleFolder(node.id);
-          }}
-          onContextMenu={(e) => handleContextMenu(e, node)}
-          onMouseEnter={(e) => {
-            if (isPreviewMode && isFolder) {
-              const clientX = e.clientX;
-              const clientY = e.clientY;
-              if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current);
-              hoverTimerRef.current = setTimeout(() => {
-                setHoveredFolder({
-                  node,
-                  x: clientX,
-                  y: clientY,
-                });
-              }, 120);
-            }
-          }}
-          onMouseMove={(e) => {
-            if (isPreviewMode && isFolder && hoveredFolder?.node.id === node.id) {
-              setHoveredFolder((prev) => (prev ? { ...prev, x: e.clientX, y: e.clientY } : null));
-            }
-          }}
-          onMouseLeave={() => {
-            if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current);
-            setHoveredFolder(null);
-          }}
-          style={{ paddingLeft: `${depth * 16 + 8}px` }}
-          className={`flex items-center justify-between py-1.5 pr-3 rounded-lg cursor-pointer transition ${
-            isSelected
-              ? 'bg-indigo-600/30 text-white border border-indigo-500/40'
-              : !isFolder && activeFilterExtension && !matchesActiveExt
-              ? 'opacity-40 hover:opacity-80 hover:bg-slate-800/50 text-slate-400'
-              : !isFolder && activeFilterExtension && matchesActiveExt
-              ? 'bg-emerald-950/40 text-emerald-200 border border-emerald-500/40 font-semibold'
-              : 'hover:bg-slate-800/80 text-slate-300'
-          }`}
-        >
-          <div className="flex items-center gap-2 truncate">
-            {/* Multi-selection Checkbox for Bulk Actions */}
-            <input
-              type="checkbox"
-              checked={selectedNodeIds.has(node.id)}
-              onChange={(e) => handleToggleNodeSelection(node, e as any)}
-              onClick={(e) => e.stopPropagation()}
-              className="w-3.5 h-3.5 rounded border-slate-700 text-indigo-600 focus:ring-indigo-500/50 bg-slate-950 cursor-pointer shrink-0"
-              title={`Select ${node.name} for bulk actions (Delete, Add to Library, Move)`}
-            />
-
-            {isFolder ? (
-              node.isFranchiseRoot || node.name.toLowerCase() === 'franchises' ? (
-                <Layers className="w-4 h-4 text-amber-400 shrink-0" />
-              ) : node.isFranchiseContainer ? (
-                isExpanded ? (
-                  <FolderOpen className="w-4 h-4 text-purple-400 shrink-0" />
-                ) : (
-                  <FolderTree className="w-4 h-4 text-purple-400 shrink-0" />
-                )
-              ) : node.mediaType === 'series' && node.path.includes('Franchises') ? (
-                isExpanded ? (
-                  <FolderOpen className="w-4 h-4 text-indigo-400 shrink-0" />
-                ) : (
-                  <Tv className="w-4 h-4 text-indigo-400 shrink-0" />
-                )
-              ) : node.name.toLowerCase().includes('extras') || node.name.toLowerCase().includes('specials') ? (
-                isExpanded ? (
-                  <FolderOpen className="w-4 h-4 text-amber-400 shrink-0" />
-                ) : (
-                  <Sparkles className="w-4 h-4 text-amber-400 shrink-0" />
-                )
-              ) : isExpanded ? (
-                <FolderOpen className="w-4 h-4 text-amber-400 shrink-0" />
-              ) : (
-                <Folder className="w-4 h-4 text-amber-400 shrink-0" />
-              )
-            ) : thumb ? (
-              <div
-                className="w-3.5 h-4.5 rounded overflow-hidden bg-slate-800 shrink-0 border border-slate-700/60 shadow-xs"
-                title={`Cached Thumbnail: ${thumb.title}`}
-              >
-                <img
-                  src={thumb.thumbnailUrl}
-                  alt=""
-                  className="w-full h-full object-cover"
-                  referrerPolicy="no-referrer"
-                  loading="lazy"
-                />
-              </div>
-            ) : (
-              renderFileIcon(node.name)
-            )}
-
-            <span className={`font-mono truncate ${!isFolder && ['mkv', 'dts'].includes(ext?.toLowerCase() || '') ? 'text-amber-200' : ''}`}>
-              {node.name}
-            </span>
-            {!isFolder && ['mkv', 'dts'].includes(ext?.toLowerCase() || '') && (
-              <span className="text-[9px] bg-red-900/40 text-red-300 px-1 py-0.5 ml-1 rounded border border-red-800/50 shrink-0">
-                Requires Transcode
-              </span>
-            )}
-            {!isFolder && !isFolder && !['mkv', 'dts'].includes(ext?.toLowerCase() || '') && (
-              <span className="text-[9px] bg-emerald-900/40 text-emerald-300 px-1 py-0.5 ml-1 rounded border border-emerald-800/50 shrink-0">
-                Native
-              </span>
-            )}
-
-            {node.isFranchiseRoot && (
-              <span className="px-1.5 py-0.2 rounded bg-amber-950 text-amber-300 text-[9px] font-bold border border-amber-800/50">
-                FRANCHISES
-              </span>
-            )}
-
-            {node.isFranchiseContainer && (
-              <span className="px-1.5 py-0.2 rounded bg-purple-950 text-purple-300 text-[9px] font-bold border border-purple-800/50">
-                FRANCHISE
-              </span>
-            )}
-
-            {node.mediaType === 'series' && node.path.includes('Franchises') && !node.isFranchiseContainer && (
-              <span className="px-1.5 py-0.2 rounded bg-indigo-950 text-indigo-300 text-[9px] font-bold border border-indigo-800/50">
-                SERIES
-              </span>
-            )}
-
-            {isFolder && (node.name.toLowerCase().includes('extras') || node.name.toLowerCase().includes('specials')) && (
-              <span className="px-1.5 py-0.2 rounded bg-amber-950/70 text-amber-300 text-[9px] font-bold border border-amber-700/50">
-                EXTRAS
-              </span>
-            )}
-
-            {ext && !isFolder && (
-              <span className="px-1.5 py-0.2 rounded bg-slate-900 text-slate-400 text-[10px] font-mono border border-slate-800 uppercase">
-                .{ext}
-              </span>
-            )}
-
-            {treeSearchQuery.trim() && matchingNodeIds.has(node.id) && (
-              <span className="px-1.5 py-0.2 rounded bg-indigo-950 text-indigo-300 text-[9px] font-bold border border-indigo-500/50 shadow-xs animate-pulse">
-                MATCH
-              </span>
-            )}
-
-            {/* Path Health Score micro-badge for file and folder nodes */}
-            {node.path && (
-              <PathHealthScoreIndicator
-                path={node.path}
-                size="sm"
-                onAutoFix={() => handleCleanNodePath(node.id)}
-              />
-            )}
-
-            {/* Small status chip for file nodes displaying raw path upon hover */}
-            {!isFolder && (
-              <span
-                id={`raw-path-chip-${node.id}`}
-                className="px-1.5 py-0.5 rounded bg-slate-900/90 text-cyan-300 text-[9px] font-mono border border-cyan-500/30 flex items-center gap-1 shrink-0 shadow-xs cursor-help"
-                title={`Unresolved Raw Scan Path: ${node.path}`}
-              >
-                <Code className="w-2.5 h-2.5 text-cyan-400 shrink-0" />
-                <span>Raw Path</span>
-              </span>
-            )}
-
-            {/* Download State Badge */}
-            {!isFolder && (() => {
-              const dState = downloadStates[node.path] || 'pending';
-              switch (dState) {
-                case 'downloading':
-                  return (
-                    <span
-                      id={`download-badge-${node.id}`}
-                      className="px-1.5 py-0.5 rounded bg-blue-950 text-blue-300 text-[9px] font-bold border border-blue-500/50 flex items-center gap-1 shrink-0 shadow-xs animate-pulse"
-                      title="File stream is actively downloading and writing to local cache..."
-                    >
-                      <RotateCw className="w-2.5 h-2.5 text-blue-400 animate-spin shrink-0" />
-                      <span>DOWNLOADING</span>
-                    </span>
-                  );
-                case 'cached':
-                  return (
-                    <span
-                      id={`download-badge-${node.id}`}
-                      className="px-1.5 py-0.5 rounded bg-emerald-950 text-emerald-300 text-[9px] font-bold border border-emerald-500/50 flex items-center gap-1 shrink-0 shadow-xs"
-                      title="Verified: File successfully written and cached on local host storage."
-                    >
-                      <Check className="w-2.5 h-2.5 text-emerald-400 shrink-0" />
-                      <span>CACHED</span>
-                    </span>
-                  );
-                case 'error':
-                  return (
-                    <span
-                      id={`download-badge-${node.id}`}
-                      className="px-1.5 py-0.5 rounded bg-rose-950 text-rose-300 text-[9px] font-bold border border-rose-500/50 flex items-center gap-1 shrink-0 shadow-xs"
-                      title="Error: File download was triggered but failed to write to local cache."
-                    >
-                      <AlertTriangle className="w-2.5 h-2.5 text-rose-400 shrink-0" />
-                      <span>ERROR</span>
-                    </span>
-                  );
-                case 'pending':
-                default:
-                  return (
-                    <span
-                      id={`download-badge-${node.id}`}
-                      className="px-1.5 py-0.5 rounded bg-slate-900/90 text-slate-400 text-[9px] font-semibold border border-slate-700/30 flex items-center gap-1 shrink-0 shadow-xs"
-                      title="Download pending: File is available on Samba share but not yet local."
-                    >
-                      <Clock className="w-2.5 h-2.5 text-slate-500 shrink-0" />
-                      <span>PENDING</span>
-                    </span>
-                  );
-              }
-            })()}
-
-            {/* Interactive Trigger Download Action Button for File Row */}
-            {!isFolder && (
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  handleTriggerFileDownload(node);
-                }}
-                disabled={downloadStates[node.path] === 'downloading'}
-                className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-indigo-950 text-slate-300 hover:text-indigo-200 border border-slate-700 hover:border-indigo-500/50 text-[10px] font-semibold flex items-center gap-1 transition shadow-xs cursor-pointer shrink-0 disabled:opacity-40"
-                title="Trigger local media file download and verify cache write integrity"
-              >
-                <CloudDownload className="w-3 h-3 text-indigo-400 shrink-0" />
-                <span>Download Media</span>
-              </button>
-            )}
-
-            {/* Subtitles Found Badge with Language Flags and Labels */}
-            {subtitleInfo?.hasSubtitles && (
-              <span
-                id={`subtitles-badge-${node.id}`}
-                className="px-1.5 py-0.5 rounded bg-teal-950/90 text-teal-300 text-[9px] font-bold border border-teal-500/40 flex items-center gap-1 shadow-xs shrink-0"
-                title={`Subtitles found (${subtitleInfo.count}): ${subtitleInfo.subtitleFiles.join(', ')}`}
-              >
-                <Captions className="w-2.5 h-2.5 text-teal-400 shrink-0" />
-                {subtitleInfo.languages && subtitleInfo.languages.length > 0 ? (
-                  <span className="flex items-center gap-1">
-                    <span>Subs</span>
-                    {subtitleInfo.languages.map((l) => (
-                      <span
-                        key={l.label}
-                        className="inline-flex items-center gap-0.5 px-1 py-0.2 rounded bg-teal-900/80 text-teal-200 border border-teal-600/40 text-[9px]"
-                        title={`${l.label} Subtitle track`}
-                      >
-                        <span>{l.flag}</span>
-                        <span>{l.label}</span>
-                      </span>
-                    ))}
-                  </span>
-                ) : (
-                  <span>Subtitles found</span>
-                )}
-              </span>
-            )}
-
-            {node.hasNfo && (
-              <span className="px-1.5 py-0.2 rounded bg-purple-950 text-purple-300 text-[10px] font-bold border border-purple-800/40">
-                NFO
-              </span>
-            )}
-
-            {/* Quick Sanitize Button for Directory Nodes */}
-            {isFolder && (
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  handleCleanNodePath(node.id);
-                  logger.info(`Quick Sanitize executed for directory node: ${node.name} (${node.path})`, 'Scanner');
-                }}
-                className="px-2 py-0.5 rounded bg-slate-800 hover:bg-emerald-950 text-slate-300 hover:text-emerald-200 border border-slate-700 hover:border-emerald-500/50 text-[10px] font-semibold flex items-center gap-1 transition shadow-xs cursor-pointer shrink-0"
-                title="Quick Sanitize: Immediately run sanitizeSambaPath on this directory and update database path"
-              >
-                <Wand2 className="w-3 h-3 text-emerald-400" />
-                <span>Quick Sanitize</span>
-              </button>
-            )}
-
-            {/* Path Sanitized / Dirty Status Badge & Fix Icon */}
-            {(() => {
-              const dirtyInfo = checkPathDirtyState(node.path);
-              return dirtyInfo.isDirty ? (
-                <span
-                  id={`path-dirty-badge-${node.id}`}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setIsSanitizationHistoryOpen(true);
-                  }}
-                  className="px-1.5 py-0.5 rounded bg-amber-950/90 text-amber-300 text-[9px] font-bold border border-amber-600/50 flex items-center gap-1 shadow-xs shrink-0 cursor-pointer hover:bg-amber-900/90 transition"
-                  title={`Dirty Path: ${dirtyInfo.reason} (Click to open Sanitization History)`}
-                >
-                  <AlertTriangle className="w-2.5 h-2.5 text-amber-400 shrink-0" />
-                  <span>Dirty</span>
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      handleCleanNodePath(node.id);
-                    }}
-                    className="p-0.5 rounded bg-amber-900 hover:bg-amber-800 text-amber-200 transition cursor-pointer"
-                    title="Click to fix & sanitize path using pathSanitizer"
-                  >
-                    <RotateCw className="w-2.5 h-2.5 text-amber-300 animate-spin-hover" />
-                  </button>
-                </span>
-              ) : (
-                <span
-                  id={`path-sanitized-badge-${node.id}`}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setIsSanitizationHistoryOpen(true);
-                  }}
-                  className="px-1.5 py-0.5 rounded bg-emerald-950/60 text-emerald-300 text-[9px] font-semibold border border-emerald-800/40 flex items-center gap-1 shrink-0 cursor-pointer hover:bg-emerald-900/60 transition"
-                  title="Path is Sanitized & Clean (Click to open Sanitization History)"
-                >
-                  <ShieldCheck className="w-2.5 h-2.5 text-emerald-400 shrink-0" />
-                  <span>Sanitized</span>
-                </span>
-              );
-            })()}
-
-            {node.hasPoster && (
-              <span className="px-1.5 py-0.2 rounded bg-emerald-950 text-emerald-300 text-[9px] font-bold border border-emerald-800/40 flex items-center gap-0.5">
-                <Zap className="w-2.5 h-2.5 text-emerald-400" />
-                <span>POSTER</span>
-              </span>
-            )}
-
-            {/* Artwork Persistence & Pending State Badges */}
-            {node.artworkStatus === 'pending' && (
-              <span
-                className="px-1.5 py-0.2 rounded bg-amber-950/80 text-amber-300 text-[9px] font-bold border border-amber-500/50 flex items-center gap-1 animate-pulse"
-                title="Samba background file writing in progress: writing poster.jpg and fanart.jpg to share"
-              >
-                <RotateCw className="w-2.5 h-2.5 text-amber-400 animate-spin" />
-                <span>WRITING ART (PENDING)</span>
-              </span>
-            )}
-
-            {node.artworkStatus === 'synced' && (
-              <span
-                className="px-1.5 py-0.2 rounded bg-emerald-950/90 text-emerald-300 text-[9px] font-bold border border-emerald-500/40 flex items-center gap-1"
-                title="Verified: poster.jpg and fanart.jpg exist on Samba share filesystem"
-              >
-                <CheckCircle2 className="w-2.5 h-2.5 text-emerald-400" />
-                <span>SYNCED</span>
-              </span>
-            )}
-
-            {/* Metadata Missing Badge */}
-            {node.metadataStatus === 'metadata-missing' && (
-              <span
-                id={`missing-badge-${node.id}`}
-                className="px-1.5 py-0.2 rounded bg-amber-950/90 text-amber-300 text-[9px] font-bold border border-amber-500/60 flex items-center gap-1 animate-pulse"
-                title="Flagged as metadata-missing: targeted for Deep Refresh sequential fallback queries"
-              >
-                <AlertTriangle className="w-2.5 h-2.5 text-amber-400" />
-                <span>METADATA MISSING</span>
-              </span>
-            )}
-
-            {/* Metadata Status Indicator Badge */}
-            {node.matchedMedia && (
-              <div 
-                className={`flex items-center gap-1 px-1.5 py-0.2 rounded border text-[8px] font-bold uppercase tracking-tight ${
-                  (node.matchedMedia.posterUrl && !node.matchedMedia.posterUrl.includes('unsplash.com') && node.matchedMedia.overview && node.matchedMedia.overview.length > 50)
-                    ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30' 
-                    : 'bg-amber-500/10 text-amber-400 border-amber-500/30'
-                }`}
-                title={(node.matchedMedia.posterUrl && !node.matchedMedia.posterUrl.includes('unsplash.com') && node.matchedMedia.overview && node.matchedMedia.overview.length > 50) ? 'Full Metadata (Artwork + Synopsis)' : 'Partial Metadata (Missing Artwork or Synopsis)'}
-              >
-                <div className={`w-1 h-1 rounded-full ${(node.matchedMedia.posterUrl && !node.matchedMedia.posterUrl.includes('unsplash.com') && node.matchedMedia.overview && node.matchedMedia.overview.length > 50) ? 'bg-emerald-400' : 'bg-amber-400'}`} />
-                <span>{(node.matchedMedia.posterUrl && !node.matchedMedia.posterUrl.includes('unsplash.com') && node.matchedMedia.overview && node.matchedMedia.overview.length > 50) ? 'Full' : 'Partial'}</span>
-              </div>
-            )}
-          </div>
-
-          <div className="flex items-center gap-2 text-[10px] text-slate-500 font-mono shrink-0">
-            {isFolder ? (
-              <span className="text-slate-400 bg-slate-900/90 px-1.5 py-0.5 rounded border border-slate-800">
-                {countTotalFilesInFolder(node)} files {countTotalFoldersInFolder(node) > 0 && `/ ${countTotalFoldersInFolder(node)} folders`}
-              </span>
-            ) : (
-              node.size && <span>{node.size}</span>
-            )}
-          </div>
-        </div>
-
-        {isFolder && isExpanded && node.children && (
-          <div className="mt-0.5 space-y-0.5">
-            {node.children.map((child) => renderNode(child, depth + 1))}
-          </div>
-        )}
-      </div>
-    );
+  const handleFolderMouseLeave = () => {
+    if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current);
+    setHoveredFolder(null);
   };
 
 
   return (
     <div className="space-y-6 flex-1 flex flex-col min-h-0 w-full">
       {/* Top Banner */}
-      <div className="bg-gradient-to-r from-slate-900 via-emerald-950/40 to-slate-900 border border-slate-800 rounded-2xl p-6 shadow-xl">
-        {/* Dynamic Path Error Alert Banner with Debug Path Resolution Trigger */}
-        {lastPathError && (
-          <div className="mb-4 p-4 rounded-xl bg-amber-950/40 border border-amber-500/50 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-xs text-amber-200 animate-in fade-in slide-in-from-top-2">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <AlertTriangle className="w-5 h-5 text-amber-400 shrink-0" />
-              <div className="min-w-0">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <span className="font-bold text-white">Filesystem Path Error Encountered:</span>
-                  <span className="font-mono text-amber-300 truncate max-w-md">{lastPathError.path}</span>
-                </div>
-                {lastPathError.message && <p className="text-[11px] text-amber-400/80 mt-0.5">{lastPathError.message}</p>}
-              </div>
-            </div>
-            <div className="flex items-center gap-2 shrink-0">
-              <button
-                onClick={() => triggerDebugPathResolution(lastPathError.path)}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-slate-950 font-bold text-xs transition cursor-pointer shadow-md"
-                title="Run Rust debug_path_resolution diagnostic to check fs::metadata and OsString artifacts"
-              >
-                <Terminal className="w-3.5 h-3.5" />
-                <span>Debug Path Resolution</span>
-              </button>
-              <button
-                onClick={() => setLastPathError(null)}
-                className="p-1 rounded-lg text-slate-400 hover:text-white transition cursor-pointer"
-                title="Dismiss"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-          </div>
-        )}
-
-        {/* Scan Errors Panel */}
-        {scanErrors.length > 0 && (
-          <div className="mb-6 p-4 rounded-xl bg-rose-950/30 border border-rose-900/50">
-            <div className="flex items-center gap-2 text-rose-300 font-semibold mb-3">
-              <AlertTriangle className="w-4 h-4" />
-              <span>Scan Errors ({scanErrors.length})</span>
-              <button 
-                onClick={handleClearResolved}
-                className="ml-auto text-[10px] bg-rose-900/50 hover:bg-rose-800 text-rose-200 px-2 py-1 rounded border border-rose-700/50 transition-colors"
-              >
-                Clear All Resolved
-              </button>
-              <button 
-                onClick={handleResolveAll}
-                className="text-[10px] bg-rose-700 hover:bg-rose-600 text-white px-2 py-1 rounded border border-rose-500/50 transition-colors"
-              >
-                Resolve All
-              </button>
-            </div>
-            <div className="space-y-2 max-h-40 overflow-y-auto pr-2">
-              {scanErrors.map((err, i) => (
-                <div key={i} className="flex items-center justify-between gap-2 p-2 rounded-lg bg-slate-950/50 border border-rose-900/30 text-xs font-mono">
-                  <span className="truncate text-rose-200/80">{err}</span>
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <button
-                      onClick={() => triggerDebugPathResolution(err)}
-                      className="flex items-center gap-1 px-2 py-1 rounded bg-amber-950/80 hover:bg-amber-900 text-amber-300 border border-amber-500/40 text-[10px] font-bold transition cursor-pointer"
-                      title="Run Rust debug_path_resolution (OsString and fs::metadata audit) on this failed path"
-                    >
-                      <Terminal className="w-3 h-3 text-amber-400" />
-                      <span>Debug Stat</span>
-                    </button>
-                    <button onClick={() => handleCopyScanErrorPath(err)} className="p-1.5 rounded hover:bg-slate-800 text-slate-400 hover:text-white transition cursor-pointer" title="Copy Path"><Copy className="w-3.5 h-3.5" /></button>
-                    <button onClick={() => onSyncSamba(err)} className="p-1.5 rounded hover:bg-rose-900 text-rose-400 hover:text-white transition cursor-pointer" title="Retry Sync"><RefreshCw className="w-3.5 h-3.5" /></button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-          <div>
-            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-300 text-xs font-medium mb-3">
-              <HardDrive className="w-3.5 h-3.5 text-emerald-400" />
-              <span>Samba Network Share Browser</span>
-            </div>
-            <h2 className="text-2xl font-bold text-white tracking-tight font-mono text-emerald-300">
-              {sambaConfig.enabled === false
-                ? (sambaConfig.hostPath || sambaConfig.mountPath || '/Volumes/media')
-                : (sambaConfig.hostPath || sambaConfig.mountPath)
-                ? (sambaConfig.hostPath || sambaConfig.mountPath)
-                : sambaConfig.server
-                ? `//${sambaConfig.server}/${sambaConfig.share || 'media'}`
-                : 'Configure Samba Share'}
-            </h2>
-            <p className="mt-1 text-sm text-slate-300 max-w-2xl">
-              Live filesystem representation of your Samba media library. Recursively scans any folder structure (series, movies, films, or flat files) and pulls canonical metadata.
-            </p>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            {/* Sync Health Circular Progress Gauge */}
-            <div 
-              id="samba-sync-health-gauge"
-              className="flex items-center gap-2.5 bg-slate-950/80 border border-slate-800 hover:border-slate-700 rounded-xl px-3 py-1.5 shadow-inner transition-colors"
-              title={`Sync Health Overview: ${verifiedFoldersCount} folders verified/synced (${syncHealthPercentage}%), ${Math.max(0, totalFoldersCount - verifiedFoldersCount)} pending sync or artwork write.`}
-            >
-              <div className="relative w-10 h-10 flex items-center justify-center">
-                <svg className="w-10 h-10 transform -rotate-90">
-                  <circle cx="20" cy="20" r="15" stroke="currentColor" strokeWidth="3.5" className="text-slate-800 fill-none" />
-                  <circle
-                    cx="20"
-                    cy="20"
-                    r="15"
-                    stroke="currentColor"
-                    strokeWidth="3.5"
-                    strokeDasharray={94.24}
-                    strokeDashoffset={94.24 - (94.24 * syncHealthPercentage) / 100}
-                    strokeLinecap="round"
-                    className={`${
-                      syncHealthPercentage >= 80
-                        ? 'text-emerald-400'
-                        : syncHealthPercentage >= 50
-                        ? 'text-amber-400'
-                        : 'text-rose-400'
-                    } fill-none transition-all duration-700`}
-                  />
-                </svg>
-                <span className="absolute text-[10px] font-extrabold text-white font-mono">{syncHealthPercentage}%</span>
-              </div>
-              <div className="flex flex-col text-[11px]">
-                <div className="flex items-center gap-1.5">
-                  <span className="font-bold text-white leading-tight">Sync Health</span>
-                  <span className={`w-1.5 h-1.5 rounded-full ${syncHealthPercentage >= 80 ? 'bg-emerald-400' : syncHealthPercentage >= 50 ? 'bg-amber-400' : 'bg-rose-400'}`} />
-                </div>
-                <div className="flex items-center gap-1 text-[10px] text-slate-400 font-mono">
-                  <span className="text-emerald-400 font-semibold">{verifiedFoldersCount} synced</span>
-                  <span>•</span>
-                  <span className="text-amber-400 font-semibold">{Math.max(0, totalFoldersCount - verifiedFoldersCount)} pending</span>
-                </div>
-              </div>
-            </div>
-
-            <span
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold ${
-                isMountedInFinder
-                  ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
-                  : 'bg-amber-950/40 text-amber-300 border border-amber-500/30'
-              }`}
-            >
-              <span className={`w-2 h-2 rounded-full ${isMountedInFinder ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'}`} />
-              <span>{isMountedInFinder ? `Mounted in /Volumes/${sambaConfig.share}` : 'Not in /Volumes'}</span>
-            </span>
-
-            {/* Smart Classifier & Folder Review Button */}
-            {onOpenClassifierModal && (
-              <button
-                id="samba-open-classifier-btn"
-                onClick={onOpenClassifierModal}
-                className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-purple-950/60 hover:bg-purple-900/80 text-purple-200 border border-purple-800/50 text-xs font-semibold shadow transition cursor-pointer"
-                title="Review regex category detection rules, confidence thresholds, and select specific folders to import"
-              >
-                <Sparkles className="w-3.5 h-3.5 text-purple-400" />
-                <span>Classify Folders & Rules</span>
-              </button>
-            )}
-
-            {/* Batch Renamer Utility Button */}
-            <button
-              id="samba-batch-renamer-btn"
-              onClick={() => setIsBatchRenamerOpen(true)}
-              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-950/60 hover:bg-indigo-900/80 text-indigo-200 border border-indigo-800/50 text-xs font-semibold shadow transition cursor-pointer"
-              title="Batch rename multiple files using regex rules and standard patterns"
-            >
-              <Layers className="w-3.5 h-3.5 text-indigo-400" />
-              <span>Batch Renamer</span>
-            </button>
-
-            {/* Consolidated Diagnostics & Path Tools Menu */}
-            <div ref={diagnosticsMenuRef} className="relative">
-              <button
-                type="button"
-                id="samba-diagnostics-menu-btn"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setIsDiagnosticsMenuOpen((prev) => !prev);
-                }}
-                aria-expanded={isDiagnosticsMenuOpen}
-                className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold border transition shadow cursor-pointer ${
-                  isDiagnosticsMenuOpen
-                    ? 'bg-slate-700 text-white border-indigo-500/60'
-                    : 'bg-slate-800/90 hover:bg-slate-700 text-slate-200 border-slate-700'
-                }`}
-                title="Path diagnostics, sanitizer, history, and inspector tools"
-              >
-                <ShieldAlert className="w-3.5 h-3.5 text-amber-400" />
-                <span>Diagnostics</span>
-                <ChevronDown
-                  className={`w-3.5 h-3.5 text-slate-400 transition-transform ${
-                    isDiagnosticsMenuOpen ? 'rotate-180' : ''
-                  }`}
-                />
-              </button>
-
-              {isDiagnosticsMenuOpen && (
-                <div
-                  role="menu"
-                  className="absolute right-0 mt-1.5 w-64 rounded-xl bg-slate-900 border border-slate-700 shadow-2xl p-1.5 z-40 space-y-0.5"
-                >
-                  <button
-                    type="button"
-                    id="samba-json-inspector-btn"
-                    onClick={() => {
-                      setIsDiagnosticsMenuOpen(false);
-                      setIsPathInspectorOpen(true);
-                    }}
-                    className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-left text-xs font-medium text-cyan-200 hover:bg-slate-800 transition cursor-pointer"
-                    title="Open JSON Path & Scan Inspector: View raw paths, resolved URLs, and sanitization status in real time"
-                  >
-                    <Code className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-                    <span>JSON Path Inspector</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    id="samba-integrity-diagnostic-btn"
-                    onClick={() => {
-                      setIsDiagnosticsMenuOpen(false);
-                      setIsIntegrityModalOpen(true);
-                    }}
-                    className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-left text-xs font-medium text-emerald-200 hover:bg-slate-800 transition cursor-pointer"
-                    title="Run Path Integrity Diagnostic: Cross-reference vault paths against filesystem and detect unreachable paths or mismatches"
-                  >
-                    <Compass className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                    <span>Path Integrity Diagnostic</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    id="samba-global-sanitizer-btn"
-                    onClick={() => {
-                      setIsDiagnosticsMenuOpen(false);
-                      handleGlobalSanitize();
-                    }}
-                    className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-left text-xs font-medium text-teal-200 hover:bg-slate-800 transition cursor-pointer"
-                    title="Global Path Sanitizer: Bulk scan and automatically repair common path formatting errors like double-slashes and incorrect volume prefixes across the entire Samba tree"
-                  >
-                    <Wand2 className="w-3.5 h-3.5 text-teal-400 shrink-0" />
-                    <span>Global Path Sanitizer</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    id="samba-sanitization-history-btn"
-                    onClick={() => {
-                      setIsDiagnosticsMenuOpen(false);
-                      setIsSanitizationHistoryOpen(true);
-                    }}
-                    className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-left text-xs font-medium text-teal-200 hover:bg-slate-800 transition cursor-pointer"
-                    title="Open Sanitization History Panel: Track transformation logs performed by sanitizeSambaPath on folder paths and verify if corrected from dirty states"
-                  >
-                    <History className="w-3.5 h-3.5 text-teal-400 shrink-0" />
-                    <span>Sanitization History</span>
-                  </button>
-
-                  <div className="my-1 border-t border-slate-800" />
-
-                  <button
-                    type="button"
-                    id="samba-verbose-resolution-btn"
-                    onClick={() => {
-                      setIsDiagnosticsMenuOpen(false);
-                      setVerboseSelectedPath(customScanPath || `/Volumes/${sambaConfig.share || 'media'}`);
-                      setIsVerboseResolutionOpen(true);
-                    }}
-                    className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-left text-xs font-medium text-indigo-200 hover:bg-slate-800 transition cursor-pointer"
-                    title="Verbose Path Resolution Log: View raw input, normalized string, and backend std::path::Path object to verify hidden characters like \\r or trailing spaces"
-                  >
-                    <Terminal className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
-                    <span>Verbose Path Log</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    id="samba-toolbar-debug-stat-btn"
-                    onClick={() => {
-                      setIsDiagnosticsMenuOpen(false);
-                      triggerDebugPathResolution(customScanPath || `/Volumes/${sambaConfig.share || 'media'}`);
-                    }}
-                    className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-left text-xs font-medium text-amber-200 hover:bg-slate-800 transition cursor-pointer"
-                    title="Debug Path Resolution: Run full fs::metadata and fs::read_dir check to inspect permissions, file count, and OsString artifacts"
-                  >
-                    <ShieldAlert className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                    <span>Debug Resolution</span>
-                  </button>
-                </div>
-              )}
-            </div>
-
-            {/* Preview Mode Toggle Button */}
-            <button
-              id="samba-preview-mode-btn"
-              onClick={() => setIsPreviewMode(!isPreviewMode)}
-              className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold border transition shadow cursor-pointer ${
-                isPreviewMode
-                  ? 'bg-cyan-950/70 hover:bg-cyan-900/90 text-cyan-200 border-cyan-500/50 shadow-cyan-950/40'
-                  : 'bg-slate-800 hover:bg-slate-700 text-slate-400 border-slate-700'
-              }`}
-              title="Toggle Preview Mode: shows a floating preview card with the first 5 filenames when hovering over any folder"
-            >
-              {isPreviewMode ? <Eye className="w-3.5 h-3.5 text-cyan-400" /> : <EyeOff className="w-3.5 h-3.5 text-slate-400" />}
-              <span>Preview Mode: {isPreviewMode ? 'ON' : 'OFF'}</span>
-            </button>
-
-            {/* Safe Scan Mode Toggle Button */}
-            {onToggleSafeScan && (
-              <button
-                id="samba-safe-scan-toggle-btn"
-                onClick={() => onToggleSafeScan(!isSafeScan)}
-                className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold border transition shadow cursor-pointer select-none ${
-                  isSafeScan
-                    ? 'bg-emerald-950/70 hover:bg-emerald-900/90 text-emerald-200 border-emerald-500/50 shadow-emerald-950/40 ring-1 ring-emerald-500/20'
-                    : 'bg-slate-800 hover:bg-slate-700 text-slate-400 border-slate-700'
-                }`}
-                title={
-                  isSafeScan
-                    ? 'Safe Scan Active: Limits scan depth to top directory levels and bypasses heavy recursive external API lookups to prevent UI lockups or black screens. Click to turn OFF.'
-                    : 'Safe Scan is OFF: Scans perform deep recursive traversal with canonical API queries. Click to turn ON.'
-                }
-              >
-                {isSafeScan ? (
-                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
-                ) : (
-                  <Shield className="w-3.5 h-3.5 text-slate-400" />
-                )}
-                <span>Safe Scan: {isSafeScan ? 'ON' : 'OFF'}</span>
-              </button>
-            )}
-
-            {/* QuickSync Shallow Scan Button */}
-            {onQuickSync && (
-              <button
-                id="samba-quicksync-btn"
-                onClick={() => onQuickSync()}
-                disabled={isQuickSyncing || isSyncing}
-                className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white text-xs font-semibold shadow-lg shadow-emerald-500/20 transition cursor-pointer disabled:opacity-50 select-none"
-                title="QuickSync: Shallow non-recursive scan of top-level Samba directories to detect new folders instantly without re-indexing existing files"
-              >
-                {isQuickSyncing ? (
-                  <RotateCw className="w-3.5 h-3.5 animate-spin text-amber-300" />
-                ) : (
-                  <Zap className="w-3.5 h-3.5 text-amber-300 fill-amber-300" />
-                )}
-                <span>{isQuickSyncing ? 'QuickSyncing...' : 'QuickSync (Shallow)'}</span>
-              </button>
-            )}
-
-            {/* Sync Share Media Button */}
-            <button
-              id="samba-sync-share-btn"
-              onClick={() => onSyncSamba && onSyncSamba(customScanPath || undefined, currentDepthLimit)}
-              disabled={isSyncing || isQuickSyncing}
-              className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-semibold transition cursor-pointer disabled:opacity-50 border ${
-                isSafeScan
-                  ? 'bg-slate-800 hover:bg-slate-750 text-emerald-200 border-emerald-500/40 hover:border-emerald-500/60'
-                  : 'bg-slate-800 hover:bg-slate-750 text-slate-200 border-slate-700 hover:border-slate-600'
-              }`}
-              title={
-                isSafeScan
-                  ? 'Safe Scan: Fast shallow directory scan using local heuristic classification without external API stalls'
-                  : `Recursively scan the Samba share up to depth limit ${currentDepthLimit}, detect movies/series across any folder layout, and pull metadata`
-              }
-            >
-              <RotateCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin text-emerald-400' : isSafeScan ? 'text-emerald-400' : 'text-slate-400'}`} />
-              <span>
-                {isSyncing
-                  ? isSafeScan
-                    ? 'Safe Scanning...'
-                    : 'Deep Scanning...'
-                  : isSafeScan
-                  ? 'Safe Sync Share'
-                  : 'Full Deep Sync'}
-              </span>
-            </button>
-
-            {/* Populate/Generate Large Sample Library Button (disabled unless explicitly enabled on server) */}
-            <button
-              id="samba-generate-large-btn"
-              onClick={() => setIsGenerateLibraryConfirmOpen(true)}
-              disabled={isGeneratingLibrary || isSyncing || !sampleLibraryGeneratorEnabled}
-              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-purple-950/60 hover:bg-purple-900/70 text-purple-200 text-xs font-semibold border border-purple-500/40 transition shadow cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-              title={
-                sampleLibraryGeneratorEnabled
-                  ? 'Generate a sample multi-thousand media file catalog inside the configured share folder (requires confirmation)'
-                  : 'Disabled by default to protect your share folder. Set ENABLE_SAMPLE_LIBRARY_GENERATOR=true on the server to enable.'
-              }
-            >
-              <Sparkles className={`w-3.5 h-3.5 text-purple-300 ${isGeneratingLibrary ? 'animate-spin' : ''}`} />
-              <span>{isGeneratingLibrary ? 'Writing 2,500+ Files...' : 'Populate 2,500+ Files'}</span>
-            </button>
-
-            {/* Verify Share Artwork & Persistence Button */}
-            <button
-              id="samba-verify-artwork-btn"
-              onClick={handleVerifyArtworkOnShare}
-              disabled={isVerifyingArtwork}
-              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold border border-slate-700 transition shadow cursor-pointer disabled:opacity-50"
-              title="Verify poster.jpg and fanart.jpg files on the Samba share filesystem and create missing artwork"
-            >
-              <RotateCw className={`w-3.5 h-3.5 text-amber-400 ${isVerifyingArtwork ? 'animate-spin' : ''}`} />
-              <span>{isVerifyingArtwork ? 'Verifying Files...' : 'Verify Share Artwork'}</span>
-            </button>
-
-            {/* Global Path Sanitizer Button */}
-            <button
-              id="global-path-sanitizer-btn"
-              onClick={handleGlobalSanitizePaths}
-              disabled={isSanitizingPaths}
-              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-950/70 hover:bg-amber-900/80 text-amber-200 text-xs font-semibold border border-amber-500/40 transition shadow cursor-pointer disabled:opacity-50"
-              title="Bulk sweep SQLite database and vault state to find and fix paths containing '%20' or double-slashes in one operation"
-            >
-              <Shield className={`w-3.5 h-3.5 text-amber-400 ${isSanitizingPaths ? 'animate-spin' : ''}`} />
-              <span>{isSanitizingPaths ? 'Sanitizing Paths...' : 'Global Path Sanitizer'}</span>
-            </button>
-
-            <button
-              id="samba-refresh-btn"
-              onClick={onRefreshSamba}
-              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold border border-slate-700 transition shadow cursor-pointer"
-              title="Re-check /Volumes mount status"
-            >
-              <RefreshCw className="w-3.5 h-3.5 text-emerald-400" />
-              <span>Check /Volumes</span>
-            </button>
-
-            {internalLastScanSummary && isLastScanSummaryDismissed && (
-              <button
-                id="samba-show-scan-summary-btn"
-                onClick={() => setIsLastScanSummaryDismissed(false)}
-                className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-indigo-300 text-xs font-semibold border border-indigo-500/40 transition shadow cursor-pointer"
-                title="Show Last Scan Summary Card"
-              >
-                <Activity className="w-3.5 h-3.5 text-indigo-400" />
-                <span>Last Scan Summary</span>
-              </button>
-            )}
-          </div>
-        </div>
-
-        {/* Verification Status Banner */}
-        {verifyStatusMessage && (
-          <div className="mt-3 py-2 px-3 rounded-xl bg-slate-950/80 border border-emerald-500/30 text-emerald-300 text-xs flex items-center gap-2">
-            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-            <span>{verifyStatusMessage}</span>
-          </div>
-        )}
-
-        {/* Global Path Sanitizer Toast Banner */}
-        {sanitizeToast && (
-          <div className="mt-3 py-2 px-3 rounded-xl bg-slate-950/80 border border-amber-500/30 text-amber-300 text-xs flex items-center gap-2">
-            <ShieldCheck className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-            <span>{sanitizeToast}</span>
-          </div>
-        )}
-
-        {/* Custom Folder & Advanced Scan Path Bar */}
-        <div className="mt-4 pt-4 border-t border-slate-800/80 flex flex-col lg:flex-row items-start lg:items-center justify-between gap-3 text-xs">
-          <div className="flex items-center gap-3 text-slate-400 flex-wrap">
-            <div className="flex items-center gap-2">
-              <FolderSearch className="w-4 h-4 text-indigo-400 shrink-0" />
-              <span>Path:</span>
-              <input
-                id="samba-custom-scan-path"
-                type="text"
-                value={customScanPath}
-                onChange={(e) => setCustomScanPath(e.target.value)}
-                placeholder={`Default: /Volumes/${sambaConfig.share || 'media'}`}
-                className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1 text-slate-200 font-mono text-xs focus:outline-none focus:border-indigo-500 w-56"
-              />
-              <button
-                id="samba-inspect-verbose-path-btn"
-                type="button"
-                onClick={() => {
-                  setVerboseSelectedPath(customScanPath || `/Volumes/${sambaConfig.share || 'media'}`);
-                  setIsVerboseResolutionOpen(true);
-                }}
-                className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-indigo-950/80 hover:bg-indigo-900 text-indigo-300 hover:text-white border border-indigo-500/40 text-[11px] font-semibold transition cursor-pointer shrink-0 shadow-xs"
-                title="Verbose Path Resolution: Inspect raw input bytes, detect hidden characters (\\r, trailing spaces), and verify backend std::path::Path"
-              >
-                <Terminal className="w-3.5 h-3.5 text-indigo-400" />
-                <span>Verbose Log</span>
-              </button>
-
-              <button
-                id="samba-debug-path-stat-btn"
-                type="button"
-                onClick={() => triggerDebugPathResolution(customScanPath || `/Volumes/${sambaConfig.share || 'media'}`)}
-                className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-950/80 hover:bg-amber-900 text-amber-300 hover:text-white border border-amber-500/40 text-[11px] font-semibold transition cursor-pointer shrink-0 shadow-xs"
-                title="Debug Path Resolution: Run full fs::metadata and fs::read_dir check on path and inspect OsString artifacts"
-              >
-                <ShieldAlert className="w-3.5 h-3.5 text-amber-400" />
-                <span>Debug Stat</span>
-              </button>
-            </div>
-
-            {/* Configurable Depth Limit Controls */}
-            <div className="flex items-center gap-2 border-l border-slate-800 pl-3">
-              <Compass className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-              <label htmlFor="samba-depth-limit-input" className="text-slate-300 font-medium">
-                Depth Limit:
-              </label>
-              <div className="flex items-center gap-1.5">
-                <input
-                  id="samba-depth-limit-input"
-                  type="number"
-                  min={1}
-                  max={60}
-                  value={currentDepthLimit}
-                  onChange={(e) => {
-                    const val = Math.max(1, Math.min(60, Number(e.target.value) || 30));
-                    setCurrentDepthLimit(val);
-                    onUpdateDepthLimit?.(val);
-                  }}
-                  className="bg-slate-950 border border-slate-700 focus:border-cyan-500 rounded-lg px-2 py-1 text-cyan-300 font-mono text-xs w-16 text-center focus:outline-none"
-                  title="Configure max directory recursion depth limit (1 to 60 levels) for deep folder structures"
-                />
-                <span className="text-[10px] text-slate-500 font-mono">levels</span>
-              </div>
-
-              {/* Quick Depth Presets */}
-              <div className="flex items-center gap-1">
-                {[12, 30, 50].map((preset) => (
-                  <button
-                    key={preset}
-                    type="button"
-                    onClick={() => {
-                      setCurrentDepthLimit(preset);
-                      onUpdateDepthLimit?.(preset);
-                    }}
-                    className={`px-1.5 py-0.5 rounded text-[10px] font-mono transition ${
-                      currentDepthLimit === preset
-                        ? 'bg-cyan-950 text-cyan-300 border border-cyan-500/40'
-                        : 'bg-slate-900 hover:bg-slate-800 text-slate-400 border border-slate-800'
-                    }`}
-                  >
-                    {preset === 12 ? '12 (Fast)' : preset === 30 ? '30 (Std)' : '50 (Deep)'}
-                  </button>
-                ))}
-              </div>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-3 text-[11px] text-slate-400 flex-wrap">
-            {isSafeScan && (
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-950/80 border border-emerald-500/40 text-emerald-300 font-mono text-[10px]">
-                <ShieldCheck className="w-3 h-3 text-emerald-400" />
-                Safe Scan Active (Shallow traversal, zero API stalls)
-              </span>
-            )}
-            <span>Supports any folder naming (e.g. <em>Series</em>, <em>Anime</em>, <em>Films</em>).</span>
-          </div>
-        </div>
-      </div>
+      <SambaExplorerToolbar
+        sambaConfig={sambaConfig}
+        lastPathError={lastPathError}
+        onDismissLastPathError={() => setLastPathError(null)}
+        onTriggerDebugPathResolution={triggerDebugPathResolution}
+        scanErrors={scanErrors}
+        onClearResolvedErrors={handleClearResolved}
+        onResolveAllErrors={handleResolveAll}
+        onCopyScanErrorPath={handleCopyScanErrorPath}
+        onSyncSamba={onSyncSamba}
+        verifiedFoldersCount={verifiedFoldersCount}
+        totalFoldersCount={totalFoldersCount}
+        syncHealthPercentage={syncHealthPercentage}
+        isMountedInFinder={isMountedInFinder}
+        onOpenClassifierModal={onOpenClassifierModal}
+        onOpenBatchRenamer={() => setIsBatchRenamerOpen(true)}
+        diagnosticsMenuRef={diagnosticsMenuRef}
+        isDiagnosticsMenuOpen={isDiagnosticsMenuOpen}
+        onToggleDiagnosticsMenu={() => setIsDiagnosticsMenuOpen((prev) => !prev)}
+        onCloseDiagnosticsMenu={() => setIsDiagnosticsMenuOpen(false)}
+        onOpenPathInspector={() => setIsPathInspectorOpen(true)}
+        onOpenIntegrityModal={() => setIsIntegrityModalOpen(true)}
+        onGlobalSanitize={handleGlobalSanitize}
+        onOpenSanitizationHistory={() => setIsSanitizationHistoryOpen(true)}
+        onOpenVerboseResolution={(p) => {
+          setVerboseSelectedPath(p);
+          setIsVerboseResolutionOpen(true);
+        }}
+        isPreviewMode={isPreviewMode}
+        onTogglePreviewMode={() => setIsPreviewMode(!isPreviewMode)}
+        isSafeScan={isSafeScan}
+        onToggleSafeScan={onToggleSafeScan}
+        onQuickSync={onQuickSync}
+        isQuickSyncing={isQuickSyncing}
+        isSyncing={isSyncing}
+        sampleLibraryGeneratorEnabled={sampleLibraryGeneratorEnabled}
+        isGeneratingLibrary={isGeneratingLibrary}
+        onOpenGenerateLibraryConfirm={() => setIsGenerateLibraryConfirmOpen(true)}
+        onVerifyArtworkOnShare={handleVerifyArtworkOnShare}
+        isVerifyingArtwork={isVerifyingArtwork}
+        onGlobalSanitizePaths={handleGlobalSanitizePaths}
+        isSanitizingPaths={isSanitizingPaths}
+        onRefreshSamba={onRefreshSamba}
+        internalLastScanSummary={internalLastScanSummary}
+        isLastScanSummaryDismissed={isLastScanSummaryDismissed}
+        onShowLastScanSummary={() => setIsLastScanSummaryDismissed(false)}
+        verifyStatusMessage={verifyStatusMessage}
+        sanitizeToast={sanitizeToast}
+        customScanPath={customScanPath}
+        onChangeCustomScanPath={setCustomScanPath}
+        currentDepthLimit={currentDepthLimit}
+        onChangeDepthLimit={(val) => {
+          setCurrentDepthLimit(val);
+          onUpdateDepthLimit?.(val);
+        }}
+      />
 
       {/* Live Sync / Real-time File Discovery Progress Indicator Banner */}
       {(isSyncing || isQuickSyncing || isImporting || scanProgress) && (
@@ -3610,298 +2669,43 @@ export const SambaExplorer: React.FC<SambaExplorerProps> = ({
                   </div>
                 </div>
 
-                {/* Interactive Breadcrumb Navigation Trail & Per-Folder Sync-All Control Bar */}
-                <div className="mb-3 p-3 bg-slate-950 border border-slate-800 rounded-xl space-y-2.5 shadow-inner">
-                  <div className="flex items-center gap-1.5 overflow-x-auto text-xs font-mono text-slate-300 scrollbar-none py-0.5">
-                    <span className="text-slate-500 text-[10px] uppercase font-bold shrink-0 mr-1 flex items-center gap-1">
-                      <Compass className="w-3.5 h-3.5 text-indigo-400" />
-                      <span>Trail:</span>
-                    </span>
-                    {breadcrumbSegments.map((segment, idx) => {
-                      const isLast = idx === breadcrumbSegments.length - 1;
-                      return (
-                        <React.Fragment key={segment.path || `root-${idx}`}>
-                          {idx > 0 && <ChevronRight className="w-3.5 h-3.5 text-slate-600 shrink-0" />}
-                          <button
-                            type="button"
-                            onClick={() => handleBreadcrumbClick(segment)}
-                            style={{ animationDelay: `${idx * 40}ms` }}
-                            className={`px-2.5 py-1 rounded-lg transition-all duration-200 ease-out flex items-center gap-1.5 cursor-pointer shrink-0 font-medium animate-breadcrumb-slide shadow-xs ${
-                              isLast
-                                ? 'bg-indigo-600/40 text-indigo-100 border border-indigo-500/50 font-bold ring-1 ring-indigo-500/30'
-                                : 'hover:bg-slate-800/90 text-slate-300 hover:text-white border border-transparent hover:border-slate-700/60'
-                            }`}
-                            title={segment.isRoot ? 'Jump to Share Root' : `Jump to directory: ${segment.label}`}
-                          >
-                            {segment.isRoot ? (
-                              <HardDrive className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
-                            ) : segment.isFolder ? (
-                              <Folder className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                            ) : (
-                              <FileVideo className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
-                            )}
-                            <span>{segment.label}</span>
-                          </button>
-                        </React.Fragment>
-                      );
-                    })}
-                  </div>
+                <SambaBreadcrumbAndBulkToolbar
+                  breadcrumbSegments={breadcrumbSegments}
+                  activeBreadcrumbSegment={activeBreadcrumbSegment}
+                  activeBreadcrumbFolderLabel={activeBreadcrumbFolderLabel}
+                  currentFolderConfiguredDepth={currentFolderConfiguredDepth}
+                  currentDepthLimit={currentDepthLimit}
+                  isSyncing={isSyncing}
+                  isQuickSyncing={isQuickSyncing}
+                  onBreadcrumbClick={handleBreadcrumbClick}
+                  onUpdateFolderDepth={handleUpdateFolderDepth}
+                  onSyncActiveBreadcrumbFolder={handleSyncActiveBreadcrumbFolder}
+                  selectedCount={selectedNodeIds.size}
+                  isBulkEnriching={isBulkEnriching}
+                  isBulkDownloading={isBulkDownloading}
+                  onSelectAllNodes={handleSelectAllNodes}
+                  onClearSelection={handleClearSelection}
+                  onBulkMetadataEnrichment={handleBulkMetadataEnrichment}
+                  onBulkDownloadArtifacts={handleBulkDownloadArtifacts}
+                  onBulkAddToLibrary={handleBulkAddToLibrary}
+                  onOpenMoveModal={() => setIsMoveModalOpen(true)}
+                  onBulkDelete={handleBulkDelete}
+                />
 
-                  {/* Per-Folder Configurable Sync-All Action Toolbar with Specific scan-depth Input Override */}
-                  <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-800/80 text-xs flex-wrap">
-                    <div className="flex items-center gap-2 font-mono text-[11px] truncate flex-wrap">
-                      <span className="text-slate-400">Trail Folder:</span>
-                      <span className="px-2 py-0.5 rounded bg-indigo-950 text-indigo-200 border border-indigo-500/40 font-bold truncate max-w-xs">
-                        {activeBreadcrumbFolderLabel}
-                      </span>
-                      {activeBreadcrumbSegment?.path && (
-                        <PathHealthScoreIndicator
-                          path={activeBreadcrumbSegment.path}
-                          size="sm"
-                        />
-                      )}
-                    </div>
-
-                    <div className="flex items-center gap-2.5 flex-wrap">
-                      {/* Specific Input Field for 'scan-depth' Override for Current Folder Path */}
-                      <div className="flex items-center gap-1.5 bg-slate-900 border border-slate-700/80 px-2.5 py-1 rounded-lg shadow-xs">
-                        <Compass className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-                        <label htmlFor="samba-folder-scan-depth-override" className="text-[11px] text-slate-300 font-mono font-medium shrink-0">
-                          scan-depth:
-                        </label>
-                        <input
-                          id="samba-folder-scan-depth-override"
-                          type="number"
-                          min={1}
-                          max={60}
-                          value={currentFolderConfiguredDepth}
-                          onChange={(e) => {
-                            const val = Math.max(1, Math.min(60, Number(e.target.value) || 15));
-                            handleUpdateFolderDepth(val);
-                          }}
-                          className="w-14 bg-slate-950 border border-slate-700 text-cyan-300 font-mono text-xs font-bold rounded px-1.5 py-0.5 text-center focus:outline-none focus:border-cyan-500 focus:ring-1 focus:ring-cyan-500/50"
-                          title="Override scan-depth for current folder path: Custom depth limit passed directly into performFastScan"
-                        />
-                        <span className="text-[10px] text-slate-500 font-mono">levels</span>
-
-                        {currentFolderConfiguredDepth !== currentDepthLimit && (
-                          <span className="px-1.5 py-0.2 rounded bg-amber-950/80 text-amber-300 text-[9px] font-bold border border-amber-500/40 shrink-0">
-                            Override
-                          </span>
-                        )}
-                      </div>
-
-                      {/* Sync-All Button for Breadcrumb Trail Folder */}
-                      <button
-                        type="button"
-                        id="samba-breadcrumb-sync-all-btn"
-                        onClick={handleSyncActiveBreadcrumbFolder}
-                        disabled={isSyncing || isQuickSyncing}
-                        className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-gradient-to-r from-indigo-600 via-emerald-600 to-teal-600 hover:from-indigo-500 hover:to-teal-500 text-white font-semibold text-xs shadow-md transition cursor-pointer disabled:opacity-50 select-none"
-                        title={`Trigger recursive 'Sync-All' scan for folder '${activeBreadcrumbFolderLabel}' with custom depth ${currentFolderConfiguredDepth} passed to performFastScan`}
-                      >
-                        <RotateCw className={`w-3.5 h-3.5 text-emerald-300 ${isSyncing ? 'animate-spin' : ''}`} />
-                        <span>Sync-All ({activeBreadcrumbSegment?.isRoot ? 'Share Root' : activeBreadcrumbSegment?.label})</span>
-                      </button>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Bulk Action Toolbar */}
-                {selectedNodeIds.size > 0 && (
-                  <div className="mb-3 p-3 bg-gradient-to-r from-indigo-950/90 via-slate-900 to-indigo-950/90 border border-indigo-500/40 rounded-xl flex items-center justify-between gap-3 flex-wrap shadow-lg animate-in fade-in slide-in-from-top-2">
-                    <div className="flex items-center gap-2 text-xs font-mono">
-                      <span className="px-2 py-0.5 rounded bg-indigo-600 text-white font-bold text-[11px] shadow-xs">
-                        {selectedNodeIds.size} Selected
-                      </span>
-                      <button
-                        onClick={handleSelectAllNodes}
-                        className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold transition cursor-pointer border border-slate-700"
-                      >
-                        Select All
-                      </button>
-                      <button
-                        onClick={handleClearSelection}
-                        className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white text-xs font-semibold transition cursor-pointer border border-slate-700"
-                      >
-                        Clear
-                      </button>
-                    </div>
-
-                    <div className="flex items-center gap-2">
-                      <button
-                        onClick={handleBulkMetadataEnrichment}
-                        disabled={isBulkEnriching}
-                        className="px-3 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer shadow-sm disabled:opacity-50"
-                        title="Bulk sweep and enrich metadata for selected items from fallback scraper providers"
-                      >
-                        <Sparkles className={`w-3.5 h-3.5 text-teal-200 ${isBulkEnriching ? 'animate-pulse' : ''}`} />
-                        <span>Enrich Metadata</span>
-                      </button>
-
-                      <button
-                        onClick={handleBulkDownloadArtifacts}
-                        disabled={isBulkDownloading}
-                        className="px-3 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer shadow-sm disabled:opacity-50"
-                        title="Bulk package and download XML NFOs, folders, cover artwork, and subtitle templates as a single ZIP archive"
-                      >
-                        <Download className="w-3.5 h-3.5 text-violet-200" />
-                        <span>Download Artifacts (ZIP)</span>
-                      </button>
-
-                      <button
-                        onClick={handleBulkAddToLibrary}
-                        className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer shadow-sm"
-                        title="Add selected nodes to Media Library"
-                      >
-                        <Plus className="w-3.5 h-3.5" />
-                        <span>Add to Library</span>
-                      </button>
-
-                      <button
-                        onClick={() => setIsMoveModalOpen(true)}
-                        className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer shadow-sm"
-                        title="Move selected items to a target directory in the share"
-                      >
-                        <FolderInput className="w-3.5 h-3.5" />
-                        <span>Move</span>
-                      </button>
-
-                      <button
-                        onClick={handleBulkDelete}
-                        className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer shadow-sm"
-                        title="Delete selected nodes from tree view"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                        <span>Delete</span>
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-                {/* Real-time Search & Multi-criteria Sorting Toolbar */}
-                <div className="mb-3 space-y-2">
-                  <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
-                    {/* Search input */}
-                    <div className="relative flex-1 flex items-center">
-                      <Search className="w-4 h-4 text-indigo-400 absolute left-3 pointer-events-none" />
-                      <input
-                        id="samba-tree-search-input"
-                        type="text"
-                        value={treeSearchQuery}
-                        onChange={(e) => setTreeSearchQuery(e.target.value)}
-                        placeholder="Filter files or folders in tree (e.g. Breaking Bad, .mkv, Season)..."
-                        className="w-full bg-slate-950 border border-slate-700/80 focus:border-indigo-500 rounded-xl pl-9 pr-20 py-2 text-xs text-white placeholder-slate-500 font-mono focus:outline-none focus:ring-1 focus:ring-indigo-500/50 shadow-inner"
-                      />
-                      {treeSearchQuery ? (
-                        <button
-                          onClick={() => setTreeSearchQuery('')}
-                          className="absolute right-2 px-2 py-0.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white text-[10px] font-mono flex items-center gap-1 transition cursor-pointer"
-                          title="Clear search filter"
-                        >
-                          <X className="w-3 h-3 text-slate-400" />
-                          <span>Clear</span>
-                        </button>
-                      ) : null}
-                    </div>
-
-                    {/* Sorting Controls */}
-                    <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
-                      {/* Sort Dropdown Selector */}
-                      <div className="relative flex items-center bg-slate-950 border border-slate-700/80 rounded-xl px-2 py-1 shadow-inner focus-within:border-indigo-500">
-                        <ArrowUpDown className="w-3.5 h-3.5 text-indigo-400 mr-1.5 shrink-0" />
-                        <label htmlFor="samba-sort-selector" className="text-[10px] text-slate-500 font-mono font-bold uppercase mr-1 hidden md:inline">
-                          Sort:
-                        </label>
-                        <select
-                          id="samba-sort-selector"
-                          value={`${sortField}:${sortOrder}`}
-                          onChange={(e) => {
-                            const [f, o] = e.target.value.split(':') as [SambaSortField, SambaSortOrder];
-                            setSortField(f);
-                            setSortOrder(o);
-                          }}
-                          className="bg-transparent text-xs text-indigo-200 font-medium focus:outline-none cursor-pointer pr-1"
-                          title="Sort files and folders by Name, Size, Date Modified, or File Type"
-                        >
-                          <option value="name:asc" className="bg-slate-900 text-white">Name (A → Z)</option>
-                          <option value="name:desc" className="bg-slate-900 text-white">Name (Z → A)</option>
-                          <option value="size:desc" className="bg-slate-900 text-white">Size (Largest First)</option>
-                          <option value="size:asc" className="bg-slate-900 text-white">Size (Smallest First)</option>
-                          <option value="modified:desc" className="bg-slate-900 text-white">Date Modified (Newest First)</option>
-                          <option value="modified:asc" className="bg-slate-900 text-white">Date Modified (Oldest First)</option>
-                          <option value="type:asc" className="bg-slate-900 text-white">File Type (A → Z)</option>
-                          <option value="type:desc" className="bg-slate-900 text-white">File Type (Z → A)</option>
-                        </select>
-                      </div>
-
-                      {/* Direction Quick Toggle */}
-                      <button
-                        type="button"
-                        id="samba-sort-direction-toggle-btn"
-                        onClick={() => setSortOrder(sortOrder === 'asc' ? 'desc' : 'asc')}
-                        className={`p-2 rounded-xl border text-xs font-semibold transition cursor-pointer flex items-center justify-center ${
-                          sortOrder === 'asc'
-                            ? 'bg-slate-900 text-indigo-300 border-slate-700/80 hover:bg-slate-800'
-                            : 'bg-indigo-950 text-indigo-200 border-indigo-500/50 hover:bg-indigo-900/60 shadow-xs'
-                        }`}
-                        title={`Current order: ${sortOrder === 'asc' ? 'Ascending (A-Z, Smallest, Oldest)' : 'Descending (Z-A, Largest, Newest)'}. Click to reverse.`}
-                      >
-                        {sortField === 'name' || sortField === 'type' ? (
-                          sortOrder === 'asc' ? <ArrowUpAZ className="w-3.5 h-3.5 text-indigo-400" /> : <ArrowDownAZ className="w-3.5 h-3.5 text-cyan-400" />
-                        ) : sortField === 'size' ? (
-                          sortOrder === 'asc' ? <ArrowUpNarrowWide className="w-3.5 h-3.5 text-indigo-400" /> : <ArrowDownWideNarrow className="w-3.5 h-3.5 text-emerald-400" />
-                        ) : (
-                          sortOrder === 'asc' ? <ArrowUpDown className="w-3.5 h-3.5 text-indigo-400" /> : <ArrowUpDown className="w-3.5 h-3.5 text-amber-400" />
-                        )}
-                      </button>
-
-                      {/* Folders First Toggle */}
-                      <button
-                        type="button"
-                        id="samba-folders-first-toggle-btn"
-                        onClick={() => setFoldersFirst(!foldersFirst)}
-                        className={`px-2 py-1.5 rounded-xl border text-[11px] font-mono transition cursor-pointer flex items-center gap-1.5 ${
-                          foldersFirst
-                            ? 'bg-amber-950/40 text-amber-300 border-amber-500/40 hover:bg-amber-900/40 shadow-xs'
-                            : 'bg-slate-900 text-slate-400 border-slate-700/80 hover:bg-slate-800 hover:text-slate-200'
-                        }`}
-                        title={foldersFirst ? 'Folders are kept at top of each directory. Click to sort inline with files.' : 'Folders are sorted inline with files. Click to keep folders at top.'}
-                      >
-                        <Folder className={`w-3 h-3 ${foldersFirst ? 'text-amber-400' : 'text-slate-500'}`} />
-                        <span className="hidden lg:inline">{foldersFirst ? 'Folders First' : 'Inline'}</span>
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Active Filter & Sort Telemetry Bar */}
-                  <div className="flex items-center justify-between text-[11px] font-mono px-1 flex-wrap gap-2 pt-0.5">
-                    {treeSearchQuery.trim() ? (
-                      <span className="text-emerald-400 font-semibold flex items-center gap-1 truncate">
-                        <CheckCircle2 className="w-3 h-3 text-emerald-400 shrink-0" />
-                        <span>Found {treeMatchCount} match{treeMatchCount === 1 ? '' : 'es'} for "{treeSearchQuery}"</span>
-                      </span>
-                    ) : (
-                      <span className="text-slate-400 flex items-center gap-1.5">
-                        <SlidersHorizontal className="w-3 h-3 text-indigo-400 shrink-0" />
-                        <span>
-                          Sorted by: <strong className="text-indigo-300 capitalize">{sortField === 'modified' ? 'Date Modified' : sortField === 'type' ? 'File Type' : sortField}</strong> ({sortOrder === 'asc' ? 'Ascending' : 'Descending'})
-                        </span>
-                      </span>
-                    )}
-
-                    <div className="flex items-center gap-2 text-slate-500 shrink-0">
-                      {foldersFirst && (
-                        <span className="px-1.5 py-0.2 rounded bg-slate-900 border border-slate-800 text-[10px] text-amber-400/90 font-mono">
-                          📁 Folders First
-                        </span>
-                      )}
-                      <span className="text-[10px] text-slate-500">
-                        {filteredSambaTree.length} root items
-                      </span>
-                    </div>
-                  </div>
-                </div>
+                <SambaTreeSearchAndSortBar
+                  treeSearchQuery={treeSearchQuery}
+                  onChangeTreeSearchQuery={setTreeSearchQuery}
+                  sortField={sortField}
+                  sortOrder={sortOrder}
+                  onChangeSort={(f, o) => {
+                    setSortField(f);
+                    setSortOrder(o);
+                  }}
+                  foldersFirst={foldersFirst}
+                  onToggleFoldersFirst={() => setFoldersFirst(!foldersFirst)}
+                  treeMatchCount={treeMatchCount}
+                  rootItemsCount={filteredSambaTree.length}
+                />
 
                 {/* Tree Viewer */}
                 <div
@@ -3912,7 +2716,34 @@ export const SambaExplorer: React.FC<SambaExplorerProps> = ({
                   className="bg-slate-950 p-3 rounded-xl border border-slate-800 max-h-[460px] overflow-y-auto space-y-1"
                 >
                   {filteredSambaTree.length > 0 ? (
-                    filteredSambaTree.map((rootNode) => renderNode(rootNode, 0))
+                    filteredSambaTree.map((rootNode) => (
+                      <SambaTreeNodeRow
+                        key={rootNode.id}
+                        node={rootNode}
+                        depth={0}
+                        expandedFolderIds={expandedFolderIds}
+                        selectedNodeId={selectedNode?.id ?? null}
+                        selectedNodeIds={selectedNodeIds}
+                        activeFilterExtension={activeFilterExtension}
+                        treeSearchQuery={treeSearchQuery}
+                        matchingNodeIds={matchingNodeIds}
+                        subtitleAvailabilityMap={subtitleAvailabilityMap}
+                        downloadStates={downloadStates}
+                        isPreviewMode={isPreviewMode}
+                        onSelectNode={setSelectedNode}
+                        onToggleFolder={toggleFolder}
+                        onContextMenu={handleContextMenu}
+                        onFolderMouseEnter={handleFolderMouseEnter}
+                        onFolderMouseMove={handleFolderMouseMove}
+                        onFolderMouseLeave={handleFolderMouseLeave}
+                        onToggleNodeSelection={handleToggleNodeSelection}
+                        onCleanNodePath={handleCleanNodePath}
+                        onTriggerFileDownload={handleTriggerFileDownload}
+                        onOpenSanitizationHistory={() => setIsSanitizationHistoryOpen(true)}
+                        countTotalFilesInFolder={countTotalFilesInFolder}
+                        countTotalFoldersInFolder={countTotalFoldersInFolder}
+                      />
+                    ))
                   ) : (
                     <div className="py-8 text-center space-y-2">
                       <FolderSearch className="w-8 h-8 text-slate-600 mx-auto animate-pulse" />
@@ -3949,224 +2780,20 @@ export const SambaExplorer: React.FC<SambaExplorerProps> = ({
             {/* Right: Selected Node Details & Console Logs */}
             <div className="lg:col-span-5 space-y-6">
               {/* Selected Item Inspector with Cached Thumbnail Storage Preview */}
-              <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-lg space-y-4">
-                <div className="flex items-center justify-between pb-2 border-b border-slate-800">
-                  <h3 className="text-sm font-bold text-white flex items-center gap-2">
-                    <Folder className="w-4 h-4 text-cyan-400" />
-                    <span>Selected Object Details</span>
-                  </h3>
-                  {selectedNode && (
-                    <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700">
-                      ID: {selectedNode.id}
-                    </span>
-                  )}
-                </div>
-
-                {selectedNode ? (
-                  <div className="space-y-3.5 text-xs">
-                    {/* Path & Technical Info */}
-                    <div className="bg-slate-950 p-3 rounded-xl border border-slate-800 space-y-2">
-                      <div className="text-slate-200 font-bold font-mono text-sm break-all flex items-start justify-between gap-2">
-                        <span>{selectedNode.name}</span>
-                        {selectedNode.type === 'file' && (
-                          <span className="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-800 text-[10px] text-slate-400 font-mono uppercase shrink-0">
-                            .{getFileExtension(selectedNode.name)}
-                          </span>
-                        )}
-                      </div>
-                      <div className="text-slate-400 font-mono text-[11px] break-all">
-                        Path: <span className="text-indigo-300">{getMountPath(selectedNode.path)}</span>
-                      </div>
-                      <div className="flex items-center gap-3 pt-1 text-[11px] text-slate-400">
-                        <span>Type: <strong className="text-white uppercase">{selectedNode.type}</strong></span>
-                        {selectedNode.size && <span>Size: <strong className="text-white">{selectedNode.size}</strong></span>}
-                      </div>
-                    </div>
-
-                    {/* Path Health Score Indicator & Real-Time Diagnostics */}
-                    <PathHealthScoreIndicator
-                      path={selectedNode.path}
-                      showDetails={true}
-                      onAutoFix={() => handleCleanNodePath(selectedNode.id)}
-                    />
-
-                    {/* Cached Thumbnail Storage Card */}
-                    {(() => {
-                      const thumb = thumbnailStorage.resolveForNode(selectedNode);
-                      return (
-                        <div className="p-3.5 bg-slate-950/80 border border-slate-800 rounded-xl space-y-3">
-                          <div className="flex items-center justify-between pb-2 border-b border-slate-800/80">
-                            <div className="flex items-center gap-1.5 text-slate-200 font-semibold text-xs">
-                              <Zap className="w-3.5 h-3.5 text-emerald-400" />
-                              <span>Storage Layer Thumbnail</span>
-                            </div>
-                            <span className="px-2 py-0.5 rounded bg-emerald-950 text-emerald-300 text-[10px] font-mono font-bold border border-emerald-800/40">
-                              ⚡ Cached (0ms)
-                            </span>
-                          </div>
-
-                          <div className="flex gap-3.5 items-start">
-                            <CachedThumbnail
-                              node={selectedNode}
-                              size="md"
-                              showBadge={true}
-                              showMetadata={false}
-                              onClick={() => {
-                                if (selectedNode.matchedMedia) {
-                                  onOpenDetails(selectedNode.matchedMedia);
-                                }
-                              }}
-                            />
-
-                            <div className="flex-1 space-y-2 min-w-0">
-                              <div>
-                                <h5 className="font-bold text-white text-sm truncate font-sans">
-                                  {thumb.title}
-                                </h5>
-                                <div className="text-[11px] text-slate-400 font-mono mt-0.5">
-                                  Resolution: <span className="text-slate-200">{thumb.resolutionLabel}</span>
-                                </div>
-                              </div>
-
-                              <div className="grid grid-cols-2 gap-1.5 text-[10px] font-mono">
-                                <div className="p-1.5 rounded bg-slate-900 border border-slate-800">
-                                  <span className="text-slate-500 block text-[9px] uppercase">Format</span>
-                                  <span className="text-slate-300 uppercase">{thumb.format}</span>
-                                </div>
-                                <div className="p-1.5 rounded bg-slate-900 border border-slate-800">
-                                  <span className="text-slate-500 block text-[9px] uppercase">Source</span>
-                                  <span className="text-indigo-300 truncate block capitalize">
-                                    {thumb.source.replace('_', ' ')}
-                                  </span>
-                                </div>
-                                <div className="p-1.5 rounded bg-slate-900 border border-slate-800">
-                                  <span className="text-slate-500 block text-[9px] uppercase">Tier</span>
-                                  <span className="text-emerald-300 truncate block">
-                                    {thumb.cacheTier === 'memory_lru' ? 'Memory LRU' : thumb.cacheTier === 'persistent_local' ? 'LocalStorage' : 'SQLite DB'}
-                                  </span>
-                                </div>
-                                <div className="p-1.5 rounded bg-slate-900 border border-slate-800">
-                                  <span className="text-slate-500 block text-[9px] uppercase">Hits</span>
-                                  <span className="text-white font-bold">{thumb.hitCount}</span>
-                                </div>
-                              </div>
-
-                              {/* Dominant Color Swatch */}
-                              <div className="flex items-center gap-2 text-[10px] text-slate-400">
-                                <span>Color:</span>
-                                <span
-                                  className="w-3.5 h-3.5 rounded-full border border-slate-700 shadow-sm"
-                                  style={{ backgroundColor: thumb.colorDominant }}
-                                  title={`Dominant Color: ${thumb.colorDominant}`}
-                                />
-                                <span className="font-mono text-[10px] text-slate-300">{thumb.colorDominant}</span>
-                              </div>
-                            </div>
-                          </div>
-
-                          {/* Detected Subtitle Details Card */}
-                          {(() => {
-                            const selectedSubInfo = subtitleAvailabilityMap.get(selectedNode.id) || subtitleAvailabilityMap.get(selectedNode.path);
-                            if (!selectedSubInfo || !selectedSubInfo.hasSubtitles) return null;
-
-                            return (
-                              <div className="p-3 bg-teal-950/40 border border-teal-800/50 rounded-xl space-y-2">
-                                <div className="flex items-center justify-between">
-                                  <div className="flex items-center gap-1.5 text-teal-300 font-semibold text-xs">
-                                    <Captions className="w-3.5 h-3.5 text-teal-400" />
-                                    <span>Subtitles Available ({selectedSubInfo.count})</span>
-                                  </div>
-                                  <span className="px-2 py-0.5 rounded bg-teal-900/70 text-teal-200 text-[9px] font-mono font-bold border border-teal-600/40">
-                                    Attached Track
-                                  </span>
-                                </div>
-                                <div className="space-y-1">
-                                  {selectedSubInfo.subtitleFiles.map((sub, i) => {
-                                    const lang = parseSubtitleLanguage(sub);
-                                    return (
-                                      <div key={i} className="flex items-center justify-between text-[11px] font-mono text-slate-300 bg-slate-900/90 px-2 py-1.5 rounded border border-slate-800">
-                                        <div className="flex items-center gap-1.5 min-w-0">
-                                          {lang && (
-                                            <span className="inline-flex items-center gap-0.5 px-1 py-0.2 rounded bg-teal-900/80 text-teal-200 border border-teal-600/40 text-[9px] font-bold shrink-0">
-                                              <span>{lang.flag}</span>
-                                              <span>{lang.label}</span>
-                                            </span>
-                                          )}
-                                          <span className="truncate max-w-[180px]">{sub}</span>
-                                        </div>
-                                        <span className="text-[9px] uppercase px-1.5 py-0.2 rounded bg-teal-950 text-teal-300 border border-teal-800/50 font-bold shrink-0">
-                                          .{getFileExtension(sub)}
-                                        </span>
-                                      </div>
-                                    );
-                                  })}
-                                </div>
-                              </div>
-                            );
-                          })()}
-
-                          {/* Quick Actions */}
-                          <div className="flex flex-wrap gap-2 pt-2 border-t border-slate-800/80">
-                            {selectedNode.matchedMedia ? (
-                              <>
-                                <button
-                                  onClick={() => onOpenDetails(selectedNode.matchedMedia!)}
-                                  className="flex-1 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium transition cursor-pointer"
-                                >
-                                  Inspect Full Metadata
-                                </button>
-                                <button
-                                  onClick={() => onOpenInNfoStudio(selectedNode.matchedMedia!)}
-                                  className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium transition cursor-pointer"
-                                >
-                                  XML Studio
-                                </button>
-                              </>
-                            ) : (
-                              <button
-                                onClick={() => {
-                                  thumbnailStorage.resolveForNode(selectedNode);
-                                  setSelectedNode({ ...selectedNode });
-                                }}
-                                className="flex-1 flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-medium transition cursor-pointer"
-                              >
-                                <RefreshCw className="w-3 h-3 text-slate-400" />
-                                <span>Re-cache Thumbnail</span>
-                              </button>
-                            )}
-
-                            {/* Individual Artifact Download Button */}
-                            <button
-                              id="samba-details-download-artifact-btn"
-                              onClick={() => downloadBulkMediaBundlesZip([selectedNode])}
-                              className="flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-950 hover:bg-indigo-900 text-indigo-300 border border-indigo-700/50 text-xs font-medium transition cursor-pointer"
-                              title="Download NFO XML and cover artwork package for this single item as a ZIP archive"
-                            >
-                              <Download className="w-3.5 h-3.5 text-indigo-400" />
-                              <span>Download ZIP</span>
-                            </button>
-
-                            {/* Quick Rename Button */}
-                            <button
-                              id="samba-details-quick-rename-btn"
-                              onClick={() => handleOpenQuickRename(selectedNode)}
-                              className="flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-950/70 hover:bg-emerald-900/80 text-emerald-300 border border-emerald-700/50 text-xs font-medium transition cursor-pointer"
-                              title="Rename this file on the Samba share and update SQLite vault database"
-                            >
-                              <Pencil className="w-3 h-3 text-emerald-400" />
-                              <span>Quick Rename</span>
-                            </button>
-                          </div>
-                        </div>
-                      );
-                    })()}
-                  </div>
-                ) : (
-                  <div className="p-6 text-center text-slate-500 text-xs bg-slate-950/40 border border-slate-800 rounded-xl">
-                    Click any file or directory in the Samba tree to view details and metadata actions.
-                  </div>
-                )}
-              </div>
+              <SambaNodeDetailsCard
+                selectedNode={selectedNode}
+                getMountPath={getMountPath}
+                onCleanNodePath={handleCleanNodePath}
+                subtitleAvailabilityMap={subtitleAvailabilityMap}
+                onOpenDetails={onOpenDetails}
+                onOpenInNfoStudio={onOpenInNfoStudio}
+                onRecacheThumbnail={(node) => {
+                  thumbnailStorage.resolveForNode(node);
+                  setSelectedNode({ ...node });
+                }}
+                onDownloadBundleZip={downloadBulkMediaBundlesZip}
+                onOpenQuickRename={handleOpenQuickRename}
+              />
 
               {/* Console Log Preview Card */}
               <ConsoleLogSection logs={syncLogs} onRetryAllFailed={handleRetryAllFailed} />

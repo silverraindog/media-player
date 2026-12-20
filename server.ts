@@ -78,6 +78,13 @@ export function resolveServerPort(): number {
 export function createApp(port: number = resolveServerPort()) {
   const app = express();
   app.disable('x-powered-by');
+  app.use((_req: Request, res: Response, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+    next();
+  });
   app.use(express.json({ limit: '10mb' }));
 
   // Lightweight gzip compression for JSON API payloads > 2KB
@@ -170,6 +177,24 @@ export function createApp(port: number = resolveServerPort()) {
   const { router: streamingRouter, cleanupHlsSessions } = createStreamingRouter({ port });
   app.use(streamingRouter);
 
+  // Explicit JSON 404 for unknown API routes (runs before SPA / Vite fallback)
+  app.all('/api', (req: Request, res: Response) => {
+    res.status(404).json({
+      success: false,
+      error: 'API route not found',
+      method: req.method,
+      path: req.originalUrl,
+    });
+  });
+  app.all('/api/*', (req: Request, res: Response) => {
+    res.status(404).json({
+      success: false,
+      error: 'API route not found',
+      method: req.method,
+      path: req.originalUrl,
+    });
+  });
+
   // Serve public static assets (hidden dotfiles blocked)
   app.use(express.static(path.join(process.cwd(), 'public'), { dotfiles: 'deny' }));
 
@@ -246,13 +271,19 @@ export async function startServer() {
     cleanupHlsSessions();
     try {
       flushPendingVaultWritesSync();
-    } catch {}
+    } catch (err) {
+      console.warn('Warning flushing pending vault writes during shutdown:', err);
+    }
     try {
       if (viteServer) await viteServer.close();
-    } catch {}
+    } catch (err) {
+      console.warn('Warning closing Vite server during shutdown:', err);
+    }
     try {
       server.close();
-    } catch {}
+    } catch (err) {
+      console.warn('Warning closing HTTP server during shutdown:', err);
+    }
     process.exit(0);
   };
 
@@ -261,7 +292,9 @@ export async function startServer() {
   process.once('beforeExit', () => {
     try {
       flushPendingVaultWritesSync();
-    } catch {}
+    } catch (err) {
+      console.warn('Warning flushing pending vault writes on beforeExit:', err);
+    }
   });
 
   return server;

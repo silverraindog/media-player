@@ -18,7 +18,8 @@ import {
   Tv,
   CheckCircle2,
   Info,
-  ChevronDown
+  ChevronDown,
+  X
 } from 'lucide-react';
 import { logger } from '../utils/loggerService';
 import { hlsPrefetchWorkerService } from '../services/hlsPrefetchWorkerService';
@@ -236,7 +237,10 @@ export const HLSPlayer: React.FC<HLSPlayerProps> = ({
         { signal: controller.signal }
       );
       if (!res.ok) {
-        const errJson = await res.json().catch(() => ({}));
+        const errJson = await res.json().catch((parseErr) => {
+          console.warn('[HLSPlayer] Failed parsing ffprobe error response JSON:', parseErr);
+          return {};
+        });
         throw new Error(errJson.error || `HTTP ${res.status}`);
       }
       const data = await res.json();
@@ -443,7 +447,9 @@ export const HLSPlayer: React.FC<HLSPlayerProps> = ({
         method: 'POST',
         keepalive: true,
       });
-    } catch {}
+    } catch (err) {
+      console.warn('[HLSPlayer] Failed stopping previous stream during recovery:', err);
+    }
 
     setTimeout(() => {
       setStreamError(null);
@@ -532,7 +538,8 @@ export const HLSPlayer: React.FC<HLSPlayerProps> = ({
 
       hls.on(Hls.Events.MANIFEST_PARSED, () => {
         setHlsStatus('streaming');
-        video.play().catch(() => {
+        video.play().catch((err) => {
+          console.warn('[HLSPlayer] Autoplay blocked or interrupted on manifest parse:', err);
           setIsPlaying(false);
         });
       });
@@ -673,7 +680,10 @@ export const HLSPlayer: React.FC<HLSPlayerProps> = ({
         } else if (lastKnownTimeRef.current > 0) {
           safeSeek(lastKnownTimeRef.current);
         }
-        video.play().catch(() => setIsPlaying(false));
+        video.play().catch((err) => {
+          console.warn('[HLSPlayer] Native HLS autoplay blocked or interrupted:', err);
+          setIsPlaying(false);
+        });
       };
       const onCanPlay = () => setHlsStatus('streaming');
       const onNativeError = () => {
@@ -753,7 +763,9 @@ export const HLSPlayer: React.FC<HLSPlayerProps> = ({
         fetch(resolveBackendUrl(stopUrl), {
           method: 'POST',
           keepalive: true,
-        }).catch(() => {});
+        }).catch((err) => {
+          console.warn('[HLSPlayer] Failed stopping stream session on cleanup:', err);
+        });
       }
     };
   }, [mediaId, streamSrc, savePlaybackSettings]);
@@ -882,10 +894,14 @@ export const HLSPlayer: React.FC<HLSPlayerProps> = ({
   const toggleFullscreen = () => {
     if (!containerRef.current) return;
     if (!document.fullscreenElement) {
-      containerRef.current.requestFullscreen().catch(() => {});
+      containerRef.current.requestFullscreen().catch((err) => {
+        console.warn('[HLSPlayer] Failed entering fullscreen:', err);
+      });
       setIsFullscreen(true);
     } else {
-      document.exitFullscreen().catch(() => {});
+      document.exitFullscreen().catch((err) => {
+        console.warn('[HLSPlayer] Failed exiting fullscreen:', err);
+      });
       setIsFullscreen(false);
     }
   };
@@ -1219,7 +1235,10 @@ export const HLSPlayer: React.FC<HLSPlayerProps> = ({
                 onClick={() => {
                   setHlsStatus('streaming');
                   if (videoRef.current) {
-                    videoRef.current.play().catch(() => setIsPlaying(false));
+                    videoRef.current.play().catch((err) => {
+                      console.warn('[HLSPlayer] Manual play action blocked or failed:', err);
+                      setIsPlaying(false);
+                    });
                   }
                 }}
                 className="mt-4 px-3 py-1.5 rounded-lg bg-indigo-600/80 hover:bg-indigo-600 text-xs text-white font-medium border border-indigo-500 shadow transition-colors flex items-center gap-1.5"
@@ -1230,9 +1249,51 @@ export const HLSPlayer: React.FC<HLSPlayerProps> = ({
           </div>
         )}
 
+        {/* Probe Error Inline Retry Banner */}
+        {probeError && !streamError && (
+          <div
+            id="hls-probe-retry-banner"
+            className="absolute inset-x-6 top-16 z-30 bg-amber-950/95 border border-amber-700/70 rounded-xl p-3.5 shadow-2xl flex items-start gap-3 text-amber-100 backdrop-blur-md"
+          >
+            <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+            <div className="flex-1 text-xs min-w-0">
+              <div className="font-semibold text-white">Stream Metadata Probe Failed</div>
+              <p className="mt-0.5 text-amber-200/90 break-words">{probeError}</p>
+              <div className="flex items-center gap-2 mt-2.5 flex-wrap">
+                <button
+                  onClick={() => void fetchProbeData(true)}
+                  disabled={probeLoading}
+                  className="px-3 py-1 bg-amber-600 hover:bg-amber-500 disabled:opacity-60 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${probeLoading ? 'animate-spin' : ''}`} />
+                  Re-probe Streams
+                </button>
+                {(onSwitchToDirect || onFallbackDirect) && (
+                  <button
+                    onClick={onSwitchToDirect || onFallbackDirect}
+                    className="px-3 py-1 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-semibold transition-colors"
+                  >
+                    Direct Stream
+                  </button>
+                )}
+              </div>
+            </div>
+            <button
+              onClick={() => setProbeError(null)}
+              className="p-1 rounded-lg text-amber-300 hover:text-white hover:bg-amber-900/60 transition-colors shrink-0"
+              title="Dismiss probe warning"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+
         {/* Fatal Stream Error Banner */}
         {streamError && (
-          <div className="absolute inset-x-6 top-16 z-30 bg-rose-950/95 border border-rose-800 rounded-xl p-4 shadow-2xl flex items-start gap-3 text-rose-200 backdrop-blur-md">
+          <div
+            id="hls-stream-retry-banner"
+            className="absolute inset-x-6 top-16 z-30 bg-rose-950/95 border border-rose-800 rounded-xl p-4 shadow-2xl flex items-start gap-3 text-rose-200 backdrop-blur-md"
+          >
             <AlertTriangle className="w-5 h-5 text-rose-400 shrink-0 mt-0.5" />
             <div className="flex-1 text-xs">
               <div className="font-bold text-sm text-white">HLS Playback Interruption</div>
@@ -1250,10 +1311,11 @@ export const HLSPlayer: React.FC<HLSPlayerProps> = ({
                   onClick={() => {
                     setRetryCount(0);
                     setStreamError(null);
+                    setProbeError(null);
                     setHwAccel(false);
                     setActiveCodec('h264');
                     setForceRemount((prev) => prev + 1);
-                    fetchProbeData();
+                    void fetchProbeData(true);
                     setRestartNonce((prev) => prev + 1);
                   }}
                   className="px-3 py-1.5 bg-rose-700 hover:bg-rose-600 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5"
@@ -1269,7 +1331,9 @@ export const HLSPlayer: React.FC<HLSPlayerProps> = ({
                             method: 'POST',
                             keepalive: true,
                         });
-                    } catch {}
+                    } catch (err) {
+                      console.warn('[HLSPlayer] Failed stopping stream during manual restart:', err);
+                    }
                     setRestartNonce((prev) => prev + 1);
                   }}
                   className="px-3 py-1.5 bg-indigo-700 hover:bg-indigo-600 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5"
@@ -1278,6 +1342,13 @@ export const HLSPlayer: React.FC<HLSPlayerProps> = ({
                 </button>
               </div>
             </div>
+            <button
+              onClick={() => setStreamError(null)}
+              className="p-1 rounded-lg text-rose-300 hover:text-white hover:bg-rose-900/60 transition-colors shrink-0"
+              title="Dismiss error banner"
+            >
+              <X className="w-4 h-4" />
+            </button>
           </div>
         )}
 

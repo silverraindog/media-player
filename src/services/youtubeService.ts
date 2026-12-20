@@ -76,3 +76,48 @@ export const fetchChannelUploads = async (token: string, channelId: string, maxR
   return data.items || [];
 };
 
+let googleIdentityLoadPromise: Promise<boolean> | null = null;
+
+/**
+ * Dynamically load Google Identity Services client only when the YouTube tab is opened.
+ */
+export const loadGoogleIdentityScript = (): Promise<boolean> => {
+  if (typeof window === 'undefined' || typeof document === 'undefined') {
+    return Promise.resolve(false);
+  }
+  if ((window as any).google?.accounts?.oauth2) {
+    return Promise.resolve(true);
+  }
+  if (googleIdentityLoadPromise) {
+    return googleIdentityLoadPromise;
+  }
+
+  googleIdentityLoadPromise = new Promise((resolve) => {
+    const existing = document.querySelector<HTMLScriptElement>('script[src="https://accounts.google.com/gsi/client"]');
+    if (existing) {
+      if ((window as any).google?.accounts?.oauth2) {
+        resolve(true);
+        return;
+      }
+      existing.addEventListener('load', () => resolve(Boolean((window as any).google?.accounts?.oauth2)), { once: true });
+      existing.addEventListener('error', () => {
+        googleIdentityLoadPromise = null;
+        resolve(false);
+      }, { once: true });
+      return;
+    }
+
+    const script = document.createElement('script');
+    script.src = 'https://accounts.google.com/gsi/client';
+    script.async = true;
+    script.defer = true;
+    script.onload = () => resolve(true);
+    script.onerror = () => {
+      googleIdentityLoadPromise = null;
+      resolve(false);
+    };
+    document.head.appendChild(script);
+  });
+
+  return googleIdentityLoadPromise;
+};

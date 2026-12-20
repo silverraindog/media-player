@@ -380,6 +380,7 @@ export function getSamplePerformanceRuns(): FullScanPerformanceRun[] {
  */
 export function getScanPerformanceHistory(): FullScanPerformanceRun[] {
   try {
+    if (typeof localStorage === 'undefined') return [];
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
@@ -390,7 +391,7 @@ export function getScanPerformanceHistory(): FullScanPerformanceRun[] {
   } catch (e) {
     console.warn('[ScanPerformanceCollector] Error loading history:', e);
   }
-  return getSamplePerformanceRuns();
+  return [];
 }
 
 /**
@@ -409,7 +410,9 @@ export function recordScanPerformanceRun(run: FullScanPerformanceRun): void {
   // Dispatch custom DOM event
   try {
     window.dispatchEvent(new CustomEvent('samba-performance-metrics-updated', { detail: run }));
-  } catch (_) {}
+  } catch (err) {
+    console.warn('[ScanPerformanceCollector] Failed dispatching metrics update event:', err);
+  }
 
   // Notify active subscribers
   listeners.forEach((listener) => {
@@ -438,7 +441,8 @@ export function subscribeScanPerformance(listener: PerformanceListener): () => v
 export function clearScanPerformanceHistory(): void {
   try {
     localStorage.removeItem(STORAGE_KEY);
-  } catch (_) {}
-  const samples = getSamplePerformanceRuns();
-  listeners.forEach((l) => l(samples));
+  } catch (err) {
+    console.warn('[ScanPerformanceCollector] Failed clearing stored scan history:', err);
+  }
+  listeners.forEach((l) => l([]));
 }

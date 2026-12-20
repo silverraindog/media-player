@@ -134,7 +134,9 @@ export const DiscoveredFilesInspector: React.FC<DiscoveredFilesInspectorProps> =
           });
           setWatchedMap(map);
         }
-      } catch (err) {}
+      } catch (err) {
+        console.warn('[DiscoveredFilesInspector] Failed loading watch history:', err);
+      }
     };
     fetchWatchHistory();
   }, [sambaTree]);

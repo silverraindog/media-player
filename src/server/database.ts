@@ -7,9 +7,23 @@ import { isReadOnlySql } from './db/sqlGuard';
 import { calculateMediaSizeBytes } from './db/mediaSize';
 import { createThumbnailRepo, type ThumbnailDbRecord } from './db/thumbnailRepo';
 import { createCollectionsRepo } from './db/collectionsRepo';
+import { createMediaRepo, type MediaItemDb, type WatchlistItemDb } from './db/mediaRepo';
+import {
+  createHistoryRepo,
+  type WatchProgressDb,
+  type WatchHistoryLogDb,
+  type WatchHistoryDbRecord,
+} from './db/historyRepo';
 
 export { isReadOnlySql, calculateMediaSizeBytes };
-export type { ThumbnailDbRecord };
+export type {
+  ThumbnailDbRecord,
+  MediaItemDb,
+  WatchlistItemDb,
+  WatchProgressDb,
+  WatchHistoryLogDb,
+  WatchHistoryDbRecord,
+};
 
 let dbInstance: Database | null = null;
 let dbInitialization: Promise<Database> | null = null;
@@ -23,7 +37,9 @@ function resolveDataDirectory(): string {
         fs.mkdirSync(process.env.SAMBA_VAULT_DATA_DIR, { recursive: true });
       }
       return process.env.SAMBA_VAULT_DATA_DIR;
-    } catch {}
+    } catch (e) {
+      console.warn('[Storage] Failed using SAMBA_VAULT_DATA_DIR override:', e);
+    }
   }
 
   // 2. Primary: User's permanent home directory (~/.media-player)
@@ -46,7 +62,9 @@ function resolveDataDirectory(): string {
   if (!fs.existsSync(localData)) {
     try {
       fs.mkdirSync(localData, { recursive: true });
-    } catch {}
+    } catch (e) {
+      console.warn('[Storage] Failed creating fallback local data directory:', e);
+    }
   }
   return localData;
 }
@@ -81,50 +99,7 @@ try {
   console.warn('[Storage] Migration check error:', e);
 }
 
-export interface MediaItemDb {
-  id: string;
-  media_type: 'series' | 'movie' | 'album';
-  title: string;
-  original_title?: string;
-  synopsis: string;
-  year?: number;
-  rating?: number;
-  poster_url?: string;
-  fanart_url?: string;
-  genres?: string; // JSON array
-  cast?: string; // JSON array
-  recommended_folder?: string;
-  file_path?: string;
-  raw_data?: string; // JSON string
-  file_size_bytes?: number;
-  created_at?: string;
-  updated_at?: string;
-}
-
-export interface WatchProgressDb {
-  id: string;
-  series_id: string;
-  series_title: string;
-  season_number: number;
-  episode_number: number;
-  episode_title: string;
-  playback_position_seconds: number;
-  total_duration_seconds: number;
-  progress_percentage: number;
-  is_completed: number; // 0 or 1
-  last_watched_at: string;
-  notes?: string;
-}
-
-export interface WatchHistoryLogDb {
-  id: string;
-  series_id?: string;
-  title: string;
-  season_number?: number;
-  episode_number?: number;
-  episode_title?: string;
-  watched_at: string;
-}
+// MediaItemDb, WatchProgressDb, and WatchHistoryLogDb interfaces live in ./db/mediaRepo and ./db/historyRepo
 
 let persistTimer: NodeJS.Timeout | null = null;
 let isDbWriteInFlight = false;
@@ -805,860 +780,51 @@ function seedExtraCuratedIfMissing(db: Database) {
 }
 
 // ==========================================
-// SQLITE OPERATIONS
+// SQLITE OPERATIONS (Extracted to ./db/mediaRepo.ts & ./db/historyRepo.ts)
 // ==========================================
 
-export async function getAllMediaFromDb(): Promise<MediaItemDb[]> {
-  const db = await getDatabase();
-  const res = db.exec(`SELECT * FROM media_items ORDER BY updated_at DESC`);
-  if (res.length === 0) return [];
-  const columns = res[0].columns;
-  return res[0].values.map((row) => {
-    const item: any = {};
-    columns.forEach((col, idx) => {
-      item[col] = row[idx];
-    });
-    return item as MediaItemDb;
-  });
-}
-
-export async function getMoviesFromDb(): Promise<MediaItemDb[]> {
-  const db = await getDatabase();
-  const res = db.exec(`SELECT * FROM media_items WHERE media_type = 'movie' ORDER BY updated_at DESC`);
-  if (res.length === 0) return [];
-  const columns = res[0].columns;
-  return res[0].values.map((row) => {
-    const item: any = {};
-    columns.forEach((col, idx) => {
-      item[col] = row[idx];
-    });
-    return item as MediaItemDb;
-  });
-}
-
-export async function getSeriesFromDb(): Promise<MediaItemDb[]> {
-  const db = await getDatabase();
-  const res = db.exec(`SELECT * FROM media_items WHERE media_type = 'series' ORDER BY updated_at DESC`);
-  if (res.length === 0) return [];
-  const columns = res[0].columns;
-  return res[0].values.map((row) => {
-    const item: any = {};
-    columns.forEach((col, idx) => {
-      item[col] = row[idx];
-    });
-    return item as MediaItemDb;
-  });
-}
-
-export async function getAlbumsFromDb(): Promise<MediaItemDb[]> {
-  const db = await getDatabase();
-  const res = db.exec(`SELECT * FROM media_items WHERE media_type IN ('album', 'music', 'audio') ORDER BY updated_at DESC`);
-  if (res.length === 0) return [];
-  const columns = res[0].columns;
-  return res[0].values.map((row) => {
-    const item: any = {};
-    columns.forEach((col, idx) => {
-      item[col] = row[idx];
-    });
-    return item as MediaItemDb;
-  });
-}
-
-export async function getMediaByTypeFromDb(type: string): Promise<MediaItemDb[]> {
-  const lower = (type || 'all').toLowerCase();
-  if (lower === 'movie' || lower === 'movies') return getMoviesFromDb();
-  if (lower === 'series' || lower === 'tv' || lower === 'shows') return getSeriesFromDb();
-  if (lower === 'album' || lower === 'albums' || lower === 'music' || lower === 'audio') return getAlbumsFromDb();
-  return getAllMediaFromDb();
-}
-
-const REQUIRED_MEDIA_INDEXES = [
-  'idx_media_items_title',
-  'idx_media_items_type',
-  'idx_media_items_title_nocase',
-  'idx_media_items_type_title',
-  'idx_media_items_updated_at',
-];
-let cachedMediaIndexes: string[] | null = null;
 const MAX_PLAYBACK_SETTINGS_CACHE = 200;
 const lastPlaybackSettingsCache = new Map<string, { subtitleOffsetMs: number; lastWatchedSeconds: number }>();
 
-export async function ensureMediaLibraryIndexes(): Promise<{
-  success: boolean;
-  indexes: string[];
-}> {
-  if (cachedMediaIndexes && dbInstance) {
-    return { success: true, indexes: cachedMediaIndexes };
-  }
-  const db = await getDatabase();
-  const readIndexes = () => {
-    const idxRes = db.exec(
-      `SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'media_items' ORDER BY name`
-    );
-    return idxRes.length > 0 ? idxRes[0].values.map((row) => String(row[0] ?? '')).filter(Boolean) : [];
-  };
+const mediaRepo = createMediaRepo({
+  getDatabase,
+  persistDbToDisk,
+  hasDbInstance: () => Boolean(dbInstance),
+});
+const historyRepo = createHistoryRepo({
+  getDatabase,
+  persistDbToDisk,
+});
 
-  const existing = readIndexes();
-  const existingSet = new Set(existing);
-  const missingAny = REQUIRED_MEDIA_INDEXES.some((name) => !existingSet.has(name));
+export const {
+  getAllMediaFromDb,
+  getMoviesFromDb,
+  getSeriesFromDb,
+  getAlbumsFromDb,
+  getMediaByTypeFromDb,
+  ensureMediaLibraryIndexes,
+  searchMediaInDb,
+  getRecentlyAddedMediaFromDb,
+  getAllWatchlistFromDb,
+  toggleWatchlistInDb,
+  removeWatchlistInDb,
+  saveMediaToDb,
+  batchSaveMediaToDb,
+  deleteMediaFromDb,
+  renameVaultMediaFile,
+} = mediaRepo;
 
-  if (!missingAny) {
-    cachedMediaIndexes = existing;
-    return { success: true, indexes: existing };
-  }
-
-  db.run(`
-    CREATE INDEX IF NOT EXISTS idx_media_items_title ON media_items(title);
-    CREATE INDEX IF NOT EXISTS idx_media_items_type ON media_items(media_type);
-    CREATE INDEX IF NOT EXISTS idx_media_items_title_nocase ON media_items(title COLLATE NOCASE);
-    CREATE INDEX IF NOT EXISTS idx_media_items_type_title ON media_items(media_type, title COLLATE NOCASE);
-    CREATE INDEX IF NOT EXISTS idx_media_items_updated_at ON media_items(updated_at DESC);
-  `);
-  const indexes = readIndexes();
-  cachedMediaIndexes = indexes;
-  persistDbToDisk();
-  return { success: true, indexes };
-}
-
-export async function searchMediaInDb(options: {
-  mediaType?: string;
-  search?: string;
-  limit?: number;
-  offset?: number;
-}): Promise<MediaItemDb[]> {
-  const db = await getDatabase();
-  const whereClauses: string[] = [];
-  const params: any[] = [];
-
-  const lowerType = (options.mediaType || '').trim().toLowerCase();
-  if (lowerType && lowerType !== 'all' && lowerType !== 'collections') {
-    if (lowerType === 'movie' || lowerType === 'movies') {
-      whereClauses.push(`media_type = ?`);
-      params.push('movie');
-    } else if (lowerType === 'series' || lowerType === 'tv' || lowerType === 'shows') {
-      whereClauses.push(`media_type = ?`);
-      params.push('series');
-    } else if (lowerType === 'album' || lowerType === 'albums' || lowerType === 'music' || lowerType === 'audio') {
-      whereClauses.push(`media_type IN ('album', 'music', 'audio')`);
-    } else {
-      whereClauses.push(`media_type = ?`);
-      params.push(lowerType);
-    }
-  }
-
-  const trimmedSearch = (options.search || '').trim();
-  if (trimmedSearch) {
-    const likePattern = `%${trimmedSearch}%`;
-    whereClauses.push(`(title LIKE ? COLLATE NOCASE OR original_title LIKE ? COLLATE NOCASE)`);
-    params.push(likePattern, likePattern);
-  }
-
-  const whereSql = whereClauses.length > 0 ? `WHERE ${whereClauses.join(' AND ')}` : '';
-  const limitVal = options.limit !== undefined ? Math.max(1, Math.min(Number(options.limit) || 100, 5000)) : null;
-  const offsetVal = options.offset !== undefined ? Math.max(0, Number(options.offset) || 0) : null;
-
-  let sql = `SELECT * FROM media_items ${whereSql} ORDER BY updated_at DESC, title COLLATE NOCASE ASC`;
-  if (limitVal !== null) {
-    sql += ` LIMIT ?`;
-    params.push(limitVal);
-    if (offsetVal !== null) {
-      sql += ` OFFSET ?`;
-      params.push(offsetVal);
-    }
-  }
-
-  const stmt = db.prepare(sql);
-  try {
-    if (params.length > 0) {
-      stmt.bind(params);
-    }
-    const items: MediaItemDb[] = [];
-    while (stmt.step()) {
-      items.push(stmt.getAsObject() as unknown as MediaItemDb);
-    }
-    return items;
-  } finally {
-    stmt.free();
-  }
-}
-
-export async function getRecentlyAddedMediaFromDb(limit: number = 10): Promise<MediaItemDb[]> {
-  const db = await getDatabase();
-  const safeLimit = Math.max(1, Math.min(Math.floor(Number(limit) || 10), 50));
-  const res = db.exec(
-    `SELECT * FROM media_items ORDER BY datetime(created_at) DESC, datetime(updated_at) DESC LIMIT ?`,
-    [safeLimit]
-  );
-  if (res.length === 0) return [];
-  const columns = res[0].columns;
-  return res[0].values.map((row) => {
-    const item: any = {};
-    columns.forEach((col, idx) => {
-      item[col] = row[idx];
-    });
-    return item as MediaItemDb;
-  });
-}
-
-export interface WatchlistItemDb {
-  id: string;
-  media_id: string;
-  title: string;
-  media_type: string;
-  year?: number;
-  rating?: number;
-  poster_url?: string;
-  genres?: string;
-  synopsis?: string;
-  added_at: string;
-}
-
-export async function getAllWatchlistFromDb(): Promise<WatchlistItemDb[]> {
-  const db = await getDatabase();
-  const res = db.exec(`SELECT * FROM user_watchlist ORDER BY datetime(added_at) DESC`);
-  if (res.length === 0) return [];
-  const columns = res[0].columns;
-  return res[0].values.map((row) => {
-    const item: any = {};
-    columns.forEach((col, idx) => {
-      item[col] = row[idx];
-    });
-    return item as WatchlistItemDb;
-  });
-}
-
-export async function toggleWatchlistInDb(item: {
-  mediaId: string;
-  title: string;
-  mediaType: string;
-  year?: number;
-  rating?: number;
-  posterUrl?: string;
-  genres?: string[] | string;
-  synopsis?: string;
-}): Promise<{ inWatchlist: boolean; item?: WatchlistItemDb }> {
-  const db = await getDatabase();
-  const existing = db.exec(`SELECT id FROM user_watchlist WHERE media_id = ?`, [item.mediaId || '']);
-
-  if (existing.length > 0 && existing[0].values.length > 0) {
-    db.run(`DELETE FROM user_watchlist WHERE media_id = ?`, [item.mediaId]);
-    persistDbToDisk();
-    return { inWatchlist: false };
-  } else {
-    const id = `wl-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
-    const genresStr = Array.isArray(item.genres) ? JSON.stringify(item.genres) : (item.genres || '[]');
-    db.run(
-      `INSERT INTO user_watchlist (id, media_id, title, media_type, year, rating, poster_url, genres, synopsis, added_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))`,
-      [
-        id,
-        item.mediaId,
-        item.title,
-        item.mediaType,
-        item.year || null,
-        item.rating || null,
-        item.posterUrl || null,
-        genresStr,
-        item.synopsis || '',
-      ]
-    );
-    persistDbToDisk();
-    return {
-      inWatchlist: true,
-      item: {
-        id,
-        media_id: item.mediaId,
-        title: item.title,
-        media_type: item.mediaType,
-        year: item.year,
-        rating: item.rating,
-        poster_url: item.posterUrl,
-        genres: genresStr,
-        synopsis: item.synopsis,
-        added_at: new Date().toISOString(),
-      },
-    };
-  }
-}
-
-export async function removeWatchlistInDb(mediaId: string): Promise<boolean> {
-  const db = await getDatabase();
-  db.run(`DELETE FROM user_watchlist WHERE media_id = ? OR id = ?`, [mediaId, mediaId]);
-  persistDbToDisk();
-  return true;
-}
-
-export async function saveMediaToDb(media: MediaItemDb): Promise<void> {
-  const db = await getDatabase();
-  const calculatedSize = media.file_size_bytes && media.file_size_bytes > 0
-    ? media.file_size_bytes
-    : calculateMediaSizeBytes(media);
-
-  db.run(
-    `INSERT INTO media_items (id, media_type, title, original_title, synopsis, year, rating, poster_url, fanart_url, genres, cast, recommended_folder, raw_data, file_size_bytes, file_path, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
-     ON CONFLICT(id) DO UPDATE SET
-       media_type = excluded.media_type,
-       title = excluded.title,
-       original_title = excluded.original_title,
-       synopsis = excluded.synopsis,
-       year = excluded.year,
-       rating = excluded.rating,
-       poster_url = excluded.poster_url,
-       fanart_url = excluded.fanart_url,
-       genres = excluded.genres,
-       cast = excluded.cast,
-       recommended_folder = excluded.recommended_folder,
-       raw_data = excluded.raw_data,
-        file_path = excluded.file_path,
-       file_size_bytes = excluded.file_size_bytes,
-       updated_at = datetime('now')`,
-    [
-      media.id,
-      media.media_type,
-      media.title,
-      media.original_title || media.title,
-      media.synopsis,
-      media.year || null,
-      media.rating || null,
-      media.poster_url || null,
-      media.fanart_url || null,
-      media.genres || null,
-      media.cast || null,
-      media.recommended_folder || null,
-      media.raw_data || null,
-      calculatedSize,
-      media.file_path || null
-    ]
-  );
-  persistDbToDisk();
-}
-
-export async function batchSaveMediaToDb(items: MediaItemDb[]): Promise<number> {
-  if (!items || items.length === 0) return 0;
-  const db = await getDatabase();
-
-  try {
-    db.run('BEGIN TRANSACTION;');
-
-    for (const media of items) {
-      const calculatedSize = media.file_size_bytes && media.file_size_bytes > 0
-        ? media.file_size_bytes
-        : calculateMediaSizeBytes(media);
-
-      db.run(
-        `INSERT INTO media_items (id, media_type, title, original_title, synopsis, year, rating, poster_url, fanart_url, genres, recommended_folder, raw_data, file_size_bytes, file_path, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
-         ON CONFLICT(id) DO UPDATE SET
-           media_type = excluded.media_type,
-           title = excluded.title,
-           original_title = excluded.original_title,
-           synopsis = excluded.synopsis,
-           year = excluded.year,
-           rating = excluded.rating,
-           poster_url = excluded.poster_url,
-           fanart_url = excluded.fanart_url,
-           genres = excluded.genres,
-           recommended_folder = excluded.recommended_folder,
-           raw_data = excluded.raw_data,
-           file_path = excluded.file_path,
-           file_size_bytes = excluded.file_size_bytes,
-           updated_at = datetime('now')`,
-        [
-          media.id,
-          media.media_type,
-          media.title,
-          media.original_title || media.title,
-          media.synopsis,
-          media.year || null,
-          media.rating || null,
-          media.poster_url || null,
-          media.fanart_url || null,
-          media.genres || null,
-          media.recommended_folder || null,
-          media.raw_data || null,
-          calculatedSize,
-          media.file_path || null
-        ]
-      );
-    }
-
-    db.run('COMMIT;');
-    persistDbToDisk();
-    return items.length;
-  } catch (err) {
-    try {
-      db.run('ROLLBACK;');
-    } catch {}
-    console.error('Failed to batch save media to SQLite:', err);
-    throw err;
-  }
-}
-
-export async function deleteMediaFromDb(id: string): Promise<void> {
-  const db = await getDatabase();
-  db.run(`DELETE FROM media_items WHERE id = ?`, [id]);
-  db.run(`DELETE FROM series_watch_progress WHERE series_id = ?`, [id]);
-  persistDbToDisk();
-}
-
-export async function renameVaultMediaFile(
-  oldPath: string,
-  newPath: string,
-  newFileName: string,
-  mediaId?: string
-): Promise<{ success: boolean; updatedCount: number; newTitle: string }> {
-  const db = await getDatabase();
-  let updatedCount = 0;
-
-  // Clean title without file extension
-  const cleanTitle = newFileName
-    .replace(/\.[^/.]+$/, '')
-    .replace(/\[.*?\]|\(.*?\)/g, '')
-    .replace(/[._]/g, ' ')
-    .trim() || newFileName;
-
-  const oldBaseName = path.basename(oldPath);
-  const oldBaseNoExt = oldBaseName.replace(/\.[^/.]+$/, '').trim();
-
-  // 1. Update matching media_items by mediaId if specified
-  if (mediaId) {
-    try {
-      db.run(
-        `UPDATE media_items
-         SET title = COALESCE(NULLIF(?, ''), title),
-             recommended_folder = REPLACE(COALESCE(recommended_folder, ''), ?, ?),
-             updated_at = datetime('now')
-         WHERE id = ?`,
-        [cleanTitle, oldPath, newPath, mediaId]
-      );
-      updatedCount++;
-    } catch (e) {
-      console.warn('Error updating media item by ID during rename:', e);
-    }
-  }
-
-  // 2. Update media_items where recommended_folder contains oldPath or oldBaseName
-  try {
-    db.run(
-      `UPDATE media_items
-       SET recommended_folder = REPLACE(recommended_folder, ?, ?),
-           updated_at = datetime('now')
-       WHERE recommended_folder LIKE ? OR recommended_folder LIKE ?`,
-      [oldPath, newPath, `%${oldPath}%`, `%${oldBaseName}%`]
-    );
-  } catch (e) {
-    console.warn('Error updating recommended_folder in media_items:', e);
-  }
-
-  // 3. Update thumbnail_metadata_cache for oldPath
-  try {
-    db.run(
-      `UPDATE thumbnail_metadata_cache
-       SET media_path = ?, title = COALESCE(NULLIF(?, ''), title), last_accessed_at = ?
-       WHERE media_path = ? OR media_path = ?`,
-      [newPath, cleanTitle, Date.now(), oldPath, oldBaseName]
-    );
-  } catch (e) {
-    console.warn('Error updating thumbnail cache during rename:', e);
-  }
-
-  // 4. Update user_watchlist if title matches
-  if (mediaId) {
-    try {
-      db.run(
-        `UPDATE user_watchlist SET title = COALESCE(NULLIF(?, ''), title) WHERE media_id = ?`,
-        [cleanTitle, mediaId]
-      );
-    } catch (e) {
-      console.warn('Error updating user_watchlist during rename:', e);
-    }
-  }
-
-  // 5. Update watch_history_log if matching old title or mediaId
-  try {
-    if (mediaId) {
-      db.run(
-        `UPDATE watch_history_log SET title = COALESCE(NULLIF(?, ''), title) WHERE media_id = ? OR series_id = ?`,
-        [cleanTitle, mediaId, mediaId]
-      );
-    } else if (oldBaseNoExt) {
-      db.run(
-        `UPDATE watch_history_log SET title = COALESCE(NULLIF(?, ''), title) WHERE title LIKE ?`,
-        [cleanTitle, `%${oldBaseNoExt}%`]
-      );
-    }
-  } catch (e) {
-    console.warn('Error updating watch_history_log during rename:', e);
-  }
-
-  persistDbToDisk();
-  return { success: true, updatedCount, newTitle: cleanTitle };
-}
-
-export async function getAllWatchProgress(): Promise<WatchProgressDb[]> {
-  const db = await getDatabase();
-  const res = db.exec(`
-    SELECT p.*, m.poster_url, m.rating, m.synopsis
-    FROM series_watch_progress p
-    LEFT JOIN media_items m ON p.series_id = m.id
-    ORDER BY p.last_watched_at DESC
-  `);
-  if (res.length === 0) return [];
-  const columns = res[0].columns;
-  return res[0].values.map((row) => {
-    const item: any = {};
-    columns.forEach((col, idx) => {
-      item[col] = row[idx];
-    });
-    return item as WatchProgressDb;
-  });
-}
-
-export async function getSeriesProgress(seriesId: string): Promise<WatchProgressDb | null> {
-  const db = await getDatabase();
-  const res = db.exec(
-    `SELECT * FROM series_watch_progress WHERE series_id = ? OR id = ? ORDER BY last_watched_at DESC LIMIT 1`,
-    [seriesId, `prog-${seriesId}`]
-  );
-  if (res.length === 0 || res[0].values.length === 0) return null;
-  const columns = res[0].columns;
-  const row = res[0].values[0];
-  const item: any = {};
-  columns.forEach((col, idx) => {
-    item[col] = row[idx];
-  });
-  return item as WatchProgressDb;
-}
-
-export async function getAllProgressForSeries(seriesId: string): Promise<WatchProgressDb[]> {
-  const db = await getDatabase();
-  const res = db.exec(
-    `SELECT * FROM series_watch_progress WHERE series_id = ? OR id LIKE ? ORDER BY season_number ASC, episode_number ASC`,
-    [seriesId, `prog-${seriesId}%`]
-  );
-  if (res.length === 0) return [];
-  const columns = res[0].columns;
-  return res[0].values.map((row) => {
-    const item: any = {};
-    columns.forEach((col, idx) => {
-      item[col] = row[idx];
-    });
-    return item as WatchProgressDb;
-  });
-}
-
-export async function updateWatchProgressInDb(progress: {
-  series_id: string;
-  series_title: string;
-  season_number: number;
-  episode_number: number;
-  episode_title: string;
-  playback_position_seconds?: number;
-  total_duration_seconds?: number;
-  progress_percentage?: number;
-  is_completed?: boolean;
-  notes?: string;
-}): Promise<void> {
-  const db = await getDatabase();
-  const episodeId = `prog-${progress.series_id}-s${progress.season_number}-e${progress.episode_number}`;
-  const seriesSummaryId = `prog-${progress.series_id}`;
-  const pos = progress.playback_position_seconds !== undefined ? progress.playback_position_seconds : 0;
-  const total = progress.total_duration_seconds && progress.total_duration_seconds > 0 ? progress.total_duration_seconds : 2880;
-  const percent = progress.progress_percentage !== undefined ? progress.progress_percentage : (total > 0 ? (pos / total) * 100 : 0);
-  const completed = progress.is_completed ? 1 : (percent >= 90 ? 1 : 0);
-
-  const stmt = `INSERT INTO series_watch_progress (id, series_id, series_title, season_number, episode_number, episode_title, playback_position_seconds, total_duration_seconds, progress_percentage, is_completed, last_watched_at, notes)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), ?)
-     ON CONFLICT(id) DO UPDATE SET
-       series_title = excluded.series_title,
-       season_number = excluded.season_number,
-       episode_number = excluded.episode_number,
-       episode_title = excluded.episode_title,
-       playback_position_seconds = excluded.playback_position_seconds,
-       total_duration_seconds = excluded.total_duration_seconds,
-       progress_percentage = excluded.progress_percentage,
-       is_completed = excluded.is_completed,
-       last_watched_at = datetime('now'),
-       notes = excluded.notes`;
-
-  // Upsert episode-specific record
-  db.run(stmt, [
-    episodeId,
-    progress.series_id,
-    progress.series_title,
-    progress.season_number,
-    progress.episode_number,
-    progress.episode_title,
-    pos,
-    total,
-    percent,
-    completed,
-    progress.notes || null,
-  ]);
-
-  // Upsert overall series summary record (left off pointer)
-  db.run(stmt, [
-    seriesSummaryId,
-    progress.series_id,
-    progress.series_title,
-    progress.season_number,
-    progress.episode_number,
-    progress.episode_title,
-    pos,
-    total,
-    percent,
-    completed,
-    progress.notes || null,
-  ]);
-
-  // If marked completed, add to watch history log
-  if (completed) {
-    recordWatchHistoryInDb({
-      series_id: progress.series_id,
-      media_type: 'series',
-      title: progress.series_title,
-      season_number: progress.season_number,
-      episode_number: progress.episode_number,
-      episode_title: progress.episode_title,
-      playback_position_seconds: pos,
-      duration_seconds: total,
-      progress_percentage: percent,
-      is_completed: 1,
-    }).catch((e) => console.warn('Failed recording completed history:', e));
-  }
-
-  persistDbToDisk();
-}
-
-// ==========================================
-// WATCH HISTORY LOG OPERATIONS
-// ==========================================
-
-export interface WatchHistoryDbRecord {
-  id: string;
-  media_id?: string;
-  series_id?: string;
-  media_type: 'movie' | 'series' | 'album';
-  title: string;
-  season_number?: number;
-  episode_number?: number;
-  episode_title?: string;
-  poster_url?: string;
-  duration_seconds?: number;
-  playback_position_seconds?: number;
-  progress_percentage?: number;
-  is_completed?: number;
-  watched_at: string;
-}
-
-export async function getWatchHistoryFromDb(options?: {
-  limit?: number;
-  mediaType?: string;
-  search?: string;
-}): Promise<WatchHistoryDbRecord[]> {
-  const db = await getDatabase();
-  const limit = options?.limit || 100;
-  let query = `SELECT * FROM watch_history_log`;
-  const conditions: string[] = [];
-  const params: any[] = [];
-
-  if (options?.mediaType && options.mediaType !== 'all') {
-    conditions.push(`media_type = ?`);
-    params.push(options.mediaType);
-  }
-
-  if (options?.search && options.search.trim().length > 0) {
-    conditions.push(`(title LIKE ? OR episode_title LIKE ?)`);
-    const term = `%${options.search.trim()}%`;
-    params.push(term, term);
-  }
-
-  if (conditions.length > 0) {
-    query += ` WHERE ` + conditions.join(' AND ');
-  }
-
-  query += ` ORDER BY watched_at DESC LIMIT ?`;
-  params.push(limit);
-
-  const res = db.exec(query, params);
-  if (res.length === 0) return [];
-
-  const columns = res[0].columns;
-  return res[0].values.map((row) => {
-    const item: any = {};
-    columns.forEach((col, idx) => {
-      item[col] = row[idx];
-    });
-    return item as WatchHistoryDbRecord;
-  });
-}
-
-export async function recordWatchHistoryInDb(item: {
-  id?: string;
-  media_id?: string;
-  series_id?: string;
-  media_type?: 'movie' | 'series' | 'album';
-  title: string;
-  season_number?: number;
-  episode_number?: number;
-  episode_title?: string;
-  poster_url?: string;
-  duration_seconds?: number;
-  playback_position_seconds?: number;
-  progress_percentage?: number;
-  is_completed?: number | boolean;
-}): Promise<WatchHistoryDbRecord> {
-  const db = await getDatabase();
-  const historyId = item.id || `hist-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
-  const mediaType = item.media_type || (item.series_id || item.season_number ? 'series' : 'movie');
-  const pos = Math.max(0, Math.floor(item.playback_position_seconds || 0));
-  const dur = Math.max(0, Math.floor(item.duration_seconds || 0));
-  const pct =
-    item.progress_percentage !== undefined
-      ? Number(item.progress_percentage)
-      : dur > 0
-      ? Number(((pos / dur) * 100).toFixed(1))
-      : 0;
-  const completed = item.is_completed ? 1 : pct >= 90 ? 1 : 0;
-
-  // If a recent entry for this exact movie/episode exists in the last 60 minutes, update it rather than creating a duplicate
-  const checkSql = item.series_id && item.season_number && item.episode_number
-    ? `SELECT id FROM watch_history_log WHERE series_id = ? AND season_number = ? AND episode_number = ? ORDER BY watched_at DESC LIMIT 1`
-    : item.media_id
-    ? `SELECT id FROM watch_history_log WHERE media_id = ? ORDER BY watched_at DESC LIMIT 1`
-    : `SELECT id FROM watch_history_log WHERE title = ? ORDER BY watched_at DESC LIMIT 1`;
-
-  const checkParams = item.series_id && item.season_number && item.episode_number
-    ? [item.series_id, item.season_number, item.episode_number]
-    : item.media_id
-    ? [item.media_id]
-    : [item.title];
-
-  const checkRes = db.exec(checkSql, checkParams);
-  const existingId = checkRes.length > 0 && checkRes[0].values.length > 0 ? (checkRes[0].values[0][0] as string) : null;
-
-  if (existingId) {
-    db.run(
-      `UPDATE watch_history_log
-       SET playback_position_seconds = ?,
-           duration_seconds = ?,
-           progress_percentage = ?,
-           is_completed = ?,
-           poster_url = COALESCE(?, poster_url),
-           watched_at = datetime('now')
-       WHERE id = ?`,
-      [pos, dur, pct, completed, item.poster_url || null, existingId]
-    );
-  } else {
-    db.run(
-      `INSERT INTO watch_history_log (
-        id, media_id, series_id, media_type, title, season_number, episode_number,
-        episode_title, poster_url, duration_seconds, playback_position_seconds,
-        progress_percentage, is_completed, watched_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))`,
-      [
-        historyId,
-        item.media_id || null,
-        item.series_id || null,
-        mediaType,
-        item.title,
-        item.season_number || null,
-        item.episode_number || null,
-        item.episode_title || null,
-        item.poster_url || null,
-        dur,
-        pos,
-        pct,
-        completed,
-      ]
-    );
-  }
-
-  persistDbToDisk();
-
-  return {
-    id: existingId || historyId,
-    media_id: item.media_id,
-    series_id: item.series_id,
-    media_type: mediaType,
-    title: item.title,
-    season_number: item.season_number,
-    episode_number: item.episode_number,
-    episode_title: item.episode_title,
-    poster_url: item.poster_url,
-    duration_seconds: dur,
-    playback_position_seconds: pos,
-    progress_percentage: pct,
-    is_completed: completed,
-    watched_at: new Date().toISOString(),
-  };
-}
-
-export async function deleteWatchHistoryItemFromDb(id: string): Promise<boolean> {
-  const db = await getDatabase();
-  db.run(`DELETE FROM watch_history_log WHERE id = ?`, [id]);
-  persistDbToDisk();
-  return true;
-}
-
-export async function clearWatchHistoryFromDb(): Promise<void> {
-  const db = await getDatabase();
-  db.run(`DELETE FROM watch_history_log`);
-  persistDbToDisk();
-}
-
-export async function getWatchHistoryStats(): Promise<{
-  totalWatched: number;
-  moviesWatched: number;
-  seriesEpisodesWatched: number;
-  albumsPlayed: number;
-  completedCount: number;
-  totalSecondsWatched: number;
-  totalHoursWatched: number;
-}> {
-  const db = await getDatabase();
-  const res = db.exec(`
-    SELECT
-      COUNT(*) as total,
-      SUM(CASE WHEN media_type = 'movie' THEN 1 ELSE 0 END) as movies,
-      SUM(CASE WHEN media_type = 'series' THEN 1 ELSE 0 END) as series,
-      SUM(CASE WHEN media_type = 'album' THEN 1 ELSE 0 END) as albums,
-      SUM(CASE WHEN is_completed = 1 THEN 1 ELSE 0 END) as completed,
-      COALESCE(SUM(playback_position_seconds), 0) as total_seconds
-    FROM watch_history_log
-  `);
-
-  if (res.length === 0 || res[0].values.length === 0) {
-    return {
-      totalWatched: 0,
-      moviesWatched: 0,
-      seriesEpisodesWatched: 0,
-      albumsPlayed: 0,
-      completedCount: 0,
-      totalSecondsWatched: 0,
-      totalHoursWatched: 0,
-    };
-  }
-
-  const row = res[0].values[0];
-  const total = Number(row[0] || 0);
-  const movies = Number(row[1] || 0);
-  const series = Number(row[2] || 0);
-  const albums = Number(row[3] || 0);
-  const completed = Number(row[4] || 0);
-  const totalSecs = Number(row[5] || 0);
-
-  return {
-    totalWatched: total,
-    moviesWatched: movies,
-    seriesEpisodesWatched: series,
-    albumsPlayed: albums,
-    completedCount: completed,
-    totalSecondsWatched: totalSecs,
-    totalHoursWatched: Number((totalSecs / 3600).toFixed(1)),
-  };
-}
+export const {
+  getAllWatchProgress,
+  getSeriesProgress,
+  getAllProgressForSeries,
+  updateWatchProgressInDb,
+  getWatchHistoryFromDb,
+  recordWatchHistoryInDb,
+  deleteWatchHistoryItemFromDb,
+  clearWatchHistoryFromDb,
+  getWatchHistoryStats,
+} = historyRepo;
 
 // SQL read-only guard extracted to ./db/sqlGuard.ts
 
@@ -2093,7 +1259,9 @@ export function getPersistentStorageInfo() {
       stateSizeBytes = st.size;
       stateModifiedAt = st.mtime.toISOString();
     }
-  } catch {}
+  } catch (err) {
+    console.warn('[Storage] Failed reading DB or vault state file stats:', err);
+  }
 
   return {
     dataDir: DATA_DIR,
@@ -2456,7 +1624,7 @@ export async function hardResetAndDeleteDatabaseFiles(): Promise<{
       console.warn('Error closing SQLite DB instance:', e);
     }
     dbInstance = null;
-    cachedMediaIndexes = null;
+    mediaRepo.resetMediaIndexCache();
     lastPlaybackSettingsCache.clear();
   }
 
@@ -2938,10 +2106,14 @@ export async function runVaultIntegrityCheck(options?: {
     let excludedIds: string[] = [];
     try {
       itemIds = JSON.parse(String(row[2] || '[]'));
-    } catch {}
+    } catch (err) {
+      console.warn('[Integrity] Failed parsing item_ids_json for collection', colId, err);
+    }
     try {
       excludedIds = JSON.parse(String(row[3] || '[]'));
-    } catch {}
+    } catch (err) {
+      console.warn('[Integrity] Failed parsing excluded_item_ids_json for collection', colId, err);
+    }
 
     const danglingItems = (Array.isArray(itemIds) ? itemIds : []).filter((mid) => !mediaIdSet.has(String(mid)));
     const danglingExcluded = (Array.isArray(excludedIds) ? excludedIds : []).filter((mid) => !mediaIdSet.has(String(mid)));
@@ -3100,7 +2272,9 @@ export async function cleanVaultIntegrityIssues(options: {
               );
             }
             nextRawStr = JSON.stringify(parsed);
-          } catch {}
+          } catch (err) {
+            console.warn('[Integrity] Failed parsing raw_data during stale blob cleanup for', item.id, err);
+          }
         }
         db.run(`UPDATE media_items SET file_path = ?, raw_data = ?, updated_at = datetime('now') WHERE id = ?`, [
           filePath || null,
@@ -3143,8 +2317,12 @@ export async function cleanVaultIntegrityIssues(options: {
         if (colRes.length > 0 && colRes[0].values[0]) {
           let itemIds: string[] = [];
           let excludedIds: string[] = [];
-          try { itemIds = JSON.parse(String(colRes[0].values[0][0] || '[]')); } catch {}
-          try { excludedIds = JSON.parse(String(colRes[0].values[0][1] || '[]')); } catch {}
+          try { itemIds = JSON.parse(String(colRes[0].values[0][0] || '[]')); } catch (err) {
+            console.warn('[Integrity] Failed parsing collection item_ids_json during cleanup:', err);
+          }
+          try { excludedIds = JSON.parse(String(colRes[0].values[0][1] || '[]')); } catch (err) {
+            console.warn('[Integrity] Failed parsing collection excluded_item_ids_json during cleanup:', err);
+          }
           const filteredItems = itemIds.filter((id) => validMediaIds.has(String(id)));
           const filteredExcluded = excludedIds.filter((id) => validMediaIds.has(String(id)));
           prunedCollectionRefs += (itemIds.length - filteredItems.length) + (excludedIds.length - filteredExcluded.length);

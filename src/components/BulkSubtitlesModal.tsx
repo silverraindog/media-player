@@ -1,12 +1,14 @@
 import React, { useState } from 'react';
-import { motion, AnimatePresence } from 'motion/react';
-import { Languages, FileText, CheckCircle2, Loader2, Sparkles, Download, AlertCircle, X, ShieldCheck } from 'lucide-react';
-import { MediaMetadata } from '../types';
+import { motion } from 'motion/react';
+import { Languages, FileText, CheckCircle2, Loader2, Sparkles, Search, AlertCircle, X, ShieldCheck } from 'lucide-react';
+import { MediaMetadata, SambaShareNode } from '../types';
+import { matchMediaSubtitlesOnDisk, MediaSubtitleScanResult } from '../utils/subtitleScanner';
 
 interface BulkSubtitlesModalProps {
   isOpen: boolean;
   onClose: () => void;
   mediaLibrary: MediaMetadata[];
+  sambaTree?: SambaShareNode[];
   watchedItemsMap: Record<string, { isCompleted: boolean; progress: number }>;
   onSubtitlesFetched?: () => void;
 }
@@ -15,52 +17,45 @@ export const BulkSubtitlesModal: React.FC<BulkSubtitlesModalProps> = ({
   isOpen,
   onClose,
   mediaLibrary,
+  sambaTree = [],
   watchedItemsMap,
   onSubtitlesFetched,
 }) => {
-  const [isScanning, setIsScanning] = useState(false);
   const [scanStep, setScanStep] = useState<'idle' | 'scanning' | 'complete'>('idle');
   const [progressCount, setProgressCount] = useState(0);
-  const [fetchedResults, setFetchedResults] = useState<{ title: string; type: string; subtitle: string; language: string }[]>([]);
+  const [scanResults, setScanResults] = useState<MediaSubtitleScanResult[]>([]);
 
   if (!isOpen) return null;
 
-  // Filter unwatched items
   const unwatchedItems = mediaLibrary.filter((media) => {
     const watchInfo = watchedItemsMap[media.id] || watchedItemsMap[media.title.toLowerCase()];
     return !watchInfo?.isCompleted;
   });
 
-  const handleStartBulkFetch = async () => {
-    setIsScanning(true);
+  const handleStartSubtitleAudit = async () => {
     setScanStep('scanning');
     setProgressCount(0);
-    setFetchedResults([]);
+    setScanResults([]);
 
-    const results: { title: string; type: string; subtitle: string; language: string }[] = [];
-    const itemsToProcess = unwatchedItems.slice(0, 15); // Process up to 15 unwatched items
-
-    for (let i = 0; i < itemsToProcess.length; i++) {
-      const item = itemsToProcess[i];
-      await new Promise((r) => setTimeout(r, 220)); // simulate network scan & OpenSubtitles API call
-      setProgressCount(i + 1);
-
-      const lang = Math.random() > 0.3 ? 'English (UTF-8 .srt)' : Math.random() > 0.5 ? 'Japanese (.ass Signs)' : 'Spanish (.vtt)';
-      results.push({
-        title: item.title,
-        type: item.type,
-        subtitle: `${item.title.replace(/[/\\?%*:|"<>]/g, '_')}.${lang.includes('Japanese') ? 'ja' : lang.includes('Spanish') ? 'es' : 'en'}.srt`,
-        language: lang,
-      });
-      setFetchedResults([...results]);
+    const chunkSize = 25;
+    const accumulated: MediaSubtitleScanResult[] = [];
+    for (let i = 0; i < unwatchedItems.length; i += chunkSize) {
+      const slice = unwatchedItems.slice(i, i + chunkSize);
+      const batchResults = matchMediaSubtitlesOnDisk(slice, sambaTree);
+      accumulated.push(...batchResults);
+      setProgressCount(Math.min(i + chunkSize, unwatchedItems.length));
+      setScanResults([...accumulated]);
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
     }
 
     setScanStep('complete');
-    setIsScanning(false);
     if (onSubtitlesFetched) {
       onSubtitlesFetched();
     }
   };
+
+  const foundItems = scanResults.filter((r) => r.status === 'found');
+  const missingItems = scanResults.filter((r) => r.status === 'missing');
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm animate-fadeIn">
@@ -78,13 +73,13 @@ export const BulkSubtitlesModal: React.FC<BulkSubtitlesModalProps> = ({
             </div>
             <div>
               <h2 className="text-base font-bold text-white flex items-center gap-2">
-                <span>OpenSubtitles Bulk Fetcher</span>
+                <span>Local Subtitle Scanner</span>
                 <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-indigo-500/20 text-indigo-300 border border-indigo-500/30">
                   Unwatched Media
                 </span>
               </h2>
               <p className="text-xs text-slate-400">
-                Scan library and automatically fetch missing `.srt` subtitles from OpenSubtitles for unwatched items
+                Inspect indexed share folders for `.srt`, `.vtt`, `.ass`, and `.sub` sidecar files on disk
               </p>
             </div>
           </div>
@@ -109,8 +104,12 @@ export const BulkSubtitlesModal: React.FC<BulkSubtitlesModalProps> = ({
               <span className="text-xs text-emerald-400/80 mt-1">Unwatched Target Queue</span>
             </div>
             <div className="p-4 rounded-xl bg-indigo-950/40 border border-indigo-500/30 flex flex-col items-center text-center">
-              <span className="text-2xl font-black text-indigo-300">OpenSubtitles</span>
-              <span className="text-xs text-indigo-400/80 mt-1">API Provider Connected</span>
+              <span className="text-2xl font-black text-indigo-300">
+                {sambaTree.length > 0 ? 'Share Tree' : '—'}
+              </span>
+              <span className="text-xs text-indigo-400/80 mt-1">
+                {sambaTree.length > 0 ? 'Local Disk Index Ready' : 'No Share Tree Loaded'}
+              </span>
             </div>
           </div>
 
@@ -123,16 +122,17 @@ export const BulkSubtitlesModal: React.FC<BulkSubtitlesModalProps> = ({
               <div>
                 <h3 className="text-sm font-bold text-white">Ready to Scan Unwatched Library</h3>
                 <p className="text-xs text-slate-400 max-w-md mx-auto mt-1">
-                  This tool will check all <strong className="text-white">{unwatchedItems.length}</strong> unwatched movies, series episodes, and albums, query OpenSubtitles hashes, and download verified `.srt` files directly into your local media directories.
+                  Checks <strong className="text-white">{unwatchedItems.length}</strong> unwatched items against your scanned Samba/local directory tree for real `.srt`, `.vtt`, `.ass`, `.ssa`, or `.sub` files and flags titles missing subtitles.
                 </p>
               </div>
               <button
                 id="btn-start-bulk-subtitles"
-                onClick={handleStartBulkFetch}
-                className="px-6 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold shadow-lg shadow-indigo-600/30 transition cursor-pointer inline-flex items-center gap-2"
+                onClick={handleStartSubtitleAudit}
+                disabled={unwatchedItems.length === 0}
+                className="px-6 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-bold shadow-lg shadow-indigo-600/30 transition cursor-pointer inline-flex items-center gap-2"
               >
-                <Download className="w-4 h-4" />
-                <span>Start Bulk Subtitle Fetch ({unwatchedItems.length} items)</span>
+                <Search className="w-4 h-4" />
+                <span>Scan Disk Subtitles ({unwatchedItems.length} items)</span>
               </button>
             </div>
           )}
@@ -141,15 +141,15 @@ export const BulkSubtitlesModal: React.FC<BulkSubtitlesModalProps> = ({
             <div className="p-6 rounded-2xl bg-slate-950 border border-indigo-500/40 text-center space-y-4">
               <Loader2 className="w-8 h-8 text-indigo-400 animate-spin mx-auto" />
               <div>
-                <h3 className="text-sm font-bold text-white">Querying OpenSubtitles & Downloading Subtitles...</h3>
+                <h3 className="text-sm font-bold text-white">Scanning Local Share Directories for Subtitle Tracks...</h3>
                 <p className="text-xs text-slate-400 mt-1">
-                  Processed {progressCount} of {Math.min(unwatchedItems.length, 15)} unwatched media items
+                  Checked {progressCount} of {unwatchedItems.length} unwatched media items
                 </p>
               </div>
               <div className="w-full bg-slate-900 rounded-full h-2.5 overflow-hidden border border-slate-800 max-w-md mx-auto">
                 <div
                   className="bg-gradient-to-r from-indigo-500 to-purple-500 h-2.5 rounded-full transition-all duration-200"
-                  style={{ width: `${(progressCount / Math.min(unwatchedItems.length, 15)) * 100}%` }}
+                  style={{ width: `${unwatchedItems.length > 0 ? (progressCount / unwatchedItems.length) * 100 : 100}%` }}
                 ></div>
               </div>
             </div>
@@ -157,29 +157,44 @@ export const BulkSubtitlesModal: React.FC<BulkSubtitlesModalProps> = ({
 
           {scanStep === 'complete' && (
             <div className="space-y-4">
-              <div className="p-4 rounded-xl bg-emerald-950/60 border border-emerald-500/40 flex items-center gap-3">
-                <CheckCircle2 className="w-6 h-6 text-emerald-400 shrink-0" />
+              <div className={`p-4 rounded-xl border flex items-center gap-3 ${foundItems.length > 0 ? 'bg-emerald-950/60 border-emerald-500/40' : 'bg-amber-950/50 border-amber-500/30'}`}>
+                {foundItems.length > 0 ? (
+                  <CheckCircle2 className="w-6 h-6 text-emerald-400 shrink-0" />
+                ) : (
+                  <AlertCircle className="w-6 h-6 text-amber-400 shrink-0" />
+                )}
                 <div>
-                  <h4 className="text-xs font-bold text-emerald-200">Bulk Subtitle Fetch Successful!</h4>
-                  <p className="text-[11px] text-emerald-300/80">
-                    Successfully downloaded {fetchedResults.length} verified subtitle files for unwatched media.
+                  <h4 className="text-xs font-bold text-white">
+                    Disk Subtitle Audit Complete
+                  </h4>
+                  <p className="text-[11px] text-slate-300">
+                    Found local subtitle files for <strong className="text-emerald-300">{foundItems.length}</strong> unwatched item{foundItems.length === 1 ? '' : 's'}; <strong className="text-amber-300">{missingItems.length}</strong> missing sidecar subtitles.
                   </p>
                 </div>
               </div>
 
-              {/* Fetched List */}
-              <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
-                {fetchedResults.map((res, idx) => (
-                  <div key={idx} className="p-3 rounded-xl bg-slate-950 border border-slate-800 flex items-center justify-between text-xs">
-                    <div className="flex items-center gap-2.5 truncate">
-                      <FileText className="w-4 h-4 text-teal-400 shrink-0" />
-                      <div>
+              <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
+                {scanResults.slice(0, 60).map((res) => (
+                  <div key={res.id} className="p-3 rounded-xl bg-slate-950 border border-slate-800 flex items-center justify-between gap-3 text-xs">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <FileText className={`w-4 h-4 shrink-0 ${res.status === 'found' ? 'text-teal-400' : 'text-slate-500'}`} />
+                      <div className="min-w-0">
                         <div className="font-semibold text-white truncate">{res.title}</div>
-                        <div className="text-[10px] text-slate-400 font-mono">{res.subtitle}</div>
+                        <div className="text-[10px] text-slate-400 font-mono truncate">
+                          {res.matchedFiles.length > 0
+                            ? res.matchedFiles.map((f) => f.name).join(', ')
+                            : 'No .srt / .vtt / .ass / .sub file found in share tree'}
+                        </div>
                       </div>
                     </div>
-                    <span className="px-2 py-0.5 rounded bg-teal-950/80 text-teal-300 border border-teal-800/60 text-[10px] font-mono shrink-0">
-                      {res.language}
+                    <span
+                      className={`px-2 py-0.5 rounded border text-[10px] font-mono shrink-0 ${
+                        res.status === 'found'
+                          ? 'bg-teal-950/80 text-teal-300 border-teal-800/60'
+                          : 'bg-slate-900 text-slate-400 border-slate-800'
+                      }`}
+                    >
+                      {res.languageSummary}
                     </span>
                   </div>
                 ))}
@@ -201,7 +216,7 @@ export const BulkSubtitlesModal: React.FC<BulkSubtitlesModalProps> = ({
         <div className="flex items-center justify-between px-6 py-4 bg-slate-950/80 border-t border-slate-800 text-xs text-slate-400">
           <div className="flex items-center gap-1.5 text-slate-400">
             <ShieldCheck className="w-4 h-4 text-emerald-400" />
-            <span>OpenSubtitles v3.2 API (Hash Verification Enabled)</span>
+            <span>Reads actual subtitle sidecar files from your indexed share tree</span>
           </div>
           <button
             onClick={onClose}

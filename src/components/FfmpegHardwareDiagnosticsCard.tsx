@@ -57,7 +57,9 @@ export const FfmpegHardwareDiagnosticsCard: React.FC = () => {
                 executedCmd = cmdName;
                 break;
               }
-            } catch {}
+            } catch (err) {
+              console.warn(`[FfmpegDiagnostics] Probe failed for "${cmdName}":`, err);
+            }
           }
           if (output && (output.code === 0 || output.stdout)) {
             const firstLine = output.stdout.split('\n')[0] || 'FFmpeg system binary';

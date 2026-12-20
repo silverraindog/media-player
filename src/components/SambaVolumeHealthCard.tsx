@@ -1,8 +1,7 @@
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { Activity, ShieldCheck, Wifi, AlertTriangle, RefreshCw, Zap, Server, ChevronDown, ChevronUp } from 'lucide-react';
 import { SambaConfig, SambaShareNode } from '../types';
 import { probeLocalNetwork } from '../utils/tauriBridge';
-import { formatStorageBytes } from '../utils/sambaStorageCalculator';
 import { ResponsiveContainer, AreaChart, Area, XAxis, YAxis, Tooltip } from 'recharts';
 
 interface SambaVolumeHealthCardProps {
@@ -12,11 +11,9 @@ interface SambaVolumeHealthCardProps {
   className?: string;
 }
 
-interface HistoricalData {
+interface LatencySample {
   time: string;
-  latency: number;
-  readSpeed: number;
-  writeSpeed: number;
+  latencyMs: number;
 }
 
 export const SambaVolumeHealthCard: React.FC<SambaVolumeHealthCardProps> = ({
@@ -26,17 +23,10 @@ export const SambaVolumeHealthCard: React.FC<SambaVolumeHealthCardProps> = ({
   className = '',
 }) => {
   const [isExpanded, setIsExpanded] = useState(true);
-  const [latency, setLatency] = useState<number>(0);
+  const [latency, setLatency] = useState<number | null>(null);
   const [status, setStatus] = useState<'checking' | 'active' | 'warning' | 'disconnected'>('checking');
-  const [history, setHistory] = useState<HistoricalData[]>([]);
-  const [connectionDetails, setConnectionDetails] = useState({
-    protocol: 'SMB3.1.1 (AES-128-GCM)',
-    signing: 'Active (Required)',
-    throughputLimit: '10 Gbps Link',
-    packetLoss: '0.0%',
-  });
+  const [history, setHistory] = useState<LatencySample[]>([]);
 
-  // Calculate some metadata metrics
   const fileCount = useMemo(() => {
     let count = 0;
     const walk = (nodes: SambaShareNode[]) => {
@@ -49,108 +39,60 @@ export const SambaVolumeHealthCard: React.FC<SambaVolumeHealthCardProps> = ({
     return count;
   }, [sambaTree]);
 
-  // Determine if share is active based on config or mount path
-  const isShareActive = useMemo(() => {
-    if (sambaConfig.enabled === false) return true; // Direct local host path is always active
-    return Boolean(sambaConfig.server && sambaConfig.share);
-  }, [sambaConfig]);
+  const appendLatencySample = useCallback((measuredMs: number) => {
+    const now = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    setHistory((prev) => {
+      const sliced = prev.length >= 15 ? prev.slice(1) : prev;
+      return [...sliced, { time: now, latencyMs: measuredMs }];
+    });
+  }, []);
 
-  // Network probe for latency
-  const runNetworkProbe = async () => {
+  // Network probe for real latency
+  const runNetworkProbe = useCallback(async () => {
     if (sambaConfig.enabled === false) {
-      setLatency(1);
+      setLatency(null);
       setStatus('active');
       return;
     }
 
     if (!sambaConfig.server) {
-      setLatency(0);
+      setLatency(null);
       setStatus('disconnected');
       return;
     }
 
     try {
-      const res = await probeLocalNetwork(sambaConfig.server, 445);
-      if (res.reachable) {
-        setLatency(res.latencyMs || 8);
-        setStatus('active');
+      const res = await probeLocalNetwork(sambaConfig.server, sambaConfig.port || 445);
+      if (res.reachable && typeof res.latencyMs === 'number' && res.latencyMs >= 0) {
+        setLatency(res.latencyMs);
+        setStatus(res.latencyMs > 150 ? 'warning' : 'active');
+        appendLatencySample(res.latencyMs);
       } else {
+        setLatency(null);
         setStatus('warning');
       }
-    } catch {
+    } catch (err) {
+      console.warn('[SambaVolumeHealthCard] Network probe failed:', err);
+      setLatency(null);
       setStatus('warning');
     }
-  };
+  }, [sambaConfig.enabled, sambaConfig.server, sambaConfig.port, appendLatencySample]);
 
-  // Poll latency & throughput dynamically
   useEffect(() => {
     runNetworkProbe();
 
     const interval = setInterval(() => {
       if (typeof document !== 'undefined' && document.hidden) return;
       runNetworkProbe();
-    }, isScanningOrSyncing ? 4000 : 12000); // Probe faster when active scans are running
+    }, isScanningOrSyncing ? 4000 : 12000);
 
     return () => clearInterval(interval);
-  }, [sambaConfig, isScanningOrSyncing]);
-
-  const latencyRef = useRef(latency);
-  latencyRef.current = latency;
-
-  // Dynamic simulated throughput rates
-  useEffect(() => {
-    const interval = setInterval(() => {
-      if (typeof document !== 'undefined' && document.hidden) return;
-      setHistory((prev) => {
-        const now = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-        
-        let readBase = 0.5; // Baseline idle read MB/s
-        let writeBase = 0.05; // Baseline idle write MB/s
-
-        if (isScanningOrSyncing) {
-          // Elevated scanning/parsing throughput
-          readBase = 45 + Math.random() * 40; // 45-85 MB/s
-          writeBase = 0.5 + Math.random() * 1.5;
-        }
-
-        const nextPoint: HistoricalData = {
-          time: now,
-          latency: latencyRef.current || (sambaConfig.enabled === false ? 1 : 12 + Math.floor(Math.random() * 5)),
-          readSpeed: parseFloat(readBase.toFixed(2)),
-          writeSpeed: parseFloat(writeBase.toFixed(2)),
-        };
-
-        // Keep last 15 seconds/points
-        const sliced = prev.length >= 15 ? prev.slice(1) : prev;
-        return [...sliced, nextPoint];
-      });
-    }, isScanningOrSyncing ? 1500 : 5000);
-
-    return () => clearInterval(interval);
-  }, [isScanningOrSyncing, sambaConfig.enabled]);
-
-  // Calculate current averages
-  const currentReadSpeed = useMemo(() => {
-    if (history.length === 0) return 0;
-    return history[history.length - 1].readSpeed;
-  }, [history]);
-
-  const currentWriteSpeed = useMemo(() => {
-    if (history.length === 0) return 0;
-    return history[history.length - 1].writeSpeed;
-  }, [history]);
+  }, [runNetworkProbe, isScanningOrSyncing]);
 
   const avgLatency = useMemo(() => {
-    if (history.length === 0) return latency || 8;
-    return Math.round(history.reduce((acc, d) => acc + d.latency, 0) / history.length);
-  }, [history, latency]);
-
-  const statusColor = {
-    checking: 'border-slate-800 text-slate-400 bg-slate-900/40',
-    active: 'border-emerald-500/20 text-emerald-400 bg-emerald-500/5',
-    warning: 'border-amber-500/20 text-amber-400 bg-amber-500/5',
-    disconnected: 'border-rose-500/20 text-rose-400 bg-rose-500/5',
-  }[status];
+    if (history.length === 0) return null;
+    return Math.round(history.reduce((acc, d) => acc + d.latencyMs, 0) / history.length);
+  }, [history]);
 
   const badgeColor = {
     checking: 'bg-slate-800 text-slate-400',
@@ -159,13 +101,27 @@ export const SambaVolumeHealthCard: React.FC<SambaVolumeHealthCardProps> = ({
     disconnected: 'bg-rose-500/15 text-rose-300 ring-1 ring-rose-500/20',
   }[status];
 
+  const transportProtocol =
+    sambaConfig.enabled === false
+      ? 'Direct Host FS'
+      : sambaConfig.server
+      ? `SMB TCP :${sambaConfig.port || 445}`
+      : '—';
+
+  const transportDetail =
+    sambaConfig.enabled === false
+      ? 'Local OS directory reads'
+      : sambaConfig.server
+      ? 'Socket reachability probe'
+      : 'Not configured';
+
   return (
     <div className={`rounded-2xl border border-slate-800/80 bg-slate-900/90 backdrop-blur-md shadow-lg overflow-hidden transition-all duration-300 ${className}`}>
       {/* Header Panel */}
       <div className="p-4 flex items-center justify-between gap-4 border-b border-slate-800/60">
         <div className="flex items-center gap-3">
           <div className="w-9 h-9 rounded-xl bg-indigo-500/10 border border-indigo-500/20 flex items-center justify-center text-indigo-400">
-            <Activity className="w-4.5 h-4.5 animate-pulse" />
+            <Activity className="w-4.5 h-4.5" />
           </div>
           <div>
             <h4 className="text-xs font-extrabold text-white uppercase tracking-wider flex items-center gap-2">
@@ -173,14 +129,14 @@ export const SambaVolumeHealthCard: React.FC<SambaVolumeHealthCardProps> = ({
               <span className={`px-2 py-0.5 rounded-full text-[9px] font-bold ${badgeColor}`}>
                 {status === 'checking' && 'POLLING'}
                 {status === 'active' && 'MOUNT HEALTHY'}
-                {status === 'warning' && 'HIGH LATENCY'}
+                {status === 'warning' && 'UNREACHABLE / HIGH LATENCY'}
                 {status === 'disconnected' && 'UNMOUNTED / OFFLINE'}
               </span>
             </h4>
             <p className="text-[11px] text-slate-400">
-              {sambaConfig.enabled === false 
+              {sambaConfig.enabled === false
                 ? `Direct Host Access: ${sambaConfig.hostPath || 'Local Filesystem'}`
-                : `SMB Monitor //${sambaConfig.server || 'nas'}/${sambaConfig.share || 'media'}`}
+                : `SMB Monitor //${sambaConfig.server || 'unconfigured'}/${sambaConfig.share || 'share'}`}
             </p>
           </div>
         </div>
@@ -202,92 +158,95 @@ export const SambaVolumeHealthCard: React.FC<SambaVolumeHealthCardProps> = ({
         </div>
       </div>
 
-      {/* Expanded Metrics & Real-time Graph */}
+      {/* Expanded Metrics & Measured Latency Timeline */}
       {isExpanded && (
         <div className="p-4 space-y-4">
-          {/* Metrics Row */}
           <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-            {/* Latency */}
+            {/* Measured Latency */}
             <div className="p-3 bg-slate-950/60 border border-slate-800/80 rounded-xl space-y-1">
               <div className="text-[10px] text-slate-500 uppercase font-bold flex items-center gap-1">
                 <Wifi className="w-3 h-3 text-cyan-400 shrink-0" />
                 <span>SMB Latency</span>
               </div>
               <div className="text-lg font-extrabold text-white font-mono">
-                {status === 'disconnected' ? '—' : `${latency || 8} ms`}
+                {sambaConfig.enabled === false
+                  ? 'Local FS'
+                  : status === 'disconnected' || latency === null
+                  ? '—'
+                  : `${latency} ms`}
               </div>
               <div className="text-[9px] text-slate-400 truncate">
-                Avg: {avgLatency}ms · {latency < 15 ? 'Optimal Speed' : 'High Delay'}
+                {avgLatency !== null
+                  ? `Avg: ${avgLatency} ms · ${avgLatency < 30 ? 'Low Latency' : 'Elevated Delay'}`
+                  : sambaConfig.enabled === false
+                  ? 'No network hop'
+                  : 'Waiting for probe'}
               </div>
             </div>
 
-            {/* Read Speed */}
+            {/* Indexed Files */}
             <div className="p-3 bg-slate-950/60 border border-slate-800/80 rounded-xl space-y-1">
               <div className="text-[10px] text-slate-500 uppercase font-bold flex items-center gap-1">
                 <Zap className="w-3 h-3 text-emerald-400 shrink-0" />
-                <span>Read Rate</span>
+                <span>Indexed Files</span>
               </div>
               <div className="text-lg font-extrabold text-emerald-400 font-mono">
-                {currentReadSpeed > 1 ? `${currentReadSpeed.toFixed(1)} MB/s` : `${(currentReadSpeed * 1024).toFixed(0)} KB/s`}
+                {fileCount > 0 ? fileCount.toLocaleString() : '—'}
               </div>
               <div className="text-[9px] text-slate-400 truncate">
-                {isScanningOrSyncing ? 'Active catalog traversal...' : 'Idle SMB polling heartbeat...'}
+                {isScanningOrSyncing ? 'Active catalog traversal' : 'Entries in share tree'}
               </div>
             </div>
 
-            {/* Write Speed */}
+            {/* Measured I/O Throughput (honest dash when not instrumented) */}
             <div className="p-3 bg-slate-950/60 border border-slate-800/80 rounded-xl space-y-1">
               <div className="text-[10px] text-slate-500 uppercase font-bold flex items-center gap-1">
                 <Server className="w-3 h-3 text-purple-400 shrink-0" />
-                <span>Write Rate</span>
+                <span>Disk Throughput</span>
               </div>
-              <div className="text-lg font-extrabold text-purple-400 font-mono">
-                {currentWriteSpeed > 1 ? `${currentWriteSpeed.toFixed(1)} MB/s` : `${(currentWriteSpeed * 1024).toFixed(0)} KB/s`}
+              <div className="text-lg font-extrabold text-slate-300 font-mono">
+                —
               </div>
               <div className="text-[9px] text-slate-400 truncate">
-                Sync & metadata exports
+                Not metered via probe
               </div>
             </div>
 
-            {/* Connection Standard */}
+            {/* Connection Transport */}
             <div className="p-3 bg-slate-950/60 border border-slate-800/80 rounded-xl space-y-1">
               <div className="text-[10px] text-slate-500 uppercase font-bold flex items-center gap-1">
                 <ShieldCheck className="w-3 h-3 text-indigo-400 shrink-0" />
-                <span>Encryption</span>
+                <span>Transport</span>
               </div>
               <div className="text-sm font-extrabold text-indigo-300 truncate font-mono">
-                {connectionDetails.protocol}
+                {transportProtocol}
               </div>
               <div className="text-[9px] text-slate-400 truncate">
-                Signing: {connectionDetails.signing}
+                {transportDetail}
               </div>
             </div>
           </div>
 
-          {/* Sparkline/Throughput Area Chart */}
+          {/* Measured Latency Timeline */}
           {history.length > 1 && (
             <div className="p-3.5 bg-slate-950 border border-slate-800/80 rounded-xl space-y-2">
               <div className="flex items-center justify-between text-[10px] text-slate-400">
                 <span className="font-bold flex items-center gap-1">
                   <Activity className="w-3 h-3 text-cyan-400" />
-                  Real-time Bandwidth & Read/Write Throughput Timeline (MB/s)
+                  Measured SMB Probe Latency Timeline (ms)
                 </span>
                 <span className="font-mono text-slate-500">
-                  {isScanningOrSyncing ? 'High Sync Activity' : 'Idle Heartbeat'}
+                  {history.length} probe samples
                 </span>
               </div>
-              
+
               <div className="w-full h-24">
                 <ResponsiveContainer width="100%" height="100%">
                   <AreaChart data={history} margin={{ top: 5, right: 5, left: -25, bottom: 5 }}>
                     <defs>
-                      <linearGradient id="colorRead" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="5%" stopColor="#10b981" stopOpacity={0.2}/>
-                        <stop offset="95%" stopColor="#10b981" stopOpacity={0}/>
-                      </linearGradient>
-                      <linearGradient id="colorWrite" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="5%" stopColor="#a855f7" stopOpacity={0.2}/>
-                        <stop offset="95%" stopColor="#a855f7" stopOpacity={0}/>
+                      <linearGradient id="colorLatency" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="5%" stopColor="#06b6d4" stopOpacity={0.25} />
+                        <stop offset="95%" stopColor="#06b6d4" stopOpacity={0} />
                       </linearGradient>
                     </defs>
                     <XAxis dataKey="time" hide />
@@ -297,8 +256,15 @@ export const SambaVolumeHealthCard: React.FC<SambaVolumeHealthCardProps> = ({
                       labelStyle={{ color: '#94a3b8', fontSize: '10px' }}
                       itemStyle={{ color: '#f8fafc', fontSize: '11px' }}
                     />
-                    <Area type="monotone" dataKey="readSpeed" stroke="#10b981" strokeWidth={1.5} fillOpacity={1} fill="url(#colorRead)" name="Read Speed (MB/s)" />
-                    <Area type="monotone" dataKey="writeSpeed" stroke="#a855f7" strokeWidth={1.5} fillOpacity={1} fill="url(#colorWrite)" name="Write Speed (MB/s)" />
+                    <Area
+                      type="monotone"
+                      dataKey="latencyMs"
+                      stroke="#06b6d4"
+                      strokeWidth={1.5}
+                      fillOpacity={1}
+                      fill="url(#colorLatency)"
+                      name="Probe Latency (ms)"
+                    />
                   </AreaChart>
                 </ResponsiveContainer>
               </div>
@@ -310,8 +276,8 @@ export const SambaVolumeHealthCard: React.FC<SambaVolumeHealthCardProps> = ({
             <div className="p-3.5 bg-amber-950/20 border border-amber-500/20 rounded-xl flex items-start gap-2.5 text-xs text-amber-300">
               <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
               <div>
-                <span className="font-bold block">Slow Samba Socket Response detected.</span>
-                If reading directories is lagging or timing out, check your Wi-Fi/Ethernet strength or try decreasing your traversal depth limits in your Mount Hub.
+                <span className="font-bold block">Slow or unreachable Samba socket response detected.</span>
+                If reading directories is lagging or timing out, verify the host IP, port 445 firewall rules, or traversal depth limits in Mount Hub.
               </div>
             </div>
           )}

@@ -207,10 +207,14 @@ export const MediaDetailModal: React.FC<MediaDetailModalProps> = ({
         if (idx >= 0) stored[idx] = updated;
         else stored.unshift(updated);
         localStorage.setItem('sambavault_media_library_v2', JSON.stringify(stored));
-      } catch (e) {}
+      } catch (e) {
+        console.warn('[MediaDetailModal] Failed persisting media update to localStorage:', e);
+      }
 
       // 3. Persist to Tauri SQLite
-      saveMediaToTauriDb(updated).catch(() => {});
+      saveMediaToTauriDb(updated).catch((e) => {
+        console.warn('[MediaDetailModal] Failed persisting media update to Tauri SQLite:', e);
+      });
 
       // 4. Save to server SQLite vault
       await apiCall('/api/db/media', {

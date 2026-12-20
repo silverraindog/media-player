@@ -577,10 +577,14 @@ export const ManualMatchModal: React.FC<ManualMatchModalProps> = ({
         if (idx >= 0) stored[idx] = finalized;
         else stored.unshift(finalized);
         localStorage.setItem('sambavault_media_library_v2', JSON.stringify(stored));
-      } catch (e) {}
+      } catch (e) {
+        console.warn('[ManualMatchModal] Failed persisting match to localStorage:', e);
+      }
 
       // 3. Persist to Tauri SQLite
-      saveMediaToTauriDb(finalized).catch(() => {});
+      saveMediaToTauriDb(finalized).catch((e) => {
+        console.warn('[ManualMatchModal] Failed persisting match to Tauri SQLite:', e);
+      });
 
       // 4. Persist to local SQLite Vault via HTTP API
       await fetch('/api/db/media', {

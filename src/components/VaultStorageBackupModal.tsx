@@ -124,7 +124,9 @@ export const VaultStorageBackupModal: React.FC<VaultStorageBackupModalProps> = (
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ snapshot: parsed }),
           });
-        } catch {}
+        } catch (err) {
+          console.warn('[VaultStorageBackupModal] Backend backup restore sync failed:', err);
+        }
 
         showToast('Vault state restored successfully from backup file!');
         setIsRestoring(false);

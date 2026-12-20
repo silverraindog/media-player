@@ -151,12 +151,20 @@ export const SqliteVault: React.FC<SqliteVaultProps> = ({ onOpenDetails, onRefre
           'sambavault_media_filters',
         ];
         knownKeys.forEach((k) => {
-          try { localStorage.removeItem(k); } catch {}
+          try {
+            localStorage.removeItem(k);
+          } catch (err) {
+            console.warn('[SqliteVault] Failed removing localStorage key:', k, err);
+          }
         });
         for (let i = localStorage.length - 1; i >= 0; i--) {
           const key = localStorage.key(i);
           if (key && (key.startsWith('samba') || key.startsWith('media_vault') || key.startsWith('sqlite'))) {
-            try { localStorage.removeItem(key); } catch {}
+            try {
+              localStorage.removeItem(key);
+            } catch (err) {
+              console.warn('[SqliteVault] Failed removing dynamic localStorage key:', key, err);
+            }
           }
         }
       }
@@ -169,13 +177,21 @@ export const SqliteVault: React.FC<SqliteVaultProps> = ({ onOpenDetails, onRefre
             if (Array.isArray(dbs)) {
               for (const db of dbs) {
                 if (db.name) {
-                  try { window.indexedDB.deleteDatabase(db.name); } catch {}
+                  try {
+                    window.indexedDB.deleteDatabase(db.name);
+                  } catch (dbErr) {
+                    console.warn('[SqliteVault] Failed deleting IndexedDB:', db.name, dbErr);
+                  }
                 }
               }
             }
           } else {
             ['sambavault_db', 'media_vault_db', 'sqljs', 'sqlite3', 'media_vault_cache'].forEach((dbName) => {
-              try { window.indexedDB.deleteDatabase(dbName); } catch {}
+              try {
+                window.indexedDB.deleteDatabase(dbName);
+              } catch (dbErr) {
+                console.warn('[SqliteVault] Failed deleting IndexedDB:', dbName, dbErr);
+              }
             });
           }
         } catch (idbErr) {
@@ -371,10 +387,10 @@ export const SqliteVault: React.FC<SqliteVaultProps> = ({ onOpenDetails, onRefre
         body: JSON.stringify({ sql: customSql }),
       });
       const data = await res.json();
-      if (data.success && data.result) {
+      if (res.ok && data.success && data.result) {
         setQueryResult(data.result);
       } else {
-        setQueryError(data.message || 'Query error');
+        setQueryError(data.message || data.error || 'Query error');
       }
     } catch (err: any) {
       setQueryError(err?.message || 'Execution error');

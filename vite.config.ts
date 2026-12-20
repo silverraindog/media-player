@@ -2,9 +2,26 @@ import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 
+const stripVconsoleInProdPlugin = {
+  name: 'strip-vconsole-in-prod',
+  apply: 'build' as const,
+  resolveId(id: string) {
+    if (id === 'vconsole') {
+      return '\0virtual:empty-vconsole';
+    }
+    return null;
+  },
+  load(id: string) {
+    if (id === '\0virtual:empty-vconsole') {
+      return 'export default function VConsole() {}';
+    }
+    return null;
+  },
+};
+
 // https://vitejs.dev/config/
 export default defineConfig({
-  plugins: [tailwindcss(), react()],
+  plugins: [tailwindcss(), react(), stripVconsoleInProdPlugin],
   build: {
     outDir: 'dist-frontend',
     emptyOutDir: true,
@@ -35,11 +52,6 @@ export default defineConfig({
             {
               name: 'vendor-hls',
               test: /[\\/]node_modules[\\/]hls\.js[\\/]/,
-              priority: 40,
-            },
-            {
-              name: 'vendor-vconsole',
-              test: /[\\/]node_modules[\\/]vconsole[\\/]/,
               priority: 40,
             },
             {

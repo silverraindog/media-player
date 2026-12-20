@@ -22,546 +22,24 @@ import {
   stripVirtualFranchiseSuffix,
 } from '../sambaPaths';
 
+import { getComprehensiveSampleFilePaths } from '../sampleLibraryPaths';
+import {
+  MAX_SCAN_ITEMS,
+  walkDirectoryRecursiveAsync,
+  type WalkDirectoryOptions,
+  type WalkDirectoryStats,
+} from '../sambaWalker';
+
+export {
+  MAX_SCAN_ITEMS,
+  walkDirectoryRecursiveAsync,
+  type WalkDirectoryOptions,
+  type WalkDirectoryStats,
+};
+
 export interface SambaFsRouterDeps {
   callGeminiWithTimeout: (prompt: string, timeoutMs?: number) => Promise<string | null>;
   getGenAI: () => any;
-}
-
-// Comprehensive sample media paths generator for populating large realistic libraries
-function getComprehensiveSampleFilePaths(): string[] {
-  const list: string[] = [];
-
-  // 1. Movies (MKV, MP4, ISO with .nfo, .srt, poster.jpg, fanart.jpg)
-  const movies = [
-    { title: 'Interstellar', year: 2014, res: '1080p BluRay x265', ext: 'mp4' },
-    { title: 'Dune - Part Two', year: 2024, res: '2160p UHD HDR', ext: 'mkv' },
-    { title: 'Dune - Part One', year: 2021, res: '2160p UHD HDR', ext: 'mkv' },
-    { title: 'Oppenheimer', year: 2023, res: '2160p IMAX DTS-HD', ext: 'mp4' },
-    { title: 'The Dark Knight', year: 2008, res: '1080p Remux', ext: 'mkv' },
-    { title: 'Inception', year: 2010, res: '1080p DTS-MA', ext: 'mkv' },
-    { title: 'Avatar - The Way of Water', year: 2022, res: '2160p 3D Atmos', ext: 'iso' },
-    { title: 'Blade Runner 2049', year: 2017, res: '2160p HDR10', ext: 'mkv' },
-    { title: 'The Matrix', year: 1999, res: '2160p Dolby Vision', ext: 'mkv' },
-    { title: 'Pulp Fiction', year: 1994, res: '1080p Criterion', ext: 'mp4' },
-    { title: 'Fight Club', year: 1999, res: '1080p Special Edition', ext: 'mkv' },
-    { title: 'Gladiator', year: 2000, res: '2160p Extended Cut', ext: 'mkv' },
-    { title: 'Spider-Man - Across the Spider-Verse', year: 2023, res: '2160p Atmos', ext: 'mkv' },
-    { title: 'Top Gun - Maverick', year: 2022, res: '2160p IMAX Enhanced', ext: 'mkv' },
-    { title: 'Everything Everywhere All at Once', year: 2022, res: '1080p TrueHD', ext: 'mp4' },
-    { title: 'Alien', year: 1979, res: '2160p Director Cut', ext: 'mkv' },
-    { title: 'Aliens', year: 1986, res: '1080p Special Edition', ext: 'mkv' },
-    { title: 'Parasite', year: 2019, res: '1080p BluRay', ext: 'mkv' },
-    { title: 'Whiplash', year: 2014, res: '1080p DTS', ext: 'mkv' },
-    { title: 'Mad Max - Fury Road', year: 2015, res: '2160p Black and Chrome', ext: 'mkv' },
-    { title: 'Arrival', year: 2016, res: '1080p DTS-HD', ext: 'mkv' },
-    { title: 'The Grand Budapest Hotel', year: 2014, res: '1080p Criterion', ext: 'mp4' },
-    { title: 'Spirited Away', year: 2001, res: '1080p Studio Ghibli', ext: 'mkv' },
-    { title: 'Princess Mononoke', year: 1997, res: '1080p Studio Ghibli', ext: 'mkv' },
-    { title: 'The Lord of the Rings - The Fellowship of the Ring', year: 2001, res: '2160p Extended Edition', ext: 'mkv' },
-    { title: 'The Lord of the Rings - The Two Towers', year: 2002, res: '2160p Extended Edition', ext: 'mkv' },
-    { title: 'The Lord of the Rings - The Return of the King', year: 2003, res: '2160p Extended Edition', ext: 'mkv' },
-    { title: '2001 - A Space Odyssey', year: 1968, res: '2160p 70mm Transfer', ext: 'mkv' },
-    { title: 'GoodFellas', year: 1990, res: '1080p 25th Anniversary', ext: 'mp4' },
-    { title: 'Schindler\'s List', year: 1993, res: '2160p Definitive Edition', ext: 'mkv' },
-  ];
-
-  for (const m of movies) {
-    const dir = `Movies/${m.title} (${m.year})`;
-    list.push(`${dir}/${m.title} (${m.year}) [${m.res}].${m.ext}`);
-    list.push(`${dir}/${m.title} (${m.year}).en.srt`);
-    list.push(`${dir}/movie.nfo`);
-    list.push(`${dir}/poster.jpg`);
-    list.push(`${dir}/fanart.jpg`);
-  }
-
-  // 2. TV Series (All seasons and episodes)
-  const series = [
-    { title: 'Breaking Bad', year: 2008, seasons: 5, eps: 13, ext: 'mkv' },
-    { title: 'Better Call Saul', year: 2015, seasons: 6, eps: 10, ext: 'mkv' },
-    { title: 'Severance', year: 2022, seasons: 2, eps: 9, ext: 'mkv' },
-    { title: 'Stranger Things', year: 2016, seasons: 4, eps: 8, ext: 'mkv' },
-    { title: 'The Last of Us', year: 2023, seasons: 2, eps: 9, ext: 'mkv' },
-    { title: 'Game of Thrones', year: 2011, seasons: 8, eps: 10, ext: 'mkv' },
-    { title: 'House of the Dragon', year: 2022, seasons: 2, eps: 10, ext: 'mkv' },
-    { title: 'Succession', year: 2018, seasons: 4, eps: 10, ext: 'mkv' },
-    { title: 'The Bear', year: 2022, seasons: 3, eps: 10, ext: 'mkv' },
-    { title: 'The Sopranos', year: 1999, seasons: 6, eps: 13, ext: 'mkv' },
-    { title: 'The Wire', year: 2002, seasons: 5, eps: 12, ext: 'mkv' },
-    { title: 'Chernobyl', year: 2019, seasons: 1, eps: 5, ext: 'mkv' },
-    { title: 'Band of Brothers', year: 2001, seasons: 1, eps: 10, ext: 'mkv' },
-    { title: 'Ted Lasso', year: 2020, seasons: 3, eps: 12, ext: 'mkv' },
-    { title: 'The Mandalorian', year: 2019, seasons: 3, eps: 8, ext: 'mkv' },
-    { title: 'Andor', year: 2022, seasons: 2, eps: 12, ext: 'mkv' },
-    { title: 'Dark', year: 2017, seasons: 3, eps: 8, ext: 'mkv' },
-    { title: 'Peaky Blinders', year: 2013, seasons: 6, eps: 6, ext: 'mkv' },
-    { title: 'Battlestar Galactica', year: 2004, seasons: 4, eps: 20, ext: 'mp4' },
-  ];
-
-  for (const s of series) {
-    const sDir = `Series/${s.title} (${s.year})`;
-    list.push(`${sDir}/tvshow.nfo`);
-    list.push(`${sDir}/poster.jpg`);
-    list.push(`${sDir}/fanart.jpg`);
-
-    for (let season = 1; season <= s.seasons; season++) {
-      const sPad = season.toString().padStart(2, '0');
-      const seasonDir = `${sDir}/Season ${sPad}`;
-      list.push(`${seasonDir}/season${sPad}-poster.jpg`);
-
-      for (let ep = 1; ep <= s.eps; ep++) {
-        const epPad = ep.toString().padStart(2, '0');
-        list.push(`${seasonDir}/${s.title} - S${sPad}E${epPad}.${s.ext}`);
-        list.push(`${seasonDir}/${s.title} - S${sPad}E${epPad}.en.srt`);
-        list.push(`${seasonDir}/${s.title} - S${sPad}E${epPad}.nfo`);
-      }
-    }
-  }
-
-  // 3. Music (FLAC / MP3 / OPUS tracks)
-  const music = [
-    {
-      artist: 'Daft Punk',
-      album: 'Random Access Memories (2013)',
-      tracks: [
-        '01 - Give Life Back to Music.flac',
-        '02 - The Game of Love.flac',
-        '03 - Giorgio by Moroder.flac',
-        '04 - Within.flac',
-        '05 - Instant Crush.flac',
-        '06 - Lose Yourself to Dance.flac',
-        '07 - Touch.flac',
-        '08 - Get Lucky.flac',
-        '09 - Beyond.flac',
-        '10 - Motherboard.flac',
-        '11 - Fragments of Time.flac',
-        '12 - Doin\' It Right.flac',
-        '13 - Contact.flac',
-      ],
-    },
-    {
-      artist: 'Pink Floyd',
-      album: 'The Dark Side of the Moon (1973)',
-      tracks: [
-        '01 - Speak to Me.flac',
-        '02 - Breathe.flac',
-        '03 - On the Run.flac',
-        '04 - Time.flac',
-        '05 - The Great Gig in the Sky.flac',
-        '06 - Money.flac',
-        '07 - Us and Them.flac',
-        '08 - Any Colour You Like.flac',
-        '09 - Brain Damage.flac',
-        '10 - Eclipse.flac',
-      ],
-    },
-    {
-      artist: 'Radiohead',
-      album: 'OK Computer (1997)',
-      tracks: [
-        '01 - Airbag.opus',
-        '02 - Paranoid Android.opus',
-        '03 - Subterranean Homesick Alien.opus',
-        '04 - Exit Music.opus',
-        '05 - Let Down.opus',
-        '06 - Karma Police.opus',
-        '07 - Electioneering.opus',
-        '08 - Climbing Up the Walls.opus',
-        '09 - No Surprises.opus',
-        '10 - Lucky.opus',
-        '11 - The Tourist.opus',
-      ],
-    },
-    {
-      artist: 'Miles Davis',
-      album: 'Kind of Blue (1959)',
-      tracks: [
-        '01 - So What.flac',
-        '02 - Freddie Freeloader.flac',
-        '03 - Blue in Green.flac',
-        '04 - All Blues.flac',
-        '05 - Flamenco Sketches.flac',
-      ],
-    },
-  ];
-
-  for (const m of music) {
-    const aDir = `Music/${m.artist}/${m.album}`;
-    list.push(`${aDir}/album.nfo`);
-    list.push(`${aDir}/folder.jpg`);
-    list.push(`${aDir}/cover.jpg`);
-    for (const t of m.tracks) {
-      list.push(`${aDir}/${t}`);
-    }
-  }
-
-  // 4. Franchises
-  const franchises = [
-    {
-      name: 'Star Wars',
-      titles: [
-        'Star Wars - Episode IV - A New Hope (1977)',
-        'Star Wars - Episode V - The Empire Strikes Back (1980)',
-        'Star Wars - Episode VI - Return of the Jedi (1983)',
-        'Star Wars - Episode I - The Phantom Menace (1999)',
-        'Star Wars - Episode II - Attack of the Clones (2002)',
-        'Star Wars - Episode III - Revenge of the Sith (2005)',
-        'Rogue One - A Star Wars Story (2016)',
-      ],
-    },
-    {
-      name: 'Marvel Cinematic Universe',
-      titles: [
-        'Iron Man (2008)',
-        'The Incredible Hulk (2008)',
-        'Iron Man 2 (2010)',
-        'Thor (2011)',
-        'Captain America - The First Avenger (2011)',
-        'The Avengers (2012)',
-        'Guardians of the Galaxy (2014)',
-        'Avengers - Infinity War (2018)',
-        'Avengers - Endgame (2019)',
-      ],
-    },
-  ];
-
-  for (const f of franchises) {
-    for (const t of f.titles) {
-      const fDir = `Franchises/${f.name}/${t}`;
-      list.push(`${fDir}/${t}.mp4`);
-      list.push(`${fDir}/${t}.en.srt`);
-      list.push(`${fDir}/movie.nfo`);
-      list.push(`${fDir}/poster.jpg`);
-      list.push(`${fDir}/fanart.jpg`);
-    }
-  }
-
-  // 5. Audiobooks, Books, Documentaries, Anime
-  list.push('Audio books/J.R.R. Tolkien/The Hobbit/Chapter 01 - An Unexpected Party.m4b');
-  list.push('Audio books/J.R.R. Tolkien/The Hobbit/Chapter 02 - Roast Mutton.m4b');
-  list.push('Audio books/James Clear/Atomic Habits (2018)/01 - The Fundamentals.m4b');
-  list.push('Audio books/James Clear/Atomic Habits (2018)/02 - How Your Habits Shape Your Identity.m4b');
-  list.push('Books/Sci-Fi/Dune - Frank Herbert (1965).epub');
-  list.push('Books/Sci-Fi/Neuromancer - William Gibson (1984).epub');
-  list.push('Books/Non-Fiction/Thinking Fast and Slow - Daniel Kahneman.pdf');
-  list.push('Books/Comics/Watchmen (1986).cbz');
-  list.push('Anime/Attack on Titan (2013)/Season 1/Attack.on.Titan.S01E01.1080p.mkv');
-  list.push('Anime/Attack on Titan (2013)/Season 1/Attack.on.Titan.S01E02.1080p.mkv');
-  list.push('Documentaries/Planet Earth III (2023)/Planet.Earth.III.S01E01.Coasts.2160p.mkv');
-  list.push('Documentaries/Planet Earth III (2023)/Planet.Earth.III.S01E02.Ocean.2160p.mkv');
-  list.push('sort/Unsorted.Movie.2024.1080p.mkv');
-
-  return list;
-}
-
-export interface WalkDirectoryOptions {
-  maxItems?: number;
-  concurrency?: number;
-  includeHidden?: boolean;
-  allowedExtensions?: string[];
-  followSymlinks?: boolean;
-}
-
-export const MAX_SCAN_ITEMS = 500_000;
-
-export interface WalkDirectoryStats {
-  dirsVisited: number;
-  filesFound: number;
-  dirsFound: number;
-  maxDepthReached: number;
-  skippedSystemEntries: number;
-  skippedCycles: number;
-  truncatedByLimit: boolean;
-  durationMs: number;
-}
-
-function isIgnoredSystemOrNasEntry(name: string, includeHidden: boolean): boolean {
-  if (!name) return true;
-  if (name.startsWith('._')) return true;
-  if (!includeHidden && name.startsWith('.')) return true;
-  const lower = name.toLowerCase();
-  return (
-    lower === '.ds_store' ||
-    lower === 'thumbs.db' ||
-    lower === 'desktop.ini' ||
-    lower === '.appledouble' ||
-    lower === '@eadir' ||
-    lower === '#recycle' ||
-    lower === '$recycle.bin' ||
-    lower === 'system volume information' ||
-    lower.startsWith('.spotlight-') ||
-    lower.startsWith('.trashes') ||
-    lower.startsWith('.fseventsd') ||
-    lower.startsWith('.documentrevisions-') ||
-    lower.startsWith('.temporaryitems')
-  );
-}
-
-// Bounded-Concurrency Iterative Async OSWalk (prevents EMFILE/SMB saturation, handles DT_UNKNOWN on CIFS/NFS/FUSE)
-export async function walkDirectoryRecursiveAsync(
-  dir: string,
-  baseDir: string,
-  currentDepth: number = 0,
-  maxDepth: number = 30,
-  visited: Set<string> = new Set(),
-  options: WalkDirectoryOptions = {}
-): Promise<{ items: any[]; errors: string[]; stats: WalkDirectoryStats }> {
-  const startedAt = Date.now();
-  const debugWalk = process.env.DEBUG_WALK === '1' || process.env.DEBUG_WALK === 'true';
-  const requestedMaxItems = options.maxItems ?? MAX_SCAN_ITEMS;
-  const maxItems = Math.min(
-    MAX_SCAN_ITEMS,
-    Math.max(1, Number.isFinite(requestedMaxItems) ? Math.floor(requestedMaxItems) : MAX_SCAN_ITEMS)
-  );
-  const workerCount = Math.max(1, Math.min(32, options.concurrency ?? 12));
-  const includeHidden = Boolean(options.includeHidden);
-  const followSymlinks = options.followSymlinks !== false;
-  const canonicalRoot = canonicalizePathForAccessCheck(dir);
-  const allowedExtSet =
-    Array.isArray(options.allowedExtensions) && options.allowedExtensions.length > 0
-      ? new Set(options.allowedExtensions.map((e) => String(e).trim().toLowerCase().replace(/^\./, '')).filter(Boolean))
-      : null;
-
-  const results: any[] = [];
-  const errors: string[] = [];
-  const stats: WalkDirectoryStats = {
-    dirsVisited: 0,
-    filesFound: 0,
-    dirsFound: 0,
-    maxDepthReached: currentDepth,
-    skippedSystemEntries: 0,
-    skippedCycles: 0,
-    truncatedByLimit: false,
-    durationMs: 0,
-  };
-
-  if (currentDepth > maxDepth) {
-    const errMsg = `Depth limit of ${maxDepth} exceeded at: "${dir}"`;
-    return { items: [], errors: [errMsg], stats };
-  }
-
-  const queue: Array<{ targetDir: string; depth: number }> = [{ targetDir: dir, depth: currentDepth }];
-  let queueIdx = 0;
-  let activeWorkers = 0;
-  let stopRequested = false;
-
-  const statBounded = async <T,>(
-    entries: T[],
-    mapper: (entry: T) => Promise<any>,
-    limit: number = 16
-  ): Promise<any[]> => {
-    const out: any[] = new Array(entries.length);
-    let next = 0;
-    const runners = Array.from({ length: Math.min(limit, entries.length) }, async () => {
-      while (next < entries.length && !stopRequested) {
-        const idx = next++;
-        out[idx] = await mapper(entries[idx]);
-      }
-    });
-    await Promise.all(runners);
-    return out;
-  };
-
-  const processDirectory = async (targetDir: string, depth: number) => {
-    if (stopRequested || results.length >= maxItems) {
-      stats.truncatedByLimit = true;
-      stopRequested = true;
-      return;
-    }
-
-    if (depth > stats.maxDepthReached) {
-      stats.maxDepthReached = depth;
-    }
-
-    // Cycle protection using realpath / device+inode without cloning Set per folder
-    let identityKey: string;
-    try {
-      const dirStat = await fs.promises.stat(targetDir);
-      if (typeof dirStat.dev === 'number' && typeof dirStat.ino === 'number' && dirStat.ino > 0) {
-        identityKey = `ino:${dirStat.dev}:${dirStat.ino}`;
-      } else {
-        identityKey = await fs.promises.realpath(targetDir);
-      }
-    } catch {
-      identityKey = path.resolve(targetDir);
-    }
-
-    if (visited.has(identityKey)) {
-      stats.skippedCycles++;
-      if (debugWalk) {
-        console.warn(`[SambaOSWalk][CycleDetected] Skipping circular/duplicate directory: "${targetDir}" (${identityKey})`);
-      }
-      return;
-    }
-    visited.add(identityKey);
-
-    // Call readdir directly rather than access(R_OK) to avoid false-positive EACCES on SMB/CIFS UID-mapped mounts
-    let entries: fs.Dirent[];
-    try {
-      entries = await fs.promises.readdir(targetDir, { withFileTypes: true });
-    } catch (readErr: any) {
-      const code = readErr?.code || 'ERR';
-      const errMsg =
-        code === 'EACCES' || code === 'EPERM'
-          ? `Permission Denied (${code}): Cannot read directory "${targetDir}". ${readErr.message}`
-          : `Failed to list directory "${targetDir}" (${code}): ${readErr.message}`;
-      errors.push(errMsg);
-      if (debugWalk || code === 'EACCES' || code === 'EPERM') {
-        console.warn(`[SambaOSWalk][ReadError] ${errMsg}`);
-      }
-      return;
-    }
-
-    stats.dirsVisited++;
-
-    const filteredEntries = entries.filter((entry) => {
-      if (isIgnoredSystemOrNasEntry(entry.name, includeHidden)) {
-        stats.skippedSystemEntries++;
-        return false;
-      }
-      return true;
-    });
-
-    const resolvedEntries = await statBounded(
-      filteredEntries,
-      async (entry) => {
-        const fullPath = path.join(targetDir, entry.name);
-        const relPath = path.relative(baseDir, fullPath).split(path.sep).join('/');
-
-        let isDirectory = entry.isDirectory();
-        let isFile = entry.isFile();
-        const isSymlink = entry.isSymbolicLink();
-        let sizeBytes = 0;
-
-        // CRITICAL for SMB/CIFS/NFS/FUSE: d_type may be DT_UNKNOWN where both isDirectory() and isFile() are false!
-        const needsStat = isFile || isSymlink || (!isDirectory && !isFile);
-        if (needsStat) {
-          let effectiveSymlink = isSymlink;
-          if (!effectiveSymlink && !isDirectory && !isFile) {
-            try {
-              const lst = await fs.promises.lstat(fullPath);
-              effectiveSymlink = lst.isSymbolicLink();
-            } catch {
-              return null;
-            }
-          }
-          if (effectiveSymlink && !followSymlinks) {
-            return null;
-          }
-          if (effectiveSymlink) {
-            try {
-              const realTarget = await fs.promises.realpath(fullPath);
-              if (!isPathWithinRoot(realTarget, canonicalRoot)) {
-                stats.skippedSystemEntries++;
-                if (debugWalk) {
-                  console.warn(`[SambaOSWalk][SymlinkEscape] Skipping symlink outside root: "${fullPath}" -> "${realTarget}"`);
-                }
-                return null;
-              }
-            } catch {
-              return null;
-            }
-          }
-          try {
-            const st = await fs.promises.stat(fullPath);
-            isDirectory = st.isDirectory();
-            isFile = st.isFile();
-            if (isFile) sizeBytes = st.size;
-          } catch (statErr: any) {
-            if (debugWalk) {
-              console.warn(`[SambaOSWalk][StatWarning] "${fullPath}": ${statErr?.message}`);
-            }
-            if (!isDirectory && !isFile) {
-              return null;
-            }
-          }
-        }
-
-        if (!isDirectory && !isFile) return null;
-
-        if (isFile && allowedExtSet) {
-          const ext = path.extname(entry.name).toLowerCase().replace(/^\./, '');
-          if (!ext || !allowedExtSet.has(ext)) {
-            return null;
-          }
-        }
-
-        return {
-          name: entry.name,
-          fullPath,
-          relPath,
-          isDirectory,
-          isFile,
-          sizeStr: isFile ? `${Math.round(sizeBytes / (1024 * 1024))} MB` : '0 MB',
-        };
-      },
-      16
-    );
-
-    for (const item of resolvedEntries) {
-      if (!item) continue;
-      if (results.length >= maxItems) {
-        stats.truncatedByLimit = true;
-        stopRequested = true;
-        break;
-      }
-
-      if (item.isDirectory) {
-        stats.dirsFound++;
-        results.push({
-          name: item.name,
-          path: item.fullPath,
-          rel_path: item.relPath,
-          is_dir: true,
-          size_str: '0 MB',
-        });
-        if (debugWalk) {
-          console.log(`[SambaOSWalk][Directory] "${item.relPath}"`);
-        }
-        if (depth < maxDepth) {
-          queue.push({ targetDir: item.fullPath, depth: depth + 1 });
-        }
-      } else if (item.isFile) {
-        stats.filesFound++;
-        results.push({
-          name: item.name,
-          path: item.fullPath,
-          rel_path: item.relPath,
-          is_dir: false,
-          size_str: item.sizeStr,
-        });
-        if (debugWalk) {
-          console.log(`[SambaOSWalk][FoundFile] "${item.relPath}" (${item.sizeStr})`);
-        }
-      }
-    }
-  };
-
-  await new Promise<void>((resolve) => {
-    const pump = () => {
-      if (stopRequested || (queueIdx >= queue.length && activeWorkers === 0)) {
-        if (activeWorkers === 0) resolve();
-        return;
-      }
-      while (activeWorkers < workerCount && queueIdx < queue.length && !stopRequested) {
-        const nextTask = queue[queueIdx++];
-        // Release queue slot for GC on very large trees
-        (queue as any)[queueIdx - 1] = undefined;
-        activeWorkers++;
-        processDirectory(nextTask.targetDir, nextTask.depth)
-          .catch((err: any) => {
-            errors.push(`Unhandled worker error at "${nextTask.targetDir}": ${err?.message || err}`);
-          })
-          .finally(() => {
-            activeWorkers--;
-            pump();
-          });
-      }
-    };
-    pump();
-  });
-
-  stats.durationMs = Date.now() - startedAt;
-  return { items: results, errors, stats };
 }
 
 export function createSambaFsRouter(deps: SambaFsRouterDeps): Router {
@@ -652,7 +130,9 @@ router.post('/api/samba/check-path', async (req: Request, res: Response) => {
                   if (found) return found;
                 }
               }
-            } catch {}
+            } catch (err: any) {
+              console.warn(`[check-path] findPlayable error on "${dirPath}":`, err?.message || err);
+            }
             return null;
           };
 
@@ -670,7 +150,9 @@ router.post('/api/samba/check-path', async (req: Request, res: Response) => {
       try {
         fs.accessSync(target, fs.constants.W_OK);
         writable = true;
-      } catch (_) {}
+      } catch (err: any) {
+        console.warn(`[check-path] write permission probe failed on "${target}":`, err?.message || err);
+      }
     } else {
       errorCode = 'ENOENT';
     }
@@ -915,7 +397,9 @@ router.post('/api/samba/debug-path-resolution', async (req: Request, res: Respon
         const est = fs.statSync(path.join(inspected_dir, name));
         entry_size = est.size;
         entry_perm = `Mode: ${(est.mode & 0o777).toString(8)}`;
-      } catch {}
+      } catch (err: any) {
+        console.warn(`[debug-path-resolution] stat error for "${name}":`, err?.message || err);
+      }
 
       if (artifacts.length < 250) {
         artifacts.push({
@@ -1012,9 +496,13 @@ router.post('/api/samba/fs-access', async (req: Request, res: Response) => {
         if (isDirectory) {
           try {
             fileCount = fs.readdirSync(target).length;
-          } catch (_) {}
+          } catch (err: any) {
+            console.warn(`[fs-access] readdir failed on "${target}":`, err?.message || err);
+          }
         }
-      } catch (_) {}
+      } catch (err: any) {
+        console.warn(`[fs-access] stat failed on "${target}":`, err?.message || err);
+      }
     }
 
     let testMode = fs.constants.R_OK;
@@ -1026,11 +514,15 @@ router.post('/api/samba/fs-access', async (req: Request, res: Response) => {
     try {
       fs.accessSync(target, fs.constants.R_OK);
       readable = true;
-    } catch (_) {}
+    } catch (err: any) {
+      console.warn(`[fs-access] R_OK probe failed on "${target}":`, err?.message || err);
+    }
     try {
       fs.accessSync(target, fs.constants.W_OK);
       writable = true;
-    } catch (_) {}
+    } catch (err: any) {
+      console.warn(`[fs-access] W_OK probe failed on "${target}":`, err?.message || err);
+    }
 
     try {
       fs.accessSync(target, testMode);
@@ -1526,7 +1018,9 @@ router.all(['/api/samba/whoami', '/api/samba/who-am-i'], (req: Request, res: Res
           ownerUid = stat.uid;
           ownerGid = stat.gid;
           modeHex = '0' + (stat.mode & 0o777).toString(8);
-        } catch (_) {}
+        } catch (err: any) {
+          console.warn(`[whoami] stat failed on "${p}":`, err?.message || err);
+        }
 
         try {
           fs.accessSync(p, fs.constants.R_OK);
@@ -1536,12 +1030,16 @@ router.all(['/api/samba/whoami', '/api/samba/who-am-i'], (req: Request, res: Res
         try {
           fs.accessSync(p, fs.constants.W_OK);
           writable = true;
-        } catch (_) {}
+        } catch (err: any) {
+          console.warn(`[whoami] W_OK probe failed on "${p}":`, err?.message || err);
+        }
 
         try {
           fs.accessSync(p, fs.constants.X_OK);
           executable = true;
-        } catch (_) {}
+        } catch (err: any) {
+          console.warn(`[whoami] X_OK probe failed on "${p}":`, err?.message || err);
+        }
 
         try {
           itemCount = fs.readdirSync(p).length;
@@ -1665,7 +1163,9 @@ router.post('/api/samba/diagnostic-walk', async (req: Request, res: Response) =>
         try {
           await fs.promises.access(dir, fs.constants.W_OK);
           writable = true;
-        } catch (_) {}
+        } catch (err: any) {
+          console.warn(`[diagnostic-walk] W_OK probe failed on "${dir}":`, err?.message || err);
+        }
 
         try {
           const entries = await fs.promises.readdir(dir, { withFileTypes: true });
@@ -1787,7 +1287,9 @@ router.all('/api/samba/user-info', (req: Request, res: Response) => {
         try {
           fs.accessSync(m, fs.constants.W_OK);
           writable = true;
-        } catch (_) {}
+        } catch (err: any) {
+          console.warn(`[user-info] W_OK probe failed on "${m}":`, err?.message || err);
+        }
         try {
           fileCount = fs.readdirSync(m).length;
         } catch (re: any) {
@@ -1960,7 +1462,9 @@ router.post('/api/samba/generate-large-library', async (req: Request, res: Respo
         try {
           fs.writeFileSync(full, 'SAMPLE_MEDIA_PLACEHOLDER_DATA', 'utf8');
           createdCount++;
-        } catch (_) {}
+        } catch (err: any) {
+          console.warn(`[generate-large-library] failed writing "${full}":`, err?.message || err);
+        }
       }
     });
 
@@ -2042,7 +1546,8 @@ const handleQuickScan = (req: Request, res: Response) => {
           subFolders = childEntries
             .filter((c) => c.isDirectory() && !c.name.startsWith('.'))
             .map((c) => c.name);
-        } catch (_) {
+        } catch (err: any) {
+          console.warn(`[quick-scan] failed reading child directory "${fullDirPath}":`, err?.message || err);
           itemCount = 0;
         }
 
@@ -2251,7 +1756,9 @@ Return a valid JSON array of objects with the structure:
         const cleaned = aiText.replace(/```json\n?|\n?```/g, '').trim();
         try {
           parsedArray = JSON.parse(cleaned);
-        } catch {}
+        } catch (parseErr: any) {
+          console.warn('[sync-scan] failed to parse cleaned Gemini JSON response:', parseErr?.message || parseErr);
+        }
       }
 
       if (Array.isArray(parsedArray) && parsedArray.length > 0) {

@@ -71,7 +71,9 @@ export const SambaPathDiagnosticCard: React.FC<SambaPathDiagnosticCardProps> = (
           platform: data.platform || 'darwin'
         });
       }
-    } catch (_) {}
+    } catch (err) {
+      console.warn('[SambaPathDiagnosticCard] Failed loading system user info:', err);
+    }
   };
 
   const runDiagnostic = async (targetPath: string) => {

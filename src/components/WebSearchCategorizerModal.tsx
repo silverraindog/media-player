@@ -929,7 +929,9 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
       setUncatCategoryFilter(nextCategory);
       try {
         uncatListRef.current?.scrollToRow({ index: 0 });
-      } catch {}
+      } catch (err) {
+        console.warn('[WebSearchCategorizerModal] Failed scrolling uncategorized list on category change:', err);
+      }
       trace.endSync();
     },
     [uncatListRef]
@@ -943,7 +945,9 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
     setUncatSubFilter(nextFilter);
     try {
       uncatListRef.current?.scrollToRow({ index: 0 });
-    } catch {}
+    } catch (err) {
+      console.warn('[WebSearchCategorizerModal] Failed scrolling uncategorized list on filter change:', err);
+    }
     trace.endSync();
   }, [uncatListRef]);
 
@@ -1352,7 +1356,9 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
           setSelectedPrimaryCategory(resolved.genres?.[0] || 'Drama');
           return;
         }
-      } catch {}
+      } catch (err) {
+        console.warn('[WebSearchCategorizerModal] Client fallback resolver error:', err);
+      }
 
       // Safe fallback if network/parsing failed: Check local library
       const local = mediaLibrary.find(

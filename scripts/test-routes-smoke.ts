@@ -13,6 +13,7 @@ import { createMetadataRouter } from '../src/server/routes/metadataRoutes';
 import { createSambaFsRouter } from '../src/server/routes/sambaFsRoutes';
 import { createStreamingRouter } from '../src/server/routes/streamingRoutes';
 import { SAMBA_SHARE_ROOT, getImageBufferFromUrl, resolveSambaFullPath } from '../src/server/sambaPaths';
+import { createApp } from '../server';
 
 interface CheckResult {
   label: string;
@@ -296,6 +297,14 @@ async function main() {
       undefined,
       { sql: 'PRAGMA user_version = 42' }
     );
+    await check(
+      'POST /api/db/query blocks allowWrite:true without server flag and admin token',
+      'POST',
+      '/api/db/query',
+      403,
+      (j) => (j?.success === false ? null : 'expected success:false on unauthorized allowWrite'),
+      { sql: "DELETE FROM media_items WHERE id = 'smoke-none'", allowWrite: true }
+    );
 
     // Honest Samba utility endpoint checks
     await check(
@@ -472,6 +481,46 @@ async function main() {
       status: blockedImgBuf === null ? 200 : 500,
       detail: blockedImgBuf === null ? undefined : 'expected null for loopback image URL',
     });
+
+    // Verify full createApp() middleware: security headers (no X-Frame-Options) and JSON API 404
+    const fullAppBundle = createApp(port);
+    const fullServer = http.createServer(fullAppBundle.app);
+    await new Promise<void>((resolve) => fullServer.listen(0, '127.0.0.1', resolve));
+    try {
+      const fullAddr = fullServer.address();
+      const fullPort = typeof fullAddr === 'object' && fullAddr ? fullAddr.port : 0;
+      const fullBase = `http://127.0.0.1:${fullPort}`;
+
+      const healthRes = await fetch(`${fullBase}/api/health`);
+      const xcto = healthRes.headers.get('x-content-type-options');
+      const refPol = healthRes.headers.get('referrer-policy');
+      const xfo = healthRes.headers.get('x-frame-options');
+      results.push({
+        label: 'createApp sets iframe-safe security headers on /api/health',
+        passed: healthRes.status === 200 && xcto === 'nosniff' && refPol === 'strict-origin-when-cross-origin' && !xfo,
+        status: healthRes.status,
+        detail:
+          xcto === 'nosniff' && refPol === 'strict-origin-when-cross-origin' && !xfo
+            ? undefined
+            : `headers mismatch: xcto=${xcto}, referrer-policy=${refPol}, x-frame-options=${xfo}`,
+      });
+
+      const notFoundRes = await fetch(`${fullBase}/api/smoke-does-not-exist`);
+      const notFoundCt = notFoundRes.headers.get('content-type') || '';
+      const notFoundJson: any = await notFoundRes.json().catch(() => null);
+      results.push({
+        label: 'createApp returns JSON 404 for unknown /api/* routes',
+        passed: notFoundRes.status === 404 && notFoundCt.includes('application/json') && notFoundJson?.success === false,
+        status: notFoundRes.status,
+        detail:
+          notFoundRes.status === 404 && notFoundCt.includes('application/json') && notFoundJson?.success === false
+            ? undefined
+            : `unexpected 404 response: status=${notFoundRes.status}, ct=${notFoundCt}, body=${JSON.stringify(notFoundJson)}`,
+      });
+    } finally {
+      fullAppBundle.cleanupHlsSessions();
+      await new Promise<void>((resolve, reject) => fullServer.close((err) => (err ? reject(err) : resolve())));
+    }
   } finally {
     streaming.cleanupHlsSessions();
     await new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));

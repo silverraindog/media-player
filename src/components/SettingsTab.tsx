@@ -294,7 +294,9 @@ export const SettingsTab: React.FC<SettingsTabProps> = React.memo(({
         keysToRemove.forEach((k) => {
           try {
             localStorage.removeItem(k);
-          } catch {}
+          } catch (err) {
+            console.warn('[SettingsTab] Failed removing localStorage key:', k, err);
+          }
         });
       }
 
@@ -306,16 +308,26 @@ export const SettingsTab: React.FC<SettingsTabProps> = React.memo(({
             if (Array.isArray(dbs)) {
               dbs.forEach((db: any) => {
                 if (db.name) {
-                  try { window.indexedDB.deleteDatabase(db.name); } catch {}
+                  try {
+                    window.indexedDB.deleteDatabase(db.name);
+                  } catch (dbErr) {
+                    console.warn('[SettingsTab] Failed deleting IndexedDB:', db.name, dbErr);
+                  }
                 }
               });
             }
           } else {
             ['sambavault_db', 'media_vault_db', 'sqljs', 'sqlite3', 'media_vault_cache'].forEach((dbName) => {
-              try { window.indexedDB.deleteDatabase(dbName); } catch {}
+              try {
+                window.indexedDB.deleteDatabase(dbName);
+              } catch (dbErr) {
+                console.warn('[SettingsTab] Failed deleting IndexedDB:', dbName, dbErr);
+              }
             });
           }
-        } catch {}
+        } catch (idbErr) {
+          console.warn('[SettingsTab] IndexedDB enumeration/cleanup failed:', idbErr);
+        }
       }
 
       // 5. Send backend reset command (both Tauri native IPC and Node/Express server DELETE endpoint)

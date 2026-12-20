@@ -13,7 +13,10 @@ export function escapeXml(unsafe: string | number | undefined): string {
 export function generateMovieNfo(movie: MediaMetadata): string {
   const genresXml = movie.genres.map(g => `  <genre>${escapeXml(g)}</genre>`).join('\n');
   const directorsXml = (movie.directors || []).map(d => `  <director>${escapeXml(d)}</director>`).join('\n');
-  const castXml = (movie.studio ? `  <studio>${escapeXml(movie.studio)}</studio>\n` : '');
+  const votesXml = movie.votes ? `  <votes>${movie.votes}</votes>\n` : '';
+  const imdbXml = movie.imdbId ? `  <id>${escapeXml(movie.imdbId)}</id>\n` : '';
+  const tmdbXml = movie.tmdbId ? `  <tmdbid>${escapeXml(movie.tmdbId)}</tmdbid>\n` : '';
+  const castXml = movie.studio ? `  <studio>${escapeXml(movie.studio)}</studio>\n` : '';
 
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes" ?>
 <movie>
@@ -21,17 +24,14 @@ export function generateMovieNfo(movie: MediaMetadata): string {
   <originaltitle>${escapeXml(movie.originalTitle || movie.title)}</originaltitle>
   <sorttitle>${escapeXml(movie.title)}</sorttitle>
   <rating>${movie.rating.toFixed(1)}</rating>
-  <votes>${movie.votes || 15400}</votes>
-  <year>${movie.year}</year>
+${votesXml}  <year>${movie.year}</year>
   <premiered>${escapeXml(movie.premiered || `${movie.year}-01-01`)}</premiered>
   <plot>${escapeXml(movie.overview)}</plot>
   <outline>${escapeXml(movie.tagline || movie.overview.substring(0, 150))}</outline>
   <tagline>${escapeXml(movie.tagline || '')}</tagline>
   <runtime>${escapeXml(movie.runtime || '120 min')}</runtime>
   <mpaa>${escapeXml(movie.certification || 'PG-13')}</mpaa>
-  <id>${escapeXml(movie.imdbId || 'tt' + Math.floor(1000000 + Math.random() * 9000000))}</id>
-  <tmdbid>${escapeXml(movie.tmdbId || String(Math.floor(10000 + Math.random() * 90000)))}</tmdbid>
-${genresXml}
+${imdbXml}${tmdbXml}${genresXml}
 ${directorsXml}
 ${castXml}  <thumb aspect="poster">${escapeXml(movie.posterUrl)}</thumb>
   <fanart>
@@ -46,6 +46,8 @@ export function generateTvShowNfo(series: MediaMetadata): string {
   const totalEpisodes = series.seasons 
     ? series.seasons.reduce((acc, s) => acc + (s.episodeCount || 0), 0) 
     : 10;
+  const studioXml = series.studio ? `  <studio>${escapeXml(series.studio)}</studio>\n` : '';
+  const imdbXml = series.imdbId ? `  <imdbid>${escapeXml(series.imdbId)}</imdbid>\n` : '';
 
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes" ?>
 <tvshow>
@@ -56,13 +58,11 @@ export function generateTvShowNfo(series: MediaMetadata): string {
   <premiered>${escapeXml(series.premiered || `${series.year}-01-01`)}</premiered>
   <plot>${escapeXml(series.overview)}</plot>
   <tagline>${escapeXml(series.tagline || '')}</tagline>
-  <studio>${escapeXml(series.studio || 'Network')}</studio>
-  <status>Ended</status>
+${studioXml}  <status>Ended</status>
   <season>${seasonsCount}</season>
   <episode>${totalEpisodes}</episode>
   <mpaa>${escapeXml(series.certification || 'TV-MA')}</mpaa>
-  <imdbid>${escapeXml(series.imdbId || 'tt' + Math.floor(1000000 + Math.random() * 9000000))}</imdbid>
-${genresXml}
+${imdbXml}${genresXml}
   <thumb aspect="poster">${escapeXml(series.posterUrl)}</thumb>
   <fanart>
     <thumb>${escapeXml(series.fanartUrl || series.posterUrl)}</thumb>
@@ -89,6 +89,10 @@ export function generateMusicAlbumNfo(album: MediaMetadata): string {
   const tracksXml = (album.tracks || []).map(t => 
     `  <track>\n    <position>${t.trackNumber}</position>\n    <title>${escapeXml(t.title)}</title>\n    <duration>${escapeXml(t.duration)}</duration>\n  </track>`
   ).join('\n');
+  const labelXml = album.recordLabel ? `  <label>${escapeXml(album.recordLabel)}</label>\n` : '';
+  const mbXml = album.musicBrainzId
+    ? `  <musicbrainzalbumid>${escapeXml(album.musicBrainzId)}</musicbrainzalbumid>\n`
+    : '';
 
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes" ?>
 <album>
@@ -98,9 +102,7 @@ export function generateMusicAlbumNfo(album: MediaMetadata): string {
   <releasedate>${escapeXml(album.premiered || `${album.year}-01-01`)}</releasedate>
   <review>${escapeXml(album.overview)}</review>
   <rating>${album.rating.toFixed(1)}</rating>
-  <label>${escapeXml(album.recordLabel || 'Independent')}</label>
-  <musicbrainzalbumid>${escapeXml(album.musicBrainzId || 'mb-' + Math.floor(100000 + Math.random() * 900000))}</musicbrainzalbumid>
-${genresXml}
+${labelXml}${mbXml}${genresXml}
 ${tracksXml}
 </album>`;
 }

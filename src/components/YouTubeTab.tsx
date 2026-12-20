@@ -31,7 +31,7 @@ import {
   Check,
 } from 'lucide-react';
 import { auth, googleProvider, signInWithPopup, signOut, onAuthStateChanged, GoogleAuthProvider, User } from '../lib/firebase';
-import { fetchSubscriptions, fetchChannelUploads, YouTubeSubscription, YouTubeVideo } from '../services/youtubeService';
+import { fetchSubscriptions, fetchChannelUploads, loadGoogleIdentityScript, YouTubeSubscription, YouTubeVideo } from '../services/youtubeService';
 import { logger } from '../utils/loggerService';
 import { openExternalUrl } from '../utils/tauriBridge';
 
@@ -179,9 +179,23 @@ export const YouTubeTab: React.FC = () => {
     setPopupBlocked(true);
   };
 
-  const handleGoogleIdentityDirect = () => {
+  // Load Google Identity script only while YouTubeTab is active (skipped in Tauri desktop shell)
+  useEffect(() => {
+    if (isTauriEnv) return;
+    loadGoogleIdentityScript().catch((err) => {
+      console.warn('[YouTubeTab] Failed to load Google Identity script:', err);
+    });
+  }, [isTauriEnv]);
+
+  const handleGoogleIdentityDirect = async () => {
     setErrorMsg(null);
-    if (isTauriEnv || !(window as any).google?.accounts?.oauth2) {
+    if (isTauriEnv) {
+      openGoogleOAuthInBrowser();
+      return;
+    }
+
+    const loaded = await loadGoogleIdentityScript();
+    if (!loaded || !(window as any).google?.accounts?.oauth2) {
       openGoogleOAuthInBrowser();
       return;
     }
@@ -280,7 +294,9 @@ export const YouTubeTab: React.FC = () => {
   const handleLogout = async () => {
     try {
       await signOut(auth);
-    } catch (e) {}
+    } catch (e) {
+      console.warn('[YouTubeTab] Firebase signOut failed:', e);
+    }
     setAccessToken('');
     localStorage.removeItem('youtube_access_token');
     setSubscriptions([]);
@@ -766,7 +782,9 @@ export const YouTubeTab: React.FC = () => {
                       if (match && match[1]) {
                         return `https://www.youtube.com/watch?v=${match[1]}`;
                       }
-                    } catch (_) {}
+                    } catch (err) {
+                      console.warn('[YouTubeTab] Failed extracting YouTube watch URL:', err);
+                    }
                     return 'https://www.youtube.com';
                   })()}
                   target="_blank"

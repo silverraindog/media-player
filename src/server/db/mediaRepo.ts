@@ -223,19 +223,19 @@ export function createMediaRepo(ctx: MediaRepoContext) {
   async function getRecentlyAddedMediaFromDb(limit: number = 10): Promise<MediaItemDb[]> {
     const db = await getDatabase();
     const safeLimit = Math.max(1, Math.min(Math.floor(Number(limit) || 10), 50));
-    const res = db.exec(
-      `SELECT * FROM media_items ORDER BY datetime(created_at) DESC, datetime(updated_at) DESC LIMIT ?`,
-      [safeLimit]
+    const stmt = db.prepare(
+      `SELECT * FROM media_items ORDER BY created_at DESC, updated_at DESC LIMIT ?`
     );
-    if (res.length === 0) return [];
-    const columns = res[0].columns;
-    return res[0].values.map((row) => {
-      const item: any = {};
-      columns.forEach((col, idx) => {
-        item[col] = row[idx];
-      });
-      return item as MediaItemDb;
-    });
+    try {
+      stmt.bind([safeLimit]);
+      const items: MediaItemDb[] = [];
+      while (stmt.step()) {
+        items.push(stmt.getAsObject() as unknown as MediaItemDb);
+      }
+      return items;
+    } finally {
+      stmt.free();
+    }
   }
 
   async function getAllWatchlistFromDb(): Promise<WatchlistItemDb[]> {
@@ -263,9 +263,16 @@ export function createMediaRepo(ctx: MediaRepoContext) {
     synopsis?: string;
   }): Promise<{ inWatchlist: boolean; item?: WatchlistItemDb }> {
     const db = await getDatabase();
-    const existing = db.exec(`SELECT id FROM user_watchlist WHERE media_id = ?`, [item.mediaId || '']);
+    const checkStmt = db.prepare(`SELECT id FROM user_watchlist WHERE media_id = ?`);
+    let hasExisting = false;
+    try {
+      checkStmt.bind([item.mediaId || '']);
+      hasExisting = checkStmt.step();
+    } finally {
+      checkStmt.free();
+    }
 
-    if (existing.length > 0 && existing[0].values.length > 0) {
+    if (hasExisting) {
       db.run(`DELETE FROM user_watchlist WHERE media_id = ?`, [item.mediaId]);
       persistDbToDisk();
       return { inWatchlist: false };

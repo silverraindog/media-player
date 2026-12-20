@@ -126,17 +126,19 @@ export function createHistoryRepo(ctx: DbContext) {
     query += ` ORDER BY watched_at DESC LIMIT ?`;
     params.push(limit);
 
-    const res = db.exec(query, params);
-    if (res.length === 0) return [];
-
-    const columns = res[0].columns;
-    return res[0].values.map((row) => {
-      const item: any = {};
-      columns.forEach((col, idx) => {
-        item[col] = row[idx];
-      });
-      return item as WatchHistoryDbRecord;
-    });
+    const stmt = db.prepare(query);
+    try {
+      if (params.length > 0) {
+        stmt.bind(params);
+      }
+      const items: WatchHistoryDbRecord[] = [];
+      while (stmt.step()) {
+        items.push(stmt.getAsObject() as unknown as WatchHistoryDbRecord);
+      }
+      return items;
+    } finally {
+      stmt.free();
+    }
   }
 
   async function recordWatchHistoryInDb(item: {

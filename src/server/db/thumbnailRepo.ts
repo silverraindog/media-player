@@ -44,15 +44,14 @@ export function createThumbnailRepo(ctx: DbContext) {
 
   async function getCachedThumbnailByPath(mediaPath: string): Promise<ThumbnailDbRecord | null> {
     const db = await getDatabase();
-    const res = db.exec(`SELECT * FROM thumbnail_metadata_cache WHERE media_path = ? LIMIT 1`, [mediaPath]);
-    if (res.length === 0 || res[0].values.length === 0) return null;
-    const columns = res[0].columns;
-    const row = res[0].values[0];
-    const item: any = {};
-    columns.forEach((col, idx) => {
-      item[col] = row[idx];
-    });
-    return item as ThumbnailDbRecord;
+    const stmt = db.prepare(`SELECT * FROM thumbnail_metadata_cache WHERE media_path = ? LIMIT 1`);
+    try {
+      stmt.bind([mediaPath]);
+      if (!stmt.step()) return null;
+      return stmt.getAsObject() as unknown as ThumbnailDbRecord;
+    } finally {
+      stmt.free();
+    }
   }
 
   async function saveThumbnailToDb(thumb: ThumbnailDbRecord): Promise<void> {

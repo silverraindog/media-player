@@ -27,6 +27,7 @@ export type {
 
 let dbInstance: Database | null = null;
 let dbInitialization: Promise<Database> | null = null;
+let dbGeneration = 0;
 
 // Determine persistent data directory across app re-installs / zip extractions
 function resolveDataDirectory(): string {
@@ -136,11 +137,19 @@ async function persistDbToDiskAsync(): Promise<void> {
   try {
     do {
       hasPendingDbWrite = false;
+      const writeGen = dbGeneration;
+      const activeDb = dbInstance;
+      if (!activeDb) break;
       await fs.promises.mkdir(DATA_DIR, { recursive: true });
-      const binaryArray = dbInstance.export();
+      if (writeGen !== dbGeneration || dbInstance !== activeDb) break;
+      const binaryArray = activeDb.export();
       const buffer = Buffer.from(binaryArray.buffer, binaryArray.byteOffset, binaryArray.byteLength);
       const tempPath = `${DB_PATH}.tmp`;
       await fs.promises.writeFile(tempPath, buffer);
+      if (writeGen !== dbGeneration || dbInstance !== activeDb) {
+        await fs.promises.unlink(tempPath).catch(() => {});
+        break;
+      }
       await fs.promises.rename(tempPath, DB_PATH);
     } while (hasPendingDbWrite && dbInstance);
   } catch (err) {
@@ -163,28 +172,44 @@ export function getDatabase(): Promise<Database> {
   if (dbInitialization) return dbInitialization;
   if (dbInstance) return Promise.resolve(dbInstance);
 
-  dbInitialization = initializeDatabase().catch((err) => {
-    dbInstance = null;
-    dbInitialization = null;
+  const initGen = dbGeneration;
+  dbInitialization = initializeDatabase(initGen).catch((err) => {
+    if (initGen === dbGeneration) {
+      dbInstance = null;
+      dbInitialization = null;
+    }
     throw err;
   });
   return dbInitialization;
 }
 
-async function initializeDatabase(): Promise<Database> {
+async function initializeDatabase(initGen: number): Promise<Database> {
   const SQL = await initSqlJs();
 
+  let newDb: Database;
   if (fs.existsSync(DB_PATH)) {
     try {
       const fileBuffer = fs.readFileSync(DB_PATH);
-      dbInstance = new SQL.Database(fileBuffer);
+      newDb = new SQL.Database(fileBuffer);
     } catch (e) {
       console.warn('Could not read existing SQLite DB file, creating fresh database...', e);
-      dbInstance = new SQL.Database();
+      newDb = new SQL.Database();
     }
   } else {
-    dbInstance = new SQL.Database();
+    newDb = new SQL.Database();
   }
+
+  // If a hard reset ran while sql.js was initializing, discard this stale handle.
+  if (initGen !== dbGeneration) {
+    try {
+      newDb.close();
+    } catch (e) {
+      console.warn('Error closing stale SQLite DB instance after reset:', e);
+    }
+    throw new Error('Database initialization superseded by reset');
+  }
+
+  dbInstance = newDb;
 
   // Initialize SQLite Tables
   dbInstance.run(`
@@ -1602,6 +1627,26 @@ export async function hardResetAndDeleteDatabaseFiles(): Promise<{
   statePath: string;
   message: string;
 }> {
+  // Advance generation so any in-flight init/persist aborts instead of restoring stale state.
+  dbGeneration += 1;
+  hasPendingDbWrite = false;
+  if (persistTimer) {
+    clearTimeout(persistTimer);
+    persistTimer = null;
+  }
+
+  // Clear cached promise before awaiting so subsequent calls start a fresh initialization.
+  const pendingInit = dbInitialization;
+  dbInitialization = null;
+
+  if (!dbInstance && pendingInit) {
+    try {
+      await pendingInit;
+    } catch {
+      // Ignored: in-flight init was superseded or already failed.
+    }
+  }
+
   if (dbInstance) {
     try {
       dbInstance.run(`
@@ -1624,14 +1669,10 @@ export async function hardResetAndDeleteDatabaseFiles(): Promise<{
       console.warn('Error closing SQLite DB instance:', e);
     }
     dbInstance = null;
-    mediaRepo.resetMediaIndexCache();
-    lastPlaybackSettingsCache.clear();
   }
 
-  if (persistTimer) {
-    clearTimeout(persistTimer);
-    persistTimer = null;
-  }
+  mediaRepo.resetMediaIndexCache();
+  lastPlaybackSettingsCache.clear();
 
   const filesToRemove = [
     DB_PATH,

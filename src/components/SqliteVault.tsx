@@ -113,7 +113,9 @@ export const SqliteVault: React.FC<SqliteVaultProps> = ({ onOpenDetails, onRefre
         try {
           const { invoke } = await import('@tauri-apps/api/tauri');
           await invoke('reset_database');
-          await invoke('save_vault_state', { stateJson: JSON.stringify({ mediaLibrary: [], sambaTree: [] }) }).catch(() => {});
+          await invoke('save_vault_state', { stateJson: JSON.stringify({ mediaLibrary: [], sambaTree: [] }) }).catch((saveErr) => {
+            console.warn('[SqliteVault] Failed clearing Tauri vault state after reset:', saveErr);
+          });
         } catch (tauriErr) {
           console.warn('[SqliteVault] Tauri reset invoke error:', tauriErr);
         }

@@ -279,7 +279,9 @@ export function sanitizeTauriPath(rawPath: string): string {
     if (str.includes('%')) {
       str = decodeURIComponent(str);
     }
-  } catch {}
+  } catch (err) {
+    console.warn('[sambaPaths] URI decode failed while normalizing path:', err instanceof Error ? err.message : err);
+  }
 
   // 3. Normalize backslashes to forward slashes
   str = str.replace(/\\/g, '/');
@@ -468,7 +470,9 @@ export function buildAllowedMediaCandidates(
           }
         }
       }
-    } catch {}
+    } catch (err) {
+      console.warn('[sambaPaths] Failed inspecting candidate mount directory:', err instanceof Error ? err.message : err);
+    }
   }
 
   const allowedCandidates: string[] = [];
@@ -550,7 +554,9 @@ export function resolveAllowedMediaFile(
       if (stat.isFile() && stat.size > minFileBytes) {
         return allowed.canonicalPath;
       }
-    } catch {}
+    } catch (err) {
+      console.warn('[sambaPaths] Failed resolving allowed canonical path:', err instanceof Error ? err.message : err);
+    }
     return null;
   };
 
@@ -570,7 +576,9 @@ export function resolveAllowedMediaFile(
           if (accepted) return { filePath: accepted, candidates, hadDisallowedInput: false };
         }
       }
-    } catch {}
+    } catch (err) {
+      console.warn('[sambaPaths] Failed checking candidate path entry:', err instanceof Error ? err.message : err);
+    }
   }
 
   // 2. Bounded directory lookup if requested
@@ -661,7 +669,9 @@ export function resolveAllowedMediaFile(
           const found = findInDir(root, 0);
           if (found) return { filePath: found, candidates, hadDisallowedInput: false };
         }
-      } catch {}
+      } catch (err) {
+        console.warn('[sambaPaths] Failed resolving fallback media path:', err instanceof Error ? err.message : err);
+      }
     }
   }
 
@@ -697,7 +707,9 @@ export async function getImageBufferFromUrl(imageUrl: string): Promise<Buffer | 
       controller.signal
     );
     if (!response.ok) {
-      response.body?.cancel().catch(() => {});
+      response.body?.cancel().catch((cancelErr) => {
+        console.warn('[sambaPaths] Failed cancelling error response body:', cancelErr);
+      });
       console.warn(`Failed fetching image from ${trimmed}: ${response.statusText}`);
       return null;
     }

@@ -336,7 +336,9 @@ export const SettingsTab: React.FC<SettingsTabProps> = React.memo(({
         try {
           const { invoke } = await import('@tauri-apps/api/tauri');
           await invoke('reset_database');
-          await invoke('save_vault_state', { stateJson: JSON.stringify({ mediaLibrary: [], sambaTree: [] }) }).catch(() => {});
+          await invoke('save_vault_state', { stateJson: JSON.stringify({ mediaLibrary: [], sambaTree: [] }) }).catch((saveErr) => {
+            console.warn('[SettingsTab] Failed clearing Tauri vault state after reset:', saveErr);
+          });
         } catch (e) {
           console.warn('Tauri reset invoke error:', e);
         }

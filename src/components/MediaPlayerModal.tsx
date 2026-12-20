@@ -246,7 +246,9 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
         autoReloadCleanupRef.current = null;
       }
       for (const tempPath of tauriTempOutputsRef.current) {
-        cleanupTranscodedFile(tempPath).catch(() => {});
+        cleanupTranscodedFile(tempPath).catch((err) => {
+          console.warn('[MediaPlayerModal] Failed cleaning up transcoded temp file:', tempPath, err);
+        });
       }
       tauriTempOutputsRef.current.clear();
     };
@@ -315,7 +317,9 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ currentTime: time, keepPath: activeFilePath }),
-      }).catch(() => {});
+      }).catch((err) => {
+        console.warn('[MediaPlayerModal] Failed saving playback position:', err);
+      });
     }
   };
 
@@ -664,7 +668,9 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
   // Clipboard copy helper with visual acknowledgment
   const copyToClipboard = (text: string, key: string) => {
     if (navigator?.clipboard?.writeText) {
-      navigator.clipboard.writeText(text).catch(() => {});
+      navigator.clipboard.writeText(text).catch((err) => {
+        console.warn('[MediaPlayerModal] Clipboard write failed:', err);
+      });
     }
     setCopiedKey(key);
     setTimeout(() => {
@@ -1211,7 +1217,9 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
         console.warn('Fullscreen error:', err);
       });
     } else {
-      document.exitFullscreen().catch(() => {});
+      document.exitFullscreen().catch((err) => {
+        console.warn('[MediaPlayerModal] Failed exiting fullscreen:', err);
+      });
     }
   };
 

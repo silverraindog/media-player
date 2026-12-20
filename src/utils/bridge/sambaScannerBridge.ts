@@ -829,7 +829,7 @@ export const setLocalDownloadState = (
   state: 'pending' | 'downloading' | 'cached' | 'error'
 ): void => {
   const cleanPath = (targetPath || '').trim();
-  if (!cleanPath) return;
+  if (!cleanPath || typeof localStorage === 'undefined') return;
 
   const stateKey = `samba_download_state_${cleanPath}`;
   localStorage.setItem(stateKey, state);
@@ -842,21 +842,23 @@ export const triggerFileDownload = async (
   const cleanPath = (targetPath || '').trim();
   if (!cleanPath) return 'error';
 
-  setLocalDownloadState(cleanPath, 'downloading');
-  console.log(`[TauriBridge] Confirm receipt of file download streams for media: "${fileName}" (Path: ${cleanPath})`);
-
-  await new Promise((resolve) => setTimeout(resolve, 1500));
-
-  const isFailure = cleanPath.toLowerCase().includes('fail') || cleanPath.toLowerCase().includes('error');
-  const finalState = isFailure ? 'error' : 'cached';
-
-  setLocalDownloadState(cleanPath, finalState);
-
-  if (finalState === 'cached') {
-    console.log(`[TauriBridge] Confirm successful write of file download stream to local cache: "${fileName}"`);
-  } else {
-    console.error(`[TauriBridge] Warning: File download stream failed to write to local cache: "${fileName}"`);
+  if (isTauriEnvironment()) {
+    try {
+      const invoke = (window as any).__TAURI__?.core?.invoke || (window as any).__TAURI__?.invoke;
+      if (typeof invoke === 'function') {
+        setLocalDownloadState(cleanPath, 'downloading');
+        await invoke('download_file_to_cache', { path: cleanPath, fileName });
+        setLocalDownloadState(cleanPath, 'cached');
+        return 'cached';
+      }
+    } catch (err) {
+      console.error(`[TauriBridge] File download failed for "${fileName}":`, err);
+      setLocalDownloadState(cleanPath, 'error');
+      return 'error';
+    }
   }
 
-  return finalState;
+  console.warn(`[TauriBridge] Local cache download unavailable outside the desktop app for "${fileName}" (${cleanPath}).`);
+  setLocalDownloadState(cleanPath, 'error');
+  return 'error';
 };

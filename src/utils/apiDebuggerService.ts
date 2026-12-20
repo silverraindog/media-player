@@ -239,7 +239,9 @@ class ApiDebuggerStore {
                   localDbFallback.syncWatchlistFromApi(data.watchlist);
                 }
               })
-              .catch(() => {});
+              .catch((err) => {
+                console.warn('[apiDebuggerService] Failed cloning/reading response body:', err);
+              });
           }
           return response;
         }
@@ -646,7 +648,9 @@ class ApiDebuggerStore {
           if (match) queryTarget = match[1];
         }
       }
-    } catch {}
+    } catch (err) {
+      console.warn('[apiDebuggerService] Failed reading saved debug logs:', err);
+    }
 
     if (lower.includes('omdbapi.com') || (lower.includes('/api/media/omdb') && !lower.includes('tvmaze'))) {
       return { category: 'metadata-primary', isMetadataRequest: true, queryTarget };

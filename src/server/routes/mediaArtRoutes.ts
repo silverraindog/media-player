@@ -205,7 +205,9 @@ export async function fetchValidatedExternalImage(
     if (response.status >= 300 && response.status < 400) {
       const location = response.headers.get('location');
       if (!location) return response;
-      response.body?.cancel().catch(() => {});
+      response.body?.cancel().catch((cancelErr) => {
+        console.warn('[mediaArtRoutes] Failed cancelling redirect response body:', cancelErr);
+      });
       if (hop === MAX_IMAGE_REDIRECTS) {
         throw new ExternalUrlValidationError('Too many redirects while fetching image');
       }
@@ -285,7 +287,9 @@ export function createMediaArtRouter(deps: MediaArtRouterDeps) {
       );
 
       if (!response.ok) {
-        response.body?.cancel().catch(() => {});
+        response.body?.cancel().catch((cancelErr) => {
+          console.warn('[mediaArtRoutes] Failed cancelling error image response body:', cancelErr);
+        });
         return res.status(response.status).json({ error: `Failed to fetch image: ${response.statusText}` });
       }
 
@@ -392,7 +396,9 @@ export function createMediaArtRouter(deps: MediaArtRouterDeps) {
       );
 
       if (!response.ok) {
-        response.body?.cancel().catch(() => {});
+        response.body?.cancel().catch((cancelErr) => {
+          console.warn('[mediaArtRoutes] Failed cancelling failed download response body:', cancelErr);
+        });
         return res.status(response.status).json({ error: 'Failed to download image from source' });
       }
 

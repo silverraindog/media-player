@@ -96,7 +96,9 @@ function schedulePersistHistory() {
     persistHistoryTimer = null;
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(inMemoryHistory.slice(0, 150)));
-    } catch (_) {}
+    } catch (err) {
+      console.warn('[scanPathDebugger] Failed persisting scan history:', err);
+    }
   }, 1200);
 }
 
@@ -106,7 +108,9 @@ function notifyListeners() {
     listeners.forEach((fn) => {
       try {
         fn(snapshot);
-      } catch (_) {}
+      } catch (err) {
+        console.warn('[scanPathDebugger] Listener callback error:', err);
+      }
     });
   }
   schedulePersistHistory();
@@ -192,7 +196,9 @@ export function clearScanDebugHistory() {
   inMemoryHistory = [];
   try {
     localStorage.removeItem(STORAGE_KEY);
-  } catch (_) {}
+  } catch (err) {
+    console.warn('[scanPathDebugger] Failed clearing scan history from localStorage:', err);
+  }
   notifyListeners();
 }
 

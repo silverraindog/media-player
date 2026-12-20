@@ -27,6 +27,7 @@ import {
   resolveLocalMountPath,
   resolveSambaPathToLocalMount,
   runSambaNetworkProbe,
+  triggerFileDownload,
   validateSambaPlaybackPath,
 } from '../src/utils/tauriBridge';
 import type { MediaMetadata, SambaShareNode } from '../src/types';
@@ -387,6 +388,14 @@ async function main() {
     assert.equal(validateSambaPlaybackPath('/api/samba/stream?path=x').protocol, 'http');
     assert.equal(validateSambaPlaybackPath('smb://nas/media/a.mkv').protocol, 'smb');
     assert.equal(validateSambaPlaybackPath('Movies/Dune.mkv', { share: 'vault' }).valid, true);
+  });
+
+  await test('triggerFileDownload returns honest error outside desktop runtime without simulating delay', async () => {
+    const start = Date.now();
+    const state = await triggerFileDownload('/Volumes/media/Movies/Dune.mkv', 'Dune.mkv');
+    const elapsed = Date.now() - start;
+    assert.equal(state, 'error');
+    assert.ok(elapsed < 500, `Expected immediate honest error, took ${elapsed}ms`);
   });
 
   console.log(`\nUnit tests summary: ${passed} passed, ${failed} failed\n`);

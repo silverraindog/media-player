@@ -1,19 +1,8 @@
 import fs from 'fs';
+import os from 'os';
+import path from 'path';
 import express from 'express';
 import http from 'http';
-import { vaultRouter } from '../src/server/routes/vaultRoutes';
-import { dbMediaRouter } from '../src/server/routes/dbMediaRoutes';
-import { thumbnailRouter } from '../src/server/routes/thumbnailRoutes';
-import { collectionRouter } from '../src/server/routes/collectionRoutes';
-import { systemRouter } from '../src/server/routes/systemRoutes';
-import { sambaUtilityRouter } from '../src/server/routes/sambaUtilityRoutes';
-import { mediaSettingsRouter } from '../src/server/routes/mediaSettingsRoutes';
-import { createMediaArtRouter, isBlockedIpAddress } from '../src/server/routes/mediaArtRoutes';
-import { createMetadataRouter } from '../src/server/routes/metadataRoutes';
-import { createSambaFsRouter } from '../src/server/routes/sambaFsRoutes';
-import { createStreamingRouter } from '../src/server/routes/streamingRoutes';
-import { SAMBA_SHARE_ROOT, getImageBufferFromUrl, resolveSambaFullPath } from '../src/server/sambaPaths';
-import { createApp } from '../server';
 
 interface CheckResult {
   label: string;
@@ -41,6 +30,40 @@ async function requestJson(
 }
 
 async function main() {
+  const prevDataDir = process.env.SAMBA_VAULT_DATA_DIR;
+  const tempDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sambavault-smoke-'));
+  process.env.SAMBA_VAULT_DATA_DIR = tempDataDir;
+
+  const [
+    { vaultRouter },
+    { dbMediaRouter },
+    { thumbnailRouter },
+    { collectionRouter },
+    { systemRouter },
+    { sambaUtilityRouter },
+    { mediaSettingsRouter },
+    { createMediaArtRouter, isBlockedIpAddress },
+    { createMetadataRouter },
+    { createSambaFsRouter },
+    { createStreamingRouter },
+    { SAMBA_SHARE_ROOT, getImageBufferFromUrl, resolveSambaFullPath },
+    { createApp },
+  ] = await Promise.all([
+    import('../src/server/routes/vaultRoutes'),
+    import('../src/server/routes/dbMediaRoutes'),
+    import('../src/server/routes/thumbnailRoutes'),
+    import('../src/server/routes/collectionRoutes'),
+    import('../src/server/routes/systemRoutes'),
+    import('../src/server/routes/sambaUtilityRoutes'),
+    import('../src/server/routes/mediaSettingsRoutes'),
+    import('../src/server/routes/mediaArtRoutes'),
+    import('../src/server/routes/metadataRoutes'),
+    import('../src/server/routes/sambaFsRoutes'),
+    import('../src/server/routes/streamingRoutes'),
+    import('../src/server/sambaPaths'),
+    import('../server'),
+  ]);
+
   const app = express();
   app.use(express.json({ limit: '1mb' }));
   app.use(vaultRouter);
@@ -521,9 +544,62 @@ async function main() {
       fullAppBundle.cleanupHlsSessions();
       await new Promise<void>((resolve, reject) => fullServer.close((err) => (err ? reject(err) : resolve())));
     }
+    // DB Reset -> Recent Titles regression checks (isolated temp SAMBA_VAULT_DATA_DIR)
+    await check('DELETE /api/db/reset clears isolated temp DB', 'DELETE', '/api/db/reset', 200, (j) =>
+      j?.success === true ? null : `expected success:true, got ${JSON.stringify(j)}`
+    );
+    await check('GET /api/db/media/recent after DELETE reset returns empty array', 'GET', '/api/db/media/recent?limit=20', 200, (j) =>
+      j?.success === true && Array.isArray(j.items) && j.items.length === 0
+        ? null
+        : `expected 0 recent items after reset, got ${JSON.stringify(j)}`
+    );
+    await check(
+      'POST /api/db/media saves item after reset',
+      'POST',
+      '/api/db/media',
+      200,
+      (j) => (j?.success === true ? null : `expected success:true, got ${JSON.stringify(j)}`),
+      {
+        id: 'smoke-reset-1',
+        title: 'Reset Smoke Film',
+        type: 'movie',
+        year: 2024,
+        rating: 8.2,
+        overview: 'Smoke test item saved right after database reset.',
+        genres: ['Drama'],
+      }
+    );
+    await check('GET /api/db/media/recent after save returns 1 item', 'GET', '/api/db/media/recent?limit=20', 200, (j) =>
+      j?.success === true && Array.isArray(j.items) && j.items.length === 1 && j.items[0]?.id === 'smoke-reset-1'
+        ? null
+        : `expected 1 recent item (smoke-reset-1), got ${JSON.stringify(j)}`
+    );
+    await check('POST /api/db/reset clears isolated temp DB again', 'POST', '/api/db/reset', 200, (j) =>
+      j?.success === true ? null : `expected success:true, got ${JSON.stringify(j)}`
+    );
+    await check('GET /api/db/media/recent after POST reset returns empty array', 'GET', '/api/db/media/recent?limit=20', 200, (j) =>
+      j?.success === true && Array.isArray(j.items) && j.items.length === 0
+        ? null
+        : `expected 0 recent items after POST reset, got ${JSON.stringify(j)}`
+    );
+    await check('GET /api/db/watchlist after POST reset returns 200', 'GET', '/api/db/watchlist', 200, (j) =>
+      j?.success === true && Array.isArray(j.watchlist) && j.watchlist.length === 0
+        ? null
+        : `expected empty watchlist array after reset, got ${JSON.stringify(j)}`
+    );
   } finally {
     streaming.cleanupHlsSessions();
     await new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
+    if (prevDataDir === undefined) {
+      delete process.env.SAMBA_VAULT_DATA_DIR;
+    } else {
+      process.env.SAMBA_VAULT_DATA_DIR = prevDataDir;
+    }
+    try {
+      fs.rmSync(tempDataDir, { recursive: true, force: true });
+    } catch (cleanupErr) {
+      console.warn('Failed removing temp smoke DB dir:', cleanupErr);
+    }
   }
 
   let failed = 0;

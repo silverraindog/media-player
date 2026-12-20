@@ -28,7 +28,9 @@ export function getDirectMediaPlayUrl(
           clean = decodeURIComponent(unwrapped);
         }
       }
-    } catch {}
+    } catch (err) {
+      console.warn('[directMediaPlay] Failed resolving direct media play target:', err);
+    }
   }
 
   // If already an absolute web URL (http, https, blob, data), play directly

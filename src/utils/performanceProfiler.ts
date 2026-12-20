@@ -206,7 +206,9 @@ class MainThreadPerformanceProfiler {
       if (longTaskObserver) {
         try {
           longTaskObserver.disconnect();
-        } catch {}
+        } catch (err) {
+          console.warn('[performanceProfiler] Failed disconnecting longTaskObserver:', err);
+        }
         longTaskObserver = null;
       }
       const current = this.activeScopes.get(scope) || 1;

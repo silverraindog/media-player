@@ -25,7 +25,9 @@ class PathDebugLogger {
         if (saved) {
           this.logs = JSON.parse(saved);
         }
-      } catch {}
+      } catch (err) {
+        console.warn('[debugPathLogger] Failed loading saved path debug logs:', err);
+      }
     }
   }
 
@@ -69,7 +71,9 @@ class PathDebugLogger {
       }
       try {
         localStorage.setItem('samba_path_debug_logs', JSON.stringify(this.logs.slice(0, 200)));
-      } catch {}
+      } catch (err) {
+        console.warn('[debugPathLogger] Failed persisting path debug logs:', err);
+      }
       return;
     }
     if (this.saveTimer) return;
@@ -77,7 +81,9 @@ class PathDebugLogger {
       this.saveTimer = null;
       try {
         localStorage.setItem('samba_path_debug_logs', JSON.stringify(this.logs.slice(0, 200)));
-      } catch {}
+      } catch (err) {
+        console.warn('[debugPathLogger] Failed persisting path debug logs:', err);
+      }
     }, 500);
   }
 

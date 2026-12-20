@@ -347,10 +347,14 @@ export const MediaDetailModal: React.FC<MediaDetailModalProps> = ({
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ media_id: media.id, title: media.title, type: media.type, year: media.year, poster_url: media.posterUrl }),
-        }).catch(() => {});
+        }).catch((err) => {
+          console.warn('[MediaDetailModal] Failed adding item to watchlist:', err);
+        });
         await fetch(`/api/db/watchlist/${encodeURIComponent(media.id)}`, {
           method: 'DELETE',
-        }).catch(() => {});
+        }).catch((err) => {
+          console.warn('[MediaDetailModal] Failed removing item from watchlist:', err);
+        });
       }
 
       const res = await fetch('/api/db/progress', {
@@ -646,7 +650,9 @@ export const MediaDetailModal: React.FC<MediaDetailModalProps> = ({
       const cacheKey = media.recommendedFolderStructure || media.title;
       await fetch(`/api/thumbnails/cache?path=${encodeURIComponent(cacheKey)}`, {
         method: 'DELETE',
-      }).catch(() => {});
+      }).catch((err) => {
+        console.warn('[MediaDetailModal] Failed deleting cached thumbnail:', err);
+      });
 
       let refreshedData: any = await categorizeMediaWithRetry(media.title, media.type, media.year, { maxRetries: 3 });
 

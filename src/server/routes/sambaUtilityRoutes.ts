@@ -681,7 +681,9 @@ sambaUtilityRouter.post('/api/samba/network-diagnostics', async (req: Request, r
               smbCapabilities = ['Compound Requests'];
             }
           }
-        } catch {}
+        } catch (err) {
+          console.warn('[sambaUtilityRoutes] macOS mount inspection failed:', err instanceof Error ? err.message : err);
+        }
       } else if (process.platform === 'linux') {
         try {
           const mountLines = fs.readFileSync('/proc/mounts', 'utf-8').split('\n');
@@ -707,9 +709,13 @@ sambaUtilityRouter.post('/api/samba/network-diagnostics', async (req: Request, r
               smbDialect = 'Mounted via Linux CIFS; version option not reported in /proc/mounts';
             }
           }
-        } catch {}
+        } catch (err) {
+          console.warn('[sambaUtilityRoutes] Linux mount inspection failed:', err instanceof Error ? err.message : err);
+        }
       }
-    } catch {}
+    } catch (err) {
+      console.warn('[sambaUtilityRoutes] System mount discovery failed:', err instanceof Error ? err.message : err);
+    }
 
     if (
       !isMounted &&

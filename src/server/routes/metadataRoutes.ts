@@ -122,7 +122,9 @@ Ensure high factual accuracy.`;
           const cleaned = aiText.replace(/```json\n?|\n?```/g, '').trim();
           try {
             parsedData = JSON.parse(cleaned);
-          } catch {}
+          } catch (parseErr) {
+            console.warn('[metadataRoutes] Failed parsing JSON response payload:', parseErr instanceof Error ? parseErr.message : parseErr);
+          }
         }
 
         if (parsedData && parsedData.title) {
@@ -316,7 +318,9 @@ Return a single JSON object with EXACT structure:
             const cleaned = aiText.replace(/```json\n?|\n?```/g, '').trim();
             try {
               parsed = JSON.parse(cleaned);
-            } catch {}
+            } catch (parseErr) {
+              console.warn('[metadataRoutes] Failed parsing JSON response payload:', parseErr instanceof Error ? parseErr.message : parseErr);
+            }
           }
 
           if (parsed && parsed.title) {
@@ -500,7 +504,9 @@ Return a JSON array where each object has:
           const cleaned = aiText.replace(/```json\n?|\n?```/g, '').trim();
           try {
             results = JSON.parse(cleaned);
-          } catch {}
+          } catch (parseErr) {
+            console.warn('[metadataRoutes] Failed parsing search results JSON:', parseErr instanceof Error ? parseErr.message : parseErr);
+          }
         }
 
         if (Array.isArray(results) && results.length > 0) {
@@ -918,7 +924,9 @@ Return ONLY valid JSON matching this exact structure:
             const cleaned = aiText.replace(/```json\n?|\n?```/g, '').trim();
             try {
               parsedData = JSON.parse(cleaned);
-            } catch {}
+            } catch (parseErr) {
+              console.warn('[metadataRoutes] Failed parsing metadata JSON payload:', parseErr instanceof Error ? parseErr.message : parseErr);
+            }
           }
 
           if (parsedData && parsedData.overview) {

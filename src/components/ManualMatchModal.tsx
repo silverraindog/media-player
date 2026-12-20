@@ -605,7 +605,9 @@ export const ManualMatchModal: React.FC<ManualMatchModalProps> = ({
           recommended_folder: finalized.recommendedFolderStructure,
           raw_data: finalized.source || 'manual-match'
         })
-      }).catch(() => {});
+      }).catch((err) => {
+        console.warn('[ManualMatchModal] Failed saving match metadata to database:', err);
+      });
 
       // 5. Trigger asynchronous write operation to Samba filesystem (.nfo and local images)
       const rootTag = finalized.type === 'series' ? 'tvshow' : 'movie';
@@ -631,7 +633,9 @@ export const ManualMatchModal: React.FC<ManualMatchModalProps> = ({
           type: finalized.type,
           nfoContent,
         }),
-      }).catch(() => {});
+      }).catch((err) => {
+        console.warn('[ManualMatchModal] Failed writing NFO sidecar file:', err);
+      });
 
       setSaveStatus('Saved to Vault');
       return finalized;

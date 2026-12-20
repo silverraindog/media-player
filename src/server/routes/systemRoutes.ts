@@ -102,7 +102,9 @@ systemRouter.post('/api/system/request-full-disk-access', async (_req: Request, 
     // Attempt TCC probe read
     try {
       fs.readdirSync(path.join(home, 'Library', 'Safari'));
-    } catch {}
+    } catch (err) {
+      console.warn('[systemRoutes] Full Disk Access Safari directory probe failed:', err instanceof Error ? err.message : err);
+    }
 
     // Present osascript native permission dialog and launch System Settings
     const script =

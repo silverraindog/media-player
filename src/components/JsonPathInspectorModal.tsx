@@ -263,7 +263,7 @@ export const JsonPathInspectorModal: React.FC<JsonPathInspectorModalProps> = ({
 
         {/* Footer */}
         <div className="px-6 py-3 border-t border-slate-800 bg-slate-950 flex items-center justify-between text-xs text-slate-400">
-          <span>VConsole is also active on screen for full global console debugging.</span>
+          <span>In development mode, append ?vconsole=1 to the URL to open VConsole for full global console debugging.</span>
           <button
             onClick={onClose}
             className="px-4 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-semibold transition cursor-pointer"

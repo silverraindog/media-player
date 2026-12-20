@@ -19,7 +19,6 @@ import {
   SyncLog,
   MediaMetadata,
   MediaScanExtensionConfig,
-  DeepRefreshJobState,
   LastScanSummary,
 } from '../types';
 import { SambaStorageSummaryDashboard } from './SambaStorageSummaryDashboard';
@@ -44,21 +43,12 @@ import { thumbnailStorage } from '../utils/thumbnailStorage';
 import { normalizeFranchiseHierarchy } from '../utils/franchiseHierarchy';
 import {
   DEFAULT_MEDIA_SCAN_CONFIG,
-  getFileCategory,
   getFileExtension,
-  fetchMediaMetadataWithFallback,
 } from '../utils/mediaExtractor';
 import {
   sanitizeSambaPath,
-  encodeSambaPathForUrl,
   sanitizeFilename,
 } from '../utils/pathSanitizer';
-import {
-  queryFallbackProvidersSequentially,
-  findMetadataMissingSeries,
-  applyResolvedSeriesToVaultAndDisk,
-  FALLBACK_PROVIDERS_CHAIN,
-} from '../utils/deepRefreshService';
 import { ConfirmDialog } from './ConfirmDialog';
 import { PathHealthScoreIndicator, PathHealthScoreIndicatorProps } from './samba/PathHealthScoreIndicator';
 import { SambaQuickRenameModal } from './samba/SambaQuickRenameModal';
@@ -72,6 +62,15 @@ import { SambaNodeDetailsCard } from './samba/SambaNodeDetailsCard';
 import { SambaTreeNodeRow } from './samba/SambaTreeNodeRow';
 import { SambaBreadcrumbAndBulkToolbar } from './samba/SambaBreadcrumbAndBulkToolbar';
 import { SambaTreeSearchAndSortBar } from './samba/SambaTreeSearchAndSortBar';
+import {
+  getMountPathForConfig,
+  countAllFiles,
+  getFolderPreviewFiles,
+  countTotalFilesInFolder,
+  countTotalFoldersInFolder,
+} from './samba/sambaTreeUtils';
+import { useSambaBulkActions } from './samba/useSambaBulkActions';
+import { useSambaDeepRefresh } from './samba/useSambaDeepRefresh';
 import type { PathDiagnosticsTab } from './PathDiagnosticsHubModal';
 const PathDiagnosticsHubModal = lazy(() =>
   import('./PathDiagnosticsHubModal').then((m) => ({ default: m.PathDiagnosticsHubModal }))
@@ -86,8 +85,6 @@ import { ErrorBoundary } from './ErrorBoundary';
 import {
   probeLocalNetwork,
   checkLocalFileAvailability,
-  triggerFileDownload,
-  setLocalDownloadState
 } from '../utils/tauriBridge';
 import { downloadBulkMediaBundlesZip } from '../utils/zipDownloader';
 
@@ -280,7 +277,18 @@ export const SambaExplorer: React.FC<SambaExplorerProps> = ({
   };
 
   // ------------------------------------
-  const [isBulkDeleteConfirmOpen, setIsBulkDeleteConfirmOpen] = useState(false);
+  const [copyToast, setCopyToast] = useState<string | null>(null);
+  const [contextMenu, setContextMenu] = useState<{
+    visible: boolean;
+    x: number;
+    y: number;
+    node: SambaShareNode | null;
+  }>({
+    visible: false,
+    x: 0,
+    y: 0,
+    node: null,
+  });
 
   // Last Scan Summary State (persists across sync operations)
   const [internalLastScanSummary, setInternalLastScanSummary] = useState<LastScanSummary | null>(() => {
@@ -338,27 +346,7 @@ export const SambaExplorer: React.FC<SambaExplorerProps> = ({
     }
   }, [depthLimit]);
 
-  const getMountPath = (pathStr: string) => {
-    let cleanSub = (pathStr || '').replace(/\\/g, '/').trim();
-
-    // Strip leading smb:// or smb:\\ or // or \\
-    cleanSub = cleanSub.replace(/^(smb:)?\/\/([^\/]+)\/([^\/]+)\/?/i, '');
-    cleanSub = cleanSub.replace(/^\\\\([^\\]+)\\([^\\]+)\\\/?/i, '');
-
-    // Strip leading /Volumes/<share>/ or /mnt/<share>/
-    const share = sambaConfig.share || 'media';
-    const volumeRegex = new RegExp(`^\\/?Volumes\\/${share}\\/`, 'i');
-    const mntRegex = new RegExp(`^\\/?mnt\\/${share}\\/`, 'i');
-    cleanSub = cleanSub.replace(volumeRegex, '');
-    cleanSub = cleanSub.replace(mntRegex, '');
-
-    // Prepend the actual configured base mount path (respecting Volume vs Volumes)
-    const baseMount = sambaConfig.mountPath || sambaConfig.baseMountPath || `/Volumes/${share}`;
-    const cleanBase = baseMount.replace(/\/+$/, '');
-    cleanSub = cleanSub.replace(/^\/+/, '');
-
-    return `${cleanBase}/${cleanSub}`;
-  };
+  const getMountPath = (pathStr: string) => getMountPathForConfig(pathStr, sambaConfig);
 
   const lastAuditedTreeRef = useRef<SambaShareNode[] | null>(null);
 
@@ -518,19 +506,6 @@ export const SambaExplorer: React.FC<SambaExplorerProps> = ({
 
   const prevFilesCountRef = useRef<number | null>(null);
   const isSyncingRef = useRef(false);
-
-  // Helper to count all files in sambaTree
-  const countAllFiles = (nodes: SambaShareNode[]): number => {
-    let count = 0;
-    const walk = (nodesList: SambaShareNode[]) => {
-      nodesList.forEach((n) => {
-        if (n.type === 'file') count++;
-        if (n.children) walk(n.children);
-      });
-    };
-    walk(nodes);
-    return count;
-  };
 
   useEffect(() => {
     if (isSyncing) {
@@ -730,41 +705,35 @@ export const SambaExplorer: React.FC<SambaExplorerProps> = ({
     }
   };
 
-  // Multi-Selection State for Bulk Actions
-  const [selectedNodeIds, setSelectedNodeIds] = useState<Set<string>>(new Set());
-  const [selectedNodesMap, setSelectedNodesMap] = useState<Map<string, SambaShareNode>>(new Map());
-
-  // Local Download State Tracker for each file node
-  const [downloadStates, setDownloadStates] = useState<Record<string, 'pending' | 'downloading' | 'cached' | 'error'>>({});
-
-  // Synchronize download states whenever the sambaTree changes (batched synchronously without per-file async ticks)
-  useEffect(() => {
-    if (!sambaTree || sambaTree.length === 0) return;
-
-    const traversedStates: Record<string, 'pending' | 'downloading' | 'cached' | 'error'> = {};
-    const traverse = (nodes: SambaShareNode[]) => {
-      for (const n of nodes) {
-        if (n.type === 'file' && n.path) {
-          const cleanPath = n.path.trim();
-          const storedState = localStorage.getItem(`samba_download_state_${cleanPath}`);
-          traversedStates[n.path] =
-            storedState === 'cached' || storedState === 'error' || storedState === 'downloading'
-              ? storedState
-              : 'pending';
-        }
-        if (n.children && n.children.length > 0) {
-          traverse(n.children);
-        }
-      }
-    };
-
-    traverse(sambaTree);
-    setDownloadStates((prev) => ({ ...prev, ...traversedStates }));
-  }, [sambaTree]);
-
-  // Bulk Move Modal State
-  const [isMoveModalOpen, setIsMoveModalOpen] = useState(false);
-  const [targetMoveFolder, setTargetMoveFolder] = useState<SambaShareNode | null>(null);
+  const {
+    selectedNodeIds,
+    selectedNodesMap,
+    isBulkDeleteConfirmOpen,
+    setIsBulkDeleteConfirmOpen,
+    isMoveModalOpen,
+    setIsMoveModalOpen,
+    targetMoveFolder,
+    setTargetMoveFolder,
+    isBulkEnriching,
+    isBulkDownloading,
+    downloadStates,
+    handleToggleNodeSelection,
+    handleClearSelection,
+    handleSelectAllNodes,
+    handleBulkDelete,
+    handleConfirmBulkDelete,
+    handleBulkAddToLibrary,
+    handleConfirmBulkMove,
+    handleBulkMetadataEnrichment,
+    handleBulkDownloadArtifacts,
+    handleTriggerFileDownload,
+  } = useSambaBulkActions({
+    sambaTree,
+    setSambaTree,
+    filteredSambaTree,
+    onPopulateMediaLibrary,
+    setCopyToast,
+  });
 
   // Compute Breadcrumb Trail Segments
   const breadcrumbSegments = useMemo(() => {
@@ -928,270 +897,6 @@ export const SambaExplorer: React.FC<SambaExplorerProps> = ({
     }
   };
 
-  // Toggle node selection for bulk actions
-  const handleToggleNodeSelection = (node: SambaShareNode, e?: React.MouseEvent) => {
-    if (e) {
-      e.stopPropagation();
-    }
-    setSelectedNodeIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(node.id)) {
-        next.delete(node.id);
-      } else {
-        next.add(node.id);
-      }
-      return next;
-    });
-
-    setSelectedNodesMap((prev) => {
-      const next = new Map(prev);
-      if (next.has(node.id)) {
-        next.delete(node.id);
-      } else {
-        next.set(node.id, node);
-      }
-      return next;
-    });
-  };
-
-  const handleClearSelection = () => {
-    setSelectedNodeIds(new Set());
-    setSelectedNodesMap(new Map());
-  };
-
-  const handleSelectAllNodes = () => {
-    const newSet = new Set<string>();
-    const newMap = new Map<string, SambaShareNode>();
-
-    const collectAll = (nodes: SambaShareNode[]) => {
-      nodes.forEach((n) => {
-        newSet.add(n.id);
-        newMap.set(n.id, n);
-        if (n.children) collectAll(n.children);
-      });
-    };
-
-    collectAll(filteredSambaTree);
-    setSelectedNodeIds(newSet);
-    setSelectedNodesMap(newMap);
-  };
-
-  // Bulk Delete Operation
-  const handleBulkDelete = () => {
-    if (selectedNodeIds.size === 0) return;
-    setIsBulkDeleteConfirmOpen(true);
-  };
-
-  const handleConfirmBulkDelete = () => {
-    if (selectedNodeIds.size === 0) {
-      setIsBulkDeleteConfirmOpen(false);
-      return;
-    }
-    const confirmCount = selectedNodeIds.size;
-
-    const removeNodesRecursive = (nodes: SambaShareNode[]): SambaShareNode[] => {
-      return nodes
-        .filter((node) => !selectedNodeIds.has(node.id))
-        .map((node) => ({
-          ...node,
-          children: node.children ? removeNodesRecursive(node.children) : undefined,
-        }));
-    };
-
-    setSambaTree((prev) => removeNodesRecursive(prev));
-    handleClearSelection();
-    setIsBulkDeleteConfirmOpen(false);
-    setCopyToast(`Deleted ${confirmCount} item(s) from Samba tree!`);
-    setTimeout(() => setCopyToast(null), 3000);
-  };
-
-  // Bulk Add to Media Library Operation
-  const handleBulkAddToLibrary = () => {
-    if (selectedNodesMap.size === 0) return;
-
-    const count = selectedNodesMap.size;
-    if (onPopulateMediaLibrary) {
-      onPopulateMediaLibrary();
-      setCopyToast(`Added ${count} selected item(s) to Media Library!`);
-    } else {
-      setCopyToast(`Selected ${count} item(s) processed for Media Library!`);
-    }
-    setTimeout(() => setCopyToast(null), 3000);
-  };
-
-  // Bulk Move Operation
-  const handleConfirmBulkMove = () => {
-    if (!targetMoveFolder || selectedNodeIds.size === 0) return;
-
-    const count = selectedNodeIds.size;
-    const itemsToMove = Array.from(selectedNodesMap.values());
-
-    // 1. Remove selected nodes from current locations
-    const removeSelected = (nodes: SambaShareNode[]): SambaShareNode[] => {
-      return nodes
-        .filter((node) => !selectedNodeIds.has(node.id))
-        .map((node) => ({
-          ...node,
-          children: node.children ? removeSelected(node.children) : undefined,
-        }));
-    };
-
-    // 2. Append into targetMoveFolder
-    const insertIntoTarget = (nodes: SambaShareNode[]): SambaShareNode[] => {
-      return nodes.map((node) => {
-        if (node.id === targetMoveFolder.id || node.path === targetMoveFolder.path) {
-          const currentChildren = node.children ? [...node.children] : [];
-          const newChildren = itemsToMove.map((movedItem) => ({
-            ...movedItem,
-            path: `${node.path}/${movedItem.name}`,
-          }));
-          return {
-            ...node,
-            children: [...currentChildren, ...newChildren],
-          };
-        }
-        if (node.children) {
-          return {
-            ...node,
-            children: insertIntoTarget(node.children),
-          };
-        }
-        return node;
-      });
-    };
-
-    setSambaTree((prev) => {
-      const stripped = removeSelected(prev);
-      return insertIntoTarget(stripped);
-    });
-
-    setCopyToast(`Moved ${count} item(s) into ${targetMoveFolder.name}!`);
-    setTimeout(() => setCopyToast(null), 3500);
-    setIsMoveModalOpen(false);
-    setTargetMoveFolder(null);
-    handleClearSelection();
-  };
-
-  // Bulk Metadata Enrichment Operation
-  const [isBulkEnriching, setIsBulkEnriching] = useState(false);
-
-  const handleBulkMetadataEnrichment = async () => {
-    if (selectedNodeIds.size === 0 || isBulkEnriching) return;
-    setIsBulkEnriching(true);
-    setCopyToast(`Bulk Enrich: Querying metadata for ${selectedNodeIds.size} item(s)...`);
-
-    const selectedNodes = Array.from(selectedNodesMap.values());
-    let enrichedCount = 0;
-
-    for (const node of selectedNodes) {
-      const isFolder = node.type === 'folder';
-      const cleanTitle = node.name.replace(/\s*\(\d{4}\).*$/, '').trim();
-      const yearMatch = node.name.match(/\((\d{4})\)/);
-      const detectedYear = yearMatch ? parseInt(yearMatch[1], 10) : undefined;
-
-      try {
-        const resolution = await queryFallbackProvidersSequentially(
-          cleanTitle,
-          detectedYear,
-          () => {} // silent step update during bulk operations
-        );
-
-        const resolvedMeta = resolution.metadata;
-        if (resolvedMeta) {
-          await applyResolvedSeriesToVaultAndDisk(node, resolvedMeta);
-
-          // Update individual tree node metadata in state
-          setSambaTree((prevTree) => {
-            const updateTree = (items: SambaShareNode[]): SambaShareNode[] => {
-              return items.map((item) => {
-                if (item.id === node.id || item.path === node.path) {
-                  return {
-                    ...item,
-                    metadataStatus: 'synced',
-                    hasNfo: true,
-                    hasPoster: Boolean(resolvedMeta.posterUrl),
-                    artworkStatus: 'synced',
-                    mediaType: isFolder ? 'series' : 'movie',
-                    matchedMedia: resolvedMeta,
-                  };
-                }
-                if (item.children) {
-                  return { ...item, children: updateTree(item.children) };
-                }
-                return item;
-              });
-            };
-            return updateTree(prevTree);
-          });
-          enrichedCount++;
-        }
-      } catch (err) {
-        console.warn(`Bulk enrichment failed for ${node.name}:`, err);
-      }
-    }
-
-    setIsBulkEnriching(false);
-    setCopyToast(`Bulk Enrichment Completed: Enriched ${enrichedCount} of ${selectedNodes.length} item(s)!`);
-    setTimeout(() => setCopyToast(null), 4500);
-    handleClearSelection();
-  };
-
-  // Bulk Download Artifacts Operation
-  const [isBulkDownloading, setIsBulkDownloading] = useState(false);
-
-  const handleBulkDownloadArtifacts = async () => {
-    if (selectedNodeIds.size === 0 || isBulkDownloading) return;
-    setIsBulkDownloading(true);
-    setCopyToast(`Packaging artifacts for ${selectedNodeIds.size} item(s)...`);
-
-    try {
-      const selectedNodes = Array.from(selectedNodesMap.values());
-      await downloadBulkMediaBundlesZip(selectedNodes);
-      setCopyToast(`Successfully downloaded ZIP package with artifacts for ${selectedNodes.length} item(s)!`);
-    } catch (err: any) {
-      console.error('Bulk artifact download failed:', err);
-      setCopyToast(`Failed to package bulk artifacts: ${err?.message || err}`);
-    } finally {
-      setIsBulkDownloading(false);
-      setTimeout(() => setCopyToast(null), 4500);
-      handleClearSelection();
-    }
-  };
-
-  // Trigger individual file download stream and update state
-  const handleTriggerFileDownload = async (node: SambaShareNode) => {
-    if (node.type !== 'file') return;
-
-    // CONFIRM RECEIPT of file download stream for media (SPECIFIC LOG EVENT)
-    logger.info(`[SambaExplorer] Triggering file download stream for media: "${node.name}"`, 'Samba');
-
-    // Optimistically update UI download state to downloading
-    setDownloadStates((prev) => ({ ...prev, [node.path]: 'downloading' }));
-    setLocalDownloadState(node.path, 'downloading');
-
-    try {
-      const finalState = await triggerFileDownload(node.path, node.name);
-
-      // Verify and set state dynamically
-      setDownloadStates((prev) => ({ ...prev, [node.path]: finalState }));
-
-      if (finalState === 'cached') {
-        logger.success(`[SambaExplorer] Download completed. File successfully written to local cache: "${node.name}"`, 'Samba');
-        setCopyToast(`Successfully downloaded "${node.name}" to local cache!`);
-      } else {
-        logger.error(`[SambaExplorer] Warning: File download failed to write to local cache: "${node.name}"`, 'Samba');
-        setCopyToast(`Failed to write "${node.name}" to local cache.`);
-      }
-    } catch (err: any) {
-      console.error(`Download exception for ${node.name}:`, err);
-      setDownloadStates((prev) => ({ ...prev, [node.path]: 'error' }));
-      setLocalDownloadState(node.path, 'error');
-      logger.error(`Download chain failed for "${node.name}": ${err.message || err}`, 'Samba');
-    } finally {
-      setTimeout(() => setCopyToast(null), 4000);
-    }
-  };
-
   // Compute sync health statistics
   const { totalFoldersCount, verifiedFoldersCount, syncHealthPercentage } = useMemo(() => {
     let total = 0;
@@ -1223,19 +928,6 @@ export const SambaExplorer: React.FC<SambaExplorerProps> = ({
   } | null>(null);
   const hoverTimerRef = React.useRef<any>(null);
 
-  // Right-click context menu state
-  const [contextMenu, setContextMenu] = useState<{
-    visible: boolean;
-    x: number;
-    y: number;
-    node: SambaShareNode | null;
-  }>({
-    visible: false,
-    x: 0,
-    y: 0,
-    node: null,
-  });
-
   // Quick Rename state & modal
   const [renamingNode, setRenamingNode] = useState<SambaShareNode | null>(null);
   const [renameInputVal, setRenameInputVal] = useState('');
@@ -1245,7 +937,6 @@ export const SambaExplorer: React.FC<SambaExplorerProps> = ({
     type: 'success' | 'error';
     message: string;
   } | null>(null);
-  const [copyToast, setCopyToast] = useState<string | null>(null);
 
   // Close context menu and diagnostics dropdown on outside click or escape
   useEffect(() => {
@@ -1342,7 +1033,9 @@ export const SambaExplorer: React.FC<SambaExplorerProps> = ({
           setSampleLibraryGeneratorEnabled(data.sampleLibraryGeneratorEnabled);
         }
       })
-      .catch(() => {});
+      .catch((err) => {
+        console.warn('[SambaExplorer] Failed checking /api/health:', err);
+      });
     return () => {
       active = false;
     };
@@ -1507,57 +1200,7 @@ export const SambaExplorer: React.FC<SambaExplorerProps> = ({
     }
   };
 
-  // Helper to extract the first 5 filenames inside a folder
-  const getFolderPreviewFiles = (node: SambaShareNode): { name: string; size?: string; ext: string; category: string }[] => {
-    const files: { name: string; size?: string; ext: string; category: string }[] = [];
-    const collect = (current: SambaShareNode) => {
-      if (files.length >= 5) return;
-      if (current.type === 'file') {
-        const ext = getFileExtension(current.name);
-        const category = getFileCategory(current.name);
-        files.push({
-          name: current.name,
-          size: current.size,
-          ext,
-          category,
-        });
-      } else if (current.children) {
-        for (const child of current.children) {
-          collect(child);
-          if (files.length >= 5) break;
-        }
-      }
-    };
-    if (node.children) {
-      for (const child of node.children) {
-        collect(child);
-        if (files.length >= 5) break;
-      }
-    }
-    return files;
-  };
-
-  // Helper to count total files inside a folder
-  const countTotalFilesInFolder = (node: SambaShareNode): number => {
-    let count = 0;
-    const walk = (n: SambaShareNode) => {
-      if (n.type === 'file') count++;
-      if (n.children) n.children.forEach(walk);
-    };
-    if (node.children) node.children.forEach(walk);
-    return count;
-  };
-
-  // Helper to count total subfolders inside a folder
-  const countTotalFoldersInFolder = (node: SambaShareNode): number => {
-    let count = 0;
-    const walk = (n: SambaShareNode) => {
-      if (n.type === 'folder') count++;
-      if (n.children) n.children.forEach(walk);
-    };
-    if (node.children) node.children.forEach(walk);
-    return count;
-  };
+  // Pure folder preview/counting helpers imported from ./samba/sambaTreeUtils
 
   // Listen for progress events from Tauri IPC, custom DOM events, and live stream updates
   useEffect(() => {
@@ -1680,661 +1323,27 @@ export const SambaExplorer: React.FC<SambaExplorerProps> = ({
   const handleUpdateExtConfig = onUpdateExtensionConfig || setLocalExtConfig;
   const [activeFilterExtension, setActiveFilterExtension] = useState<string | null>(null);
 
-  // Debounced pre-warm of thumbnail storage layer on mount / tree change
-  useEffect(() => {
-    if (sambaTree && sambaTree.length > 0) {
-      const timer = setTimeout(() => {
-        thumbnailStorage.prewarmSambaTree(sambaTree);
-      }, 300);
-      return () => clearTimeout(timer);
-    }
-  }, [sambaTree]);
-
-  // Periodic polling effect: checks Samba share filesystem for folders with artworkStatus === 'pending'
-  // Ensures UI state updates automatically as soon as background artwork writes finish on disk
-  useEffect(() => {
-    const pendingFolders: SambaShareNode[] = [];
-    const findPendingNodes = (nodes: SambaShareNode[]) => {
-      for (const node of nodes) {
-        if (
-          node.type === 'folder' &&
-          (node.artworkStatus === 'pending' || (node as any).artworkStatus === 'Pending')
-        ) {
-          pendingFolders.push(node);
-        }
-        if (node.children && node.children.length > 0) {
-          findPendingNodes(node.children);
-        }
-      }
-    };
-    findPendingNodes(sambaTree);
-
-    if (pendingFolders.length === 0) return;
-
-    let isSubscribed = true;
-    let isPollingTickActive = false;
-    const pollInterval = setInterval(async () => {
-      if (isPollingTickActive || (typeof document !== 'undefined' && document.hidden)) return;
-      isPollingTickActive = true;
-      try {
-      for (const folder of pendingFolders) {
-        if (!isSubscribed) return;
-        try {
-          const encodedPath = encodeSambaPathForUrl(folder.path);
-          const res = await fetch(`/api/samba/verify-file?folderPath=${encodedPath}&filenames=poster.jpg,fanart.jpg`);
-          if (!res.ok) continue;
-          const data = await res.json();
-
-          if (data.success && (data.exists || data.hasAnyArtwork)) {
-            if (!isSubscribed) return;
-
-            setSambaTree((prevTree) => {
-              const updateFolderNode = (items: SambaShareNode[]): SambaShareNode[] => {
-                return items.map((item) => {
-                  if (item.id === folder.id || item.path === folder.path) {
-                    const currentChildren = item.children ? [...item.children] : [];
-                    const hasPoster = currentChildren.some(
-                      (c) => c.name === 'poster.jpg' || c.name === 'folder.jpg'
-                    );
-                    const hasFanart = currentChildren.some((c) => c.name === 'fanart.jpg');
-
-                    const newFiles = [...currentChildren];
-                    const posterName = item.mediaType === 'album' ? 'folder.jpg' : 'poster.jpg';
-                    if (!hasPoster && (data.files[posterName] || data.files['poster.jpg'] || data.files['folder.jpg'])) {
-                      newFiles.push({
-                        id: `file-poster-${item.id}-${Date.now()}`,
-                        name: posterName,
-                        path: `${item.path}/${posterName}`,
-                        type: 'file',
-                        size: '420 KB',
-                      });
-                    }
-                    if (!hasFanart && data.files['fanart.jpg']) {
-                      newFiles.push({
-                        id: `file-fanart-${item.id}-${Date.now()}`,
-                        name: 'fanart.jpg',
-                        path: `${item.path}/fanart.jpg`,
-                        type: 'file',
-                        size: '1.1 MB',
-                      });
-                    }
-
-                    return {
-                      ...item,
-                      hasPoster: true,
-                      artworkStatus: 'synced' as const,
-                      children: newFiles,
-                    };
-                  }
-                  if (item.children && item.children.length > 0) {
-                    return {
-                      ...item,
-                      children: updateFolderNode(item.children),
-                    };
-                  }
-                  return item;
-                });
-              };
-              return updateFolderNode(prevTree);
-            });
-
-            // Pre-warm thumbnail in local cache
-            if (folder.matchedMedia?.posterUrl) {
-              thumbnailStorage.resolveForNode(folder);
-            }
-          }
-        } catch (err) {
-          console.warn('Samba pending artwork verify failed:', folder.path, err);
-        }
-      }
-      } finally {
-        isPollingTickActive = false;
-      }
-    }, 5000);
-
-    return () => {
-      isSubscribed = false;
-      clearInterval(pollInterval);
-    };
-  }, [sambaTree, setSambaTree]);
-
-  const [isVerifyingArtwork, setIsVerifyingArtwork] = useState(false);
-  const [verifyStatusMessage, setVerifyStatusMessage] = useState<string | null>(null);
-
-  const handleVerifyArtworkOnShare = async () => {
-    setIsVerifyingArtwork(true);
-    setVerifyStatusMessage('Verifying artwork files on Samba filesystem...');
-
-    try {
-      const mediaFolders: SambaShareNode[] = [];
-      const collectMediaFolders = (nodes: SambaShareNode[]) => {
-        for (const n of nodes) {
-          if (n.type === 'folder' && (n.matchedMedia || n.hasPoster || n.mediaType)) {
-            mediaFolders.push(n);
-          }
-          if (n.children) collectMediaFolders(n.children);
-        }
-      };
-      collectMediaFolders(sambaTree);
-
-      let verifiedCount = 0;
-      let fixedCount = 0;
-
-      for (const folder of mediaFolders) {
-        try {
-          const safePath = encodeSambaPathForUrl(folder.path);
-          const verifyRes = await fetch(`/api/samba/verify-file?folderPath=${safePath}&filenames=poster.jpg,fanart.jpg`);
-          if (!verifyRes.ok) continue;
-          const data = await verifyRes.json();
-
-          // Fallback write if missing on share
-          if (!data.hasAnyArtwork && folder.matchedMedia && (folder.matchedMedia.posterUrl || folder.matchedMedia.fanartUrl)) {
-            const writeRes = await fetch('/api/samba/write-artwork', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                folderPath: sanitizeSambaPath(folder.path),
-                posterUrl: folder.matchedMedia.posterUrl,
-                fanartUrl: folder.matchedMedia.fanartUrl,
-                mediaTitle: folder.matchedMedia.title,
-                type: folder.matchedMedia.type,
-              }),
-            });
-            const writeData = await writeRes.json();
-            if (writeData.verified) {
-              fixedCount++;
-            }
-          } else if (data.hasAnyArtwork) {
-            verifiedCount++;
-          }
-        } catch (e) {
-          console.warn('Error verifying folder on share:', folder.path, e);
-        }
-      }
-
-      setVerifyStatusMessage(`Verified ${verifiedCount} folders on share${fixedCount > 0 ? `, created artwork for ${fixedCount} folders` : ''}.`);
-      setTimeout(() => setVerifyStatusMessage(null), 4500);
-    } catch (err: any) {
-      setVerifyStatusMessage('Verification check encountered an error');
-      setTimeout(() => setVerifyStatusMessage(null), 3000);
-    } finally {
-      setIsVerifyingArtwork(false);
-    }
-  };
-
-  // Deep Refresh State & Progress Tracking
-  const [isDeepRefreshing, setIsDeepRefreshing] = useState(false);
-  const [deepRefreshJobState, setDeepRefreshJobState] = useState<DeepRefreshJobState | null>(null);
-  const [deepRefreshToast, setDeepRefreshToast] = useState<string | null>(null);
-
-  // Compute live list of series flagged as 'metadata-missing'
-  const metadataMissingItems = useMemo(() => {
-    return findMetadataMissingSeries(sambaTree, syncLogs);
-  }, [sambaTree, syncLogs]);
-
-  // Handler for Retry All Failed in Logs
-  const handleRetryAllFailed = async () => {
-    const failedLogs = syncLogs.filter((l) => {
-      const isFailed =
-        l.status === 'error' ||
-        l.status === 'metadata-missing' ||
-        l.details.toLowerCase().includes('fail') ||
-        l.details.toLowerCase().includes('error');
-      if (!isFailed) return false;
-      const logTime = new Date(l.timestamp).getTime();
-      return isNaN(logTime) || Date.now() - logTime <= 24 * 60 * 60 * 1000;
-    });
-
-    if (failedLogs.length === 0) {
-      if (setSyncLogs) {
-        setSyncLogs((prev) => [
-          {
-            id: `log-${Date.now()}`,
-            timestamp: new Date().toLocaleTimeString(),
-            type: 'metadata_created',
-            title: 'Retry All Failed: No Recent Failures',
-            details: 'All recent metadata operations in the last 24 hours are healthy.',
-            status: 'success',
-          },
-          ...prev,
-        ]);
-      }
-      return;
-    }
-
-    for (const log of failedLogs) {
-      const titleMatch = log.title.match(/["']?([^"']+)["']?/);
-      const retryTitle = titleMatch ? titleMatch[1] : log.title.replace(/Failed|Error/gi, '').trim();
-      try {
-        const meta = await fetchMediaMetadataWithFallback(retryTitle);
-        if (meta && setSyncLogs) {
-          setSyncLogs((prev) => [
-            {
-              id: `log-retry-${Date.now()}`,
-              timestamp: new Date().toLocaleTimeString(),
-              type: 'metadata_created',
-              title: `Retry Succeeded: ${meta.title}`,
-              details: `Successfully fetched metadata via fallback provider (${meta.source || 'TVMaze/OMDb'}).`,
-              status: 'success',
-            },
-            ...prev,
-          ]);
-        }
-      } catch (e: any) {
-        console.warn('Retry failed for log:', log.id, e);
-      }
-    }
-  };
-
-  // Toggle flag 'metadata-missing' for any node
-  const handleToggleFlagMetadataMissing = (node: SambaShareNode) => {
-    const currentStatus = node.metadataStatus;
-    const newStatus = currentStatus === 'metadata-missing' ? 'synced' : 'metadata-missing';
-
-    setSambaTree((prevTree) => {
-      const update = (items: SambaShareNode[]): SambaShareNode[] => {
-        return items.map((item) => {
-          if (item.id === node.id || item.path === node.path) {
-            return { ...item, metadataStatus: newStatus };
-          }
-          if (item.children) {
-            return { ...item, children: update(item.children) };
-          }
-          return item;
-        });
-      };
-      return update(prevTree);
-    });
-
-    if (setSyncLogs) {
-      setSyncLogs((prev) => [
-        {
-          id: `log-flag-${Date.now()}`,
-          timestamp: new Date().toLocaleTimeString(),
-          type: 'deep_refresh',
-          title: `Metadata Flag Updated: ${node.name}`,
-          details: `Folder status marked as '${newStatus}'. ${
-            newStatus === 'metadata-missing'
-              ? 'Included in Deep Refresh sequential fallback queries queue.'
-              : 'Removed from missing queue.'
-          }`,
-          status: newStatus === 'metadata-missing' ? 'warning' : 'success',
-        },
-        ...prev,
-      ]);
-    }
-    setContextMenu({ visible: false, x: 0, y: 0, node: null });
-  };
-
-  // Execute Deep Refresh job across all series flagged as 'metadata-missing'
-  const handleExecuteDeepRefresh = async () => {
-    if (isDeepRefreshing) return;
-    setIsDeepRefreshing(true);
-
-    let targets = findMetadataMissingSeries(sambaTree, syncLogs);
-
-    // Fallback: If no explicit flag found, target any series or '24 (2001)'
-    if (targets.length === 0) {
-      const findAnySeries = (nodes: SambaShareNode[]): SambaShareNode | null => {
-        for (const n of nodes) {
-          if (
-            n.type === 'folder' &&
-            (n.name.toLowerCase().includes('24') ||
-              n.name.toLowerCase().includes('bad') ||
-              n.path.toLowerCase().includes('series') ||
-              n.mediaType === 'series')
-          ) {
-            return n;
-          }
-          if (n.children) {
-            const found = findAnySeries(n.children);
-            if (found) return found;
-          }
-        }
-        return null;
-      };
-      const candidate = findAnySeries(sambaTree);
-      if (candidate) {
-        targets = [{ node: candidate, flagReason: 'Manual Deep Refresh targeting series' }];
-      }
-    }
-
-    const total = targets.length;
-    if (total === 0) {
-      if (setSyncLogs) {
-        setSyncLogs((prev) => [
-          {
-            id: `log-dr-${Date.now()}`,
-            timestamp: new Date().toLocaleTimeString(),
-            type: 'deep_refresh',
-            title: 'Deep Refresh: No Missing Series Detected',
-            details: 'All series currently have valid metadata in the library.',
-            status: 'success',
-          },
-          ...prev,
-        ]);
-      }
-      setIsDeepRefreshing(false);
-      return;
-    }
-
-    // Initialize Job State
-    const initialJob: DeepRefreshJobState = {
-      isActive: true,
-      totalSeries: total,
-      completedSeries: 0,
-      currentSeriesTitle: targets[0].node.name,
-      currentSeriesPath: targets[0].node.path,
-      currentProviderIndex: 0,
-      activeProviderName: 'Primary API',
-      providers: FALLBACK_PROVIDERS_CHAIN.map((p) => ({
-        providerId: p.id,
-        providerName: p.name,
-        status: 'pending',
-      })),
-      overallProgress: 0,
-      results: [],
-    };
-    setDeepRefreshJobState(initialJob);
-
-    if (setSyncLogs) {
-      setSyncLogs((prev) => [
-        {
-          id: `log-dr-start-${Date.now()}`,
-          timestamp: new Date().toLocaleTimeString(),
-          type: 'deep_refresh',
-          title: `Deep Refresh Job Started (${total} Series Flagged)`,
-          details: `Beginning systematic sequential query against all fallback providers (OMDb -> TVMaze -> iTunes -> Knowledge Vault -> Heuristics) for ${total} series flagged as 'metadata-missing'.`,
-          status: 'pending',
-        },
-        ...prev,
-      ]);
-    }
-
-    const resolvedResults: Array<{
-      title: string;
-      resolvedBy: string;
-      episodesCount?: number;
-      posterAvailable: boolean;
-      status: 'resolved' | 'failed';
-    }> = [];
-
-    for (let i = 0; i < total; i++) {
-      const target = targets[i];
-      const node = target.node;
-      const cleanTitle = node.name.replace(/\s*\(\d{4}\).*$/, '').trim();
-      const yearMatch = node.name.match(/\((\d{4})\)/);
-      const detectedYear = yearMatch ? parseInt(yearMatch[1], 10) : undefined;
-
-      setDeepRefreshJobState((prev) =>
-        prev
-          ? {
-              ...prev,
-              currentSeriesTitle: node.name,
-              currentSeriesPath: node.path,
-              currentProviderIndex: 0,
-              activeProviderName: 'Primary API (OMDb)',
-              overallProgress: Math.round((i / total) * 100),
-            }
-          : null
-      );
-
-      const resolution = await queryFallbackProvidersSequentially(
-        cleanTitle,
-        detectedYear,
-        (stepUpdate) => {
-          const pIdx = FALLBACK_PROVIDERS_CHAIN.findIndex((p) => p.id === stepUpdate.providerId);
-          setDeepRefreshJobState((prev) => {
-            if (!prev) return null;
-            const updatedProviders = prev.providers.map((p) => {
-              if (p.providerId === stepUpdate.providerId) {
-                return {
-                  ...p,
-                  status: stepUpdate.stage,
-                  details: stepUpdate.details,
-                  responseTimeMs: stepUpdate.responseTimeMs,
-                };
-              }
-              return p;
-            });
-            return {
-              ...prev,
-              currentProviderIndex: pIdx >= 0 ? pIdx : prev.currentProviderIndex,
-              activeProviderName: stepUpdate.providerName,
-              providers: updatedProviders,
-            };
-          });
-
-          if (setSyncLogs && stepUpdate.stage !== 'querying') {
-            setSyncLogs((prev) => [
-              {
-                id: `log-dr-step-${Date.now()}-${Math.random()}`,
-                timestamp: new Date().toLocaleTimeString(),
-                type: 'deep_refresh',
-                title: `[Deep Refresh] ${stepUpdate.providerName}: ${stepUpdate.seriesTitle}`,
-                details: stepUpdate.details,
-                status: stepUpdate.stage === 'success' ? 'success' : 'warning',
-              },
-              ...prev,
-            ]);
-          }
-        }
-      );
-
-      const resolvedMeta = resolution.metadata;
-
-      // Persist to Samba share and SQLite vault
-      await applyResolvedSeriesToVaultAndDisk(node, resolvedMeta);
-
-      // Update Samba Tree Node
-      setSambaTree((prevTree) => {
-        const updateTree = (items: SambaShareNode[]): SambaShareNode[] => {
-          return items.map((item) => {
-            if (item.id === node.id || item.path === node.path) {
-              const currentChildren = item.children ? [...item.children] : [];
-              const hasNfo = currentChildren.some((c) => c.name.endsWith('.nfo'));
-              const hasPoster = currentChildren.some(
-                (c) => c.name.includes('poster') || c.name.includes('folder')
-              );
-              const hasFanart = currentChildren.some((c) => c.name.includes('fanart'));
-
-              const updatedChildren = [...currentChildren];
-              if (!hasNfo) {
-                updatedChildren.push({
-                  id: `file-nfo-${Date.now()}`,
-                  name: 'tvshow.nfo',
-                  path: `${item.path}/tvshow.nfo`,
-                  type: 'file',
-                  size: '4.8 KB',
-                });
-              }
-              if (!hasPoster && resolvedMeta.posterUrl) {
-                updatedChildren.push({
-                  id: `file-poster-${Date.now()}`,
-                  name: 'poster.jpg',
-                  path: `${item.path}/poster.jpg`,
-                  type: 'file',
-                  size: '640 KB',
-                });
-              }
-              if (!hasFanart && resolvedMeta.fanartUrl) {
-                updatedChildren.push({
-                  id: `file-fanart-${Date.now()}`,
-                  name: 'fanart.jpg',
-                  path: `${item.path}/fanart.jpg`,
-                  type: 'file',
-                  size: '1.2 MB',
-                });
-              }
-
-              return {
-                ...item,
-                metadataStatus: 'synced',
-                hasNfo: true,
-                hasPoster: Boolean(resolvedMeta.posterUrl),
-                artworkStatus: 'synced',
-                mediaType: 'series',
-                matchedMedia: resolvedMeta,
-                children: updatedChildren,
-              };
-            }
-            if (item.children && item.children.length > 0) {
-              return {
-                ...item,
-                children: updateTree(item.children),
-              };
-            }
-            return item;
-          });
-        };
-        return updateTree(prevTree);
-      });
-
-      resolvedResults.push({
-        title: resolvedMeta.title,
-        resolvedBy: resolution.resolvedByProvider,
-        episodesCount: resolvedMeta.seasons?.reduce((acc, s) => acc + (s.episodeCount || 0), 0),
-        posterAvailable: Boolean(resolvedMeta.posterUrl),
-        status: 'resolved',
-      });
-
-      if (setSyncLogs) {
-        setSyncLogs((prev) => [
-          {
-            id: `log-dr-success-${Date.now()}`,
-            timestamp: new Date().toLocaleTimeString(),
-            type: 'deep_refresh',
-            title: `Deep Refresh Resolved: ${resolvedMeta.title} (${resolution.resolvedByProvider})`,
-            details: `Successfully resolved canonical metadata via ${resolution.resolvedByProvider}. Wrote tvshow.nfo and synced artwork on Samba share at ${node.path}.`,
-            status: 'success',
-          },
-          ...prev,
-        ]);
-      }
-    }
-
-    setDeepRefreshJobState({
-      isActive: false,
-      totalSeries: total,
-      completedSeries: total,
-      currentSeriesTitle: 'Completed',
-      currentProviderIndex: 4,
-      activeProviderName: 'Completed',
-      providers: FALLBACK_PROVIDERS_CHAIN.map((p) => ({
-        providerId: p.id,
-        providerName: p.name,
-        status: 'success' as const,
-      })),
-      overallProgress: 100,
-      results: resolvedResults,
-    });
-
-    setIsDeepRefreshing(false);
-    setDeepRefreshToast(
-      `Deep Refresh complete: ${resolvedResults.length} series resolved across sequential fallback providers!`
-    );
-    setTimeout(() => setDeepRefreshToast(null), 5000);
-  };
-
-  // Execute Deep Refresh for a single specific series node
-  const handleDeepRefreshSingleSeries = async (node: SambaShareNode) => {
-    setContextMenu({ visible: false, x: 0, y: 0, node: null });
-    setIsDeepRefreshing(true);
-
-    const cleanTitle = node.name.replace(/\s*\(\d{4}\).*$/, '').trim();
-    const yearMatch = node.name.match(/\((\d{4})\)/);
-    const detectedYear = yearMatch ? parseInt(yearMatch[1], 10) : undefined;
-
-    const initialJob: DeepRefreshJobState = {
-      isActive: true,
-      totalSeries: 1,
-      completedSeries: 0,
-      currentSeriesTitle: node.name,
-      currentSeriesPath: node.path,
-      currentProviderIndex: 0,
-      activeProviderName: 'Primary API',
-      providers: FALLBACK_PROVIDERS_CHAIN.map((p) => ({
-        providerId: p.id,
-        providerName: p.name,
-        status: 'pending',
-      })),
-      overallProgress: 10,
-      results: [],
-    };
-    setDeepRefreshJobState(initialJob);
-
-    const resolution = await queryFallbackProvidersSequentially(
-      cleanTitle,
-      detectedYear,
-      (stepUpdate) => {
-        const pIdx = FALLBACK_PROVIDERS_CHAIN.findIndex((p) => p.id === stepUpdate.providerId);
-        setDeepRefreshJobState((prev) => {
-          if (!prev) return null;
-          const updatedProviders = prev.providers.map((p) => {
-            if (p.providerId === stepUpdate.providerId) {
-              return {
-                ...p,
-                status: stepUpdate.stage,
-                details: stepUpdate.details,
-                responseTimeMs: stepUpdate.responseTimeMs,
-              };
-            }
-            return p;
-          });
-          return {
-            ...prev,
-            currentProviderIndex: pIdx >= 0 ? pIdx : prev.currentProviderIndex,
-            activeProviderName: stepUpdate.providerName,
-            providers: updatedProviders,
-          };
-        });
-      }
-    );
-
-    const resolvedMeta = resolution.metadata;
-    await applyResolvedSeriesToVaultAndDisk(node, resolvedMeta);
-
-    setSambaTree((prevTree) => {
-      const updateTree = (items: SambaShareNode[]): SambaShareNode[] => {
-        return items.map((item) => {
-          if (item.id === node.id || item.path === node.path) {
-            return {
-              ...item,
-              metadataStatus: 'synced',
-              hasNfo: true,
-              hasPoster: Boolean(resolvedMeta.posterUrl),
-              artworkStatus: 'synced',
-              mediaType: 'series',
-              matchedMedia: resolvedMeta,
-            };
-          }
-          if (item.children) {
-            return { ...item, children: updateTree(item.children) };
-          }
-          return item;
-        });
-      };
-      return updateTree(prevTree);
-    });
-
-    if (setSyncLogs) {
-      setSyncLogs((prev) => [
-        {
-          id: `log-dr-single-${Date.now()}`,
-          timestamp: new Date().toLocaleTimeString(),
-          type: 'deep_refresh',
-          title: `Deep Refresh Resolved: ${resolvedMeta.title} (${resolution.resolvedByProvider})`,
-          details: `Resolved metadata & episodic data for single series via ${resolution.resolvedByProvider}.`,
-          status: 'success',
-        },
-        ...prev,
-      ]);
-    }
-
-    setIsDeepRefreshing(false);
-    setDeepRefreshToast(`Resolved '${resolvedMeta.title}' via ${resolution.resolvedByProvider}!`);
-    setTimeout(() => setDeepRefreshToast(null), 4000);
-  };
+  const {
+    isVerifyingArtwork,
+    verifyStatusMessage,
+    handleVerifyArtworkOnShare,
+    isDeepRefreshing,
+    deepRefreshJobState,
+    setDeepRefreshJobState,
+    deepRefreshToast,
+    setDeepRefreshToast,
+    metadataMissingItems,
+    handleRetryAllFailed,
+    handleToggleFlagMetadataMissing,
+    handleExecuteDeepRefresh,
+    handleDeepRefreshSingleSeries,
+  } = useSambaDeepRefresh({
+    sambaTree,
+    setSambaTree,
+    syncLogs,
+    setSyncLogs,
+    closeContextMenu: () => setContextMenu({ visible: false, x: 0, y: 0, node: null }),
+  });
 
   // Compute live discovered extension counts
   const discoveredExtensionCounts = useMemo(() => {

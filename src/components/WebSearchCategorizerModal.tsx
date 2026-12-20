@@ -4,8 +4,6 @@ import {
   List,
   useDynamicRowHeight,
   useListRef,
-  type CellComponentProps,
-  type RowComponentProps,
 } from 'react-window';
 import {
   X,
@@ -14,23 +12,15 @@ import {
   Globe,
   Film,
   Tv,
-  Check,
-  Plus,
-  Play,
   FileCode,
   Tag,
-  Star,
   Calendar,
   Clock,
-  HardDrive,
   CheckCircle2,
-  FolderPlus,
   Compass,
   ArrowRight,
   ListFilter,
   AlertCircle,
-  FileQuestion,
-  ImageOff,
   RefreshCw,
   Loader2,
   SlidersHorizontal,
@@ -55,354 +45,26 @@ import { categorizeMediaWithRetry, type CategorizerDiagnosticLog } from '../util
 import { mainThreadProfiler } from '../utils/performanceProfiler';
 import { createRafBatcher, createRafLatest } from '../utils/rafBatcher';
 import { metadataSearchWorkerClient } from '../services/metadataSearchWorkerClient';
-
-interface MediaDefectFlags {
-  inUnsorted: boolean;
-  missingSyn: boolean;
-  missingArt: boolean;
-  missingGen: boolean;
-  isUncategorized: boolean;
-}
-
-interface UncategorizedRowExtraProps {
-  items: MediaMetadata[];
-  flagsById: Map<string, MediaDefectFlags>;
-  hasManualMatch: boolean;
-  onSelectForWebCategorize: (item: MediaMetadata) => void;
-  onManualMatch?: (item: MediaMetadata) => void;
-}
-
-const UncategorizedMediaItemCard = React.memo(
-  ({
-    item,
-    flags,
-    hasManualMatch,
-    onSelectForWebCategorize,
-    onManualMatch,
-  }: {
-    item: MediaMetadata;
-    flags?: MediaDefectFlags;
-    hasManualMatch: boolean;
-    onSelectForWebCategorize: (item: MediaMetadata) => void;
-    onManualMatch?: (item: MediaMetadata) => void;
-  }) => {
-    const missingSyn = flags ? flags.missingSyn : isMediaMissingSynopsis(item);
-    const missingArt = flags ? flags.missingArt : isMediaMissingArtwork(item);
-    const missingGen = flags ? flags.missingGen : isMediaMissingGenres(item);
-    const inUnsorted = flags ? flags.inUnsorted : isMediaInUnsortedPath(item);
-    const displayPath = item.folderPath || item.recommendedFolderStructure || item.path;
-
-    return (
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3 rounded-xl bg-slate-900/90 hover:bg-slate-850 border border-slate-800 hover:border-slate-700 transition">
-        {/* Media Item Info */}
-        <div className="flex items-center gap-3 min-w-0">
-          {/* Thumbnail / Artwork Placeholder */}
-          <div className="w-11 h-14 rounded-lg bg-slate-950 border border-slate-800 shrink-0 overflow-hidden flex items-center justify-center relative">
-            {item.posterUrl && !missingArt ? (
-              <img
-                src={item.posterUrl}
-                alt={item.title}
-                loading="lazy"
-                decoding="async"
-                className="w-full h-full object-cover"
-                referrerPolicy="no-referrer"
-              />
-            ) : (
-              <div className="flex flex-col items-center justify-center text-slate-600">
-                <ImageOff className="w-4 h-4 text-amber-500/70 mb-0.5" />
-                <span className="text-[8px] font-mono">No Art</span>
-              </div>
-            )}
-          </div>
-
-          <div className="min-w-0 space-y-1">
-            <div className="flex items-center gap-2 flex-wrap">
-              <span className="text-xs font-bold text-white truncate max-w-xs sm:max-w-sm">
-                {item.title}
-              </span>
-              {item.year && (
-                <span className="text-[10px] text-slate-400 font-mono">
-                  ({item.year})
-                </span>
-              )}
-              <span
-                className={`px-1.5 py-0.2 rounded text-[9px] font-semibold uppercase ${
-                  item.type === 'series'
-                    ? 'bg-purple-950 text-purple-300 border border-purple-800/60'
-                    : item.type === 'album'
-                    ? 'bg-emerald-950 text-emerald-300 border border-emerald-800/60'
-                    : 'bg-cyan-950 text-cyan-300 border border-cyan-800/60'
-                }`}
-              >
-                {item.type}
-              </span>
-            </div>
-
-            {/* Defect Badges */}
-            <div className="flex items-center gap-1.5 flex-wrap">
-              {inUnsorted && (
-                <span className="px-1.5 py-0.5 rounded text-[10px] bg-orange-950/80 border border-orange-700/70 text-orange-300 flex items-center gap-1 font-medium">
-                  <FolderOpen className="w-3 h-3" />
-                  <span>Unsorted Path</span>
-                </span>
-              )}
-              {missingGen && (
-                <span className="px-1.5 py-0.5 rounded text-[10px] bg-indigo-950/80 border border-indigo-800/70 text-indigo-300 flex items-center gap-1 font-medium">
-                  <Tag className="w-3 h-3" />
-                  <span>Needs Genres</span>
-                </span>
-              )}
-              {missingSyn && (
-                <span className="px-1.5 py-0.5 rounded text-[10px] bg-red-950/80 border border-red-800/70 text-red-300 flex items-center gap-1 font-medium">
-                  <FileQuestion className="w-3 h-3" />
-                  <span>Missing Synopsis</span>
-                </span>
-              )}
-              {missingArt && (
-                <span className="px-1.5 py-0.5 rounded text-[10px] bg-amber-950/80 border border-amber-800/70 text-amber-300 flex items-center gap-1 font-medium">
-                  <ImageOff className="w-3 h-3" />
-                  <span>Missing Artwork</span>
-                </span>
-              )}
-              {displayPath && (
-                <span className="text-[10px] font-mono text-slate-500 truncate max-w-[220px] hidden md:inline" title={displayPath}>
-                  {displayPath}
-                </span>
-              )}
-            </div>
-          </div>
-        </div>
-
-        {/* One-Click Action Buttons */}
-        <div className="flex items-center gap-2 shrink-0 pt-1 sm:pt-0">
-          <button
-            type="button"
-            onClick={() => onSelectForWebCategorize(item)}
-            className="px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-bold transition flex items-center gap-1.5 shadow-xs cursor-pointer"
-            title="One-click AI Web Search & Categorize"
-          >
-            <Sparkles className="w-3.5 h-3.5" />
-            <span>Web Categorize</span>
-          </button>
-
-          {hasManualMatch && onManualMatch && (
-            <button
-              type="button"
-              onClick={() => onManualMatch(item)}
-              className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 hover:text-white text-[11px] font-semibold transition border border-slate-700 flex items-center gap-1 cursor-pointer"
-              title="Manual TMDB Match & AI Synopsis"
-            >
-              <Tag className="w-3.5 h-3.5 text-amber-400" />
-              <span>Manual Match</span>
-            </button>
-          )}
-        </div>
-      </div>
-    );
-  }
-);
-
-const UncategorizedMediaRow = ({
-  index,
-  style,
-  items,
-  flagsById,
-  hasManualMatch,
-  onSelectForWebCategorize,
-  onManualMatch,
-}: RowComponentProps<UncategorizedRowExtraProps>): React.ReactElement => {
-  const item = items[index];
-  return (
-    <div style={style} className="pb-2.5 pr-1">
-      {item ? (
-        <UncategorizedMediaItemCard
-          item={item}
-          flags={flagsById.get(item.id)}
-          hasManualMatch={hasManualMatch}
-          onSelectForWebCategorize={onSelectForWebCategorize}
-          onManualMatch={onManualMatch}
-        />
-      ) : null}
-    </div>
-  );
-};
-
-type UncatCategoryFilter = 'all' | 'movie' | 'series' | 'album';
-type UncatSubFilter = 'all' | 'unsorted' | 'synopsis' | 'artwork' | 'genres';
-
-interface UncatNavItem {
-  id: UncatSubFilter;
-  label: string;
-  count: number;
-  activeClass: string;
-  width: number;
-}
-
-interface UncatNavCellExtraProps {
-  items: UncatNavItem[];
-  activeFilter: UncatSubFilter;
-  onSelectFilter: (id: UncatSubFilter) => void;
-}
-
-const UncatNavCell = ({
-  columnIndex,
-  style,
-  items,
-  activeFilter,
-  onSelectFilter,
-}: CellComponentProps<UncatNavCellExtraProps>): React.ReactElement | null => {
-  const navItem = items[columnIndex];
-  if (!navItem) return null;
-  const isActive = activeFilter === navItem.id;
-  return (
-    <div style={style} className="pr-1.5 flex items-center">
-      <button
-        type="button"
-        onClick={() => onSelectFilter(navItem.id)}
-        className={`w-full h-[30px] px-2.5 py-1 rounded-md text-[11px] font-semibold transition cursor-pointer whitespace-nowrap truncate ${
-          isActive
-            ? navItem.activeClass
-            : 'bg-slate-900 text-slate-400 hover:text-white border border-slate-800'
-        }`}
-      >
-        {navItem.label} ({navItem.count})
-      </button>
-    </div>
-  );
-};
-
-interface SearchPresetItem {
-  name: string;
-  type: string;
-  category: string;
-}
-
-interface PresetNavCellExtraProps {
-  presets: SearchPresetItem[];
-  onSelectPreset: (preset: SearchPresetItem) => void;
-}
-
-const PresetNavCell = ({
-  columnIndex,
-  style,
-  presets,
-  onSelectPreset,
-}: CellComponentProps<PresetNavCellExtraProps>): React.ReactElement | null => {
-  const preset = presets[columnIndex];
-  if (!preset) return null;
-  return (
-    <div style={style} className="pr-1.5 flex items-center">
-      <button
-        type="button"
-        onClick={() => onSelectPreset(preset)}
-        className="w-full h-[28px] px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-300 hover:text-white border border-slate-800 text-[11px] font-medium transition cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap truncate"
-      >
-        <span className="truncate">{preset.name}</span>
-        <span className="text-[10px] text-indigo-400 opacity-80 shrink-0">({preset.category})</span>
-      </button>
-    </div>
-  );
-};
-
-interface ApiLogItemEntry {
-  id: string;
-  timestamp: string;
-  method: string;
-  url: string;
-  requestBody?: any;
-  status: number;
-  statusText: string;
-  headers: Record<string, string>;
-  responseBody?: any;
-  error?: string;
-}
-
-interface ApiLogRowExtraProps {
-  logs: ApiLogItemEntry[];
-}
-
-const ApiLogItemCard = React.memo(({ log }: { log: ApiLogItemEntry }) => {
-  const headerKeys = log.headers ? Object.keys(log.headers) : [];
-  const isOk = log.status >= 200 && log.status < 300;
-  const methodBadgeClass =
-    log.method === 'POST'
-      ? 'bg-indigo-950 text-indigo-300 border border-indigo-800/60'
-      : log.method.includes('FALLBACK') || log.method.includes('RESOLVER')
-      ? 'bg-amber-950 text-amber-300 border border-amber-800/60'
-      : log.method.startsWith('BATCH')
-      ? 'bg-purple-950 text-purple-300 border border-purple-800/60'
-      : 'bg-emerald-950 text-emerald-300 border border-emerald-800/60';
-
-  const formattedResponse = useMemo(() => {
-    if (log.responseBody === undefined || log.responseBody === null) return '';
-    if (typeof log.responseBody === 'string') return log.responseBody;
-    try {
-      return JSON.stringify(log.responseBody, null, 2);
-    } catch {
-      return String(log.responseBody);
-    }
-  }, [log.responseBody]);
-
-  return (
-    <div className="p-3 bg-slate-900 border border-slate-800 rounded-lg space-y-1.5">
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2 min-w-0">
-          <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold shrink-0 ${methodBadgeClass}`}>
-            {log.method}
-          </span>
-          <span className="text-slate-200 font-bold truncate" title={log.url}>
-            {log.url}
-          </span>
-        </div>
-        <div className="flex items-center gap-2 shrink-0">
-          <span
-            className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
-              isOk ? 'bg-emerald-950 text-emerald-400' : 'bg-rose-950 text-rose-400'
-            }`}
-          >
-            {log.status} {log.statusText}
-          </span>
-          <span className="text-slate-500 text-[10px]">{log.timestamp.split('T')[1]?.slice(0, 8)}</span>
-        </div>
-      </div>
-
-      {log.requestBody !== undefined && (
-        <div className="text-[11px] text-slate-400 break-all">
-          <strong className="text-indigo-400">Payload:</strong> {JSON.stringify(log.requestBody)}
-        </div>
-      )}
-
-      {headerKeys.length > 0 && (
-        <div className="text-[10px] text-slate-400 break-all">
-          <strong className="text-cyan-400">Headers:</strong>{' '}
-          {headerKeys.map((k) => `${k}: ${log.headers[k]}`).join(' | ')}
-        </div>
-      )}
-
-      {formattedResponse && (
-        <pre className="text-[10px] text-emerald-300/90 bg-slate-950/90 border border-slate-800/80 rounded p-2 max-h-24 overflow-y-auto whitespace-pre-wrap break-words">
-          {formattedResponse}
-        </pre>
-      )}
-
-      {log.error && (
-        <div className="text-[11px] text-rose-400 break-words">
-          <strong>Error:</strong> {log.error}
-        </div>
-      )}
-    </div>
-  );
-});
-
-const ApiLogRow = ({ index, style, logs }: RowComponentProps<ApiLogRowExtraProps>): React.ReactElement | null => {
-  const log = logs[index];
-  if (!log) return null;
-  return (
-    <div style={style} className="pb-2.5 pr-1">
-      <ApiLogItemCard log={log} />
-    </div>
-  );
-};
+import {
+  UncategorizedMediaRow,
+  UncatNavCell,
+  PresetNavCell,
+  POPULAR_SEARCH_PRESETS,
+  type MediaDefectFlags,
+  type UncategorizedRowExtraProps,
+  type UncatCategoryFilter,
+  type UncatSubFilter,
+  type UncatNavItem,
+  type UncatNavCellExtraProps,
+  type SearchPresetItem,
+  type PresetNavCellExtraProps,
+  type ApiLogItemEntry,
+  type ApiLogRowExtraProps,
+} from './categorizer/CategorizerRows';
+import {
+  CategorizerSearchResultCard,
+  CategorizerLogsDrawer,
+} from './categorizer/CategorizerPanels';
 
 interface WebSearchCategorizerModalProps {
   isOpen: boolean;
@@ -419,21 +81,6 @@ interface WebSearchCategorizerModalProps {
   mediaLibrary?: MediaMetadata[];
   sambaTree?: SambaShareNode[];
 }
-
-const POPULAR_SEARCH_PRESETS = [
-  { name: 'Breaking Bad', type: 'series', category: 'Crime / Drama' },
-  { name: '24', type: 'series', category: 'Action / Thriller' },
-  { name: 'Severance', type: 'series', category: 'Sci-Fi' },
-  { name: 'The Bear', type: 'series', category: 'Drama / Comedy' },
-  { name: 'Ted Lasso', type: 'series', category: 'Comedy' },
-  { name: 'Dune: Part Two', type: 'movie', category: 'Sci-Fi' },
-  { name: 'Interstellar', type: 'movie', category: 'Sci-Fi' },
-  { name: 'Succession', type: 'series', category: 'Drama' },
-  { name: 'Oppenheimer', type: 'movie', category: 'Drama / Biography' },
-  { name: 'Stranger Things', type: 'series', category: 'Sci-Fi / Horror' },
-  { name: 'Arcane', type: 'series', category: 'Animation / Sci-Fi' },
-  { name: 'The Office', type: 'series', category: 'Comedy' },
-];
 
 export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps> = React.memo(({
   isOpen,
@@ -1990,215 +1637,33 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
 
           {/* Search Result Card & Category Breakdown */}
           {resultData && (
-            <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-5 space-y-5 animate-in fade-in zoom-in-95 duration-200 shadow-xl">
-              <div className="flex flex-col sm:flex-row gap-5">
-                {/* Poster Artwork */}
-                <div className="w-28 sm:w-36 h-40 sm:h-52 rounded-xl overflow-hidden bg-slate-950 border border-slate-800 shrink-0 shadow-lg relative group">
-                  <img
-                    src={resultData.posterUrl}
-                    alt={resultData.title}
-                    className="w-full h-full object-cover"
-                  />
-                  <div className="absolute top-2 left-2 px-2 py-0.5 rounded bg-black/80 backdrop-blur-sm text-white font-bold text-[10px] uppercase">
-                    {resultData.type}
-                  </div>
-                </div>
-
-                {/* Details & Discovered Categories */}
-                <div className="flex-1 space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <h3 className="text-lg sm:text-xl font-bold text-white flex items-center gap-2">
-                        <span>{resultData.title}</span>
-                        <span className="text-sm text-slate-400 font-normal">({resultData.year})</span>
-                      </h3>
-                      {resultData.tagline && (
-                        <p className="text-xs italic text-indigo-400 mt-0.5">"{resultData.tagline}"</p>
-                      )}
-                    </div>
-
-                    <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-500/10 border border-amber-500/20 text-amber-300 text-xs font-bold">
-                      <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400" />
-                      <span>{resultData.rating?.toFixed(1) || '8.5'} / 10</span>
-                    </div>
-                  </div>
-
-                  {/* Discovered Categories Section */}
-                  <div className="space-y-1.5 bg-slate-950/70 p-3.5 rounded-xl border border-slate-800/80">
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="font-bold text-white flex items-center gap-1.5">
-                        <Tag className="w-3.5 h-3.5 text-indigo-400" />
-                        <span>Discovered Categories & Genres:</span>
-                      </span>
-                      <span className="text-[11px] text-slate-400">Click to set primary</span>
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-2 pt-1">
-                      {detectedCategories.map((genre) => {
-                        const isPrimary = selectedPrimaryCategory === genre;
-                        return (
-                          <button
-                            key={genre}
-                            type="button"
-                            onClick={() => setSelectedPrimaryCategory(genre)}
-                            className={`px-3 py-1.5 rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer ${
-                              isPrimary
-                                ? 'bg-indigo-600 text-white shadow-md shadow-indigo-600/30 ring-2 ring-indigo-400'
-                                : 'bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-700'
-                            }`}
-                          >
-                            <span>{genre}</span>
-                            {isPrimary && <Check className="w-3.5 h-3.5" />}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  {/* Synopsis */}
-                  <p className="text-xs text-slate-300 line-clamp-3 leading-relaxed">
-                    {resultData.overview}
-                  </p>
-
-                  {/* Meta Tags */}
-                  <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-400 pt-1">
-                    {resultData.directors && resultData.directors.length > 0 && (
-                      <div>
-                        <span className="text-slate-500">Director/Creator: </span>
-                        <span className="text-slate-300 font-medium">{resultData.directors.join(', ')}</span>
-                      </div>
-                    )}
-                    {resultData.studio && (
-                      <div>
-                        <span className="text-slate-500">Studio: </span>
-                        <span className="text-slate-300 font-medium">{resultData.studio}</span>
-                      </div>
-                    )}
-                    {resultData.certification && (
-                      <div>
-                        <span className="text-slate-500">Rating: </span>
-                        <span className="text-slate-300 font-medium">{resultData.certification}</span>
-                      </div>
-                    )}
-                  </div>
-                </div>
-              </div>
-
-              {/* Recommended File & Directory Structure */}
-              <div className="p-3 bg-slate-950 rounded-xl border border-slate-800/80 text-xs space-y-1">
-                <div className="flex items-center gap-1.5 text-slate-400 font-semibold">
-                  <HardDrive className="w-3.5 h-3.5 text-indigo-400" />
-                  <span>Recommended Samba Share Path:</span>
-                </div>
-                <div className="font-mono text-emerald-400 text-[11px] truncate bg-slate-900/90 px-2.5 py-1.5 rounded-lg border border-slate-800">
-                  {resultData.recommendedFolderStructure}
-                </div>
-              </div>
-
-              {/* Action Buttons */}
-              <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-800">
-                <div className="flex items-center gap-2">
-                  <button
-                    onClick={handleSave}
-                    className={`px-4 py-2 rounded-xl text-xs font-bold transition flex items-center gap-2 cursor-pointer ${
-                      isSaved
-                        ? 'bg-emerald-600 text-white'
-                        : 'bg-indigo-600 hover:bg-indigo-500 text-white shadow-md shadow-indigo-600/30'
-                    }`}
-                  >
-                    {isSaved ? (
-                      <>
-                        <CheckCircle2 className="w-4 h-4" />
-                        <span>Saved to Media Library!</span>
-                      </>
-                    ) : (
-                      <>
-                        <FolderPlus className="w-4 h-4" />
-                        <span>Save & Download Assets to Vault</span>
-                      </>
-                    )}
-                  </button>
-
-                  {onPlayMedia && (
-                    <button
-                      onClick={handleCategorizeAndPlay}
-                      className="px-4 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold transition flex items-center gap-1.5 shadow-md shadow-cyan-600/30 cursor-pointer"
-                    >
-                      <Play className="w-4 h-4 fill-white" />
-                      <span>Categorize & Play</span>
-                    </button>
-                  )}
-                </div>
-
-                {onOpenInNfoStudio && (
-                  <button
-                    onClick={() => {
-                      onOpenInNfoStudio(resultData);
-                      onClose();
-                    }}
-                    className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white text-xs font-semibold flex items-center gap-1.5 border border-slate-700 transition cursor-pointer"
-                  >
-                    <FileCode className="w-3.5 h-3.5 text-indigo-400" />
-                    <span>Open in NFO Studio</span>
-                  </button>
-                )}
-              </div>
-            </div>
+            <CategorizerSearchResultCard
+              resultData={resultData}
+              detectedCategories={detectedCategories}
+              selectedPrimaryCategory={selectedPrimaryCategory}
+              onSelectPrimaryCategory={setSelectedPrimaryCategory}
+              isSaved={isSaved}
+              onSave={handleSave}
+              onPlayMedia={onPlayMedia}
+              onCategorizeAndPlay={handleCategorizeAndPlay}
+              onOpenInNfoStudio={onOpenInNfoStudio}
+              onClose={onClose}
+            />
           )}
             </>
           )}
         </div>
         {/* Diagnostic Logs Panel Drawer */}
         {showLogsPanel && (
-          <div className="bg-slate-950 border-t border-slate-800 p-4 max-h-72 overflow-y-auto shrink-0 font-mono text-xs">
-            <div className="flex items-center justify-between mb-3 pb-2 border-b border-slate-800">
-              <div className="flex items-center gap-2 text-amber-400 font-bold">
-                <FileCode className="w-4 h-4" />
-                <span>API Diagnostic Inspector & Response Headers ({apiLogs.length} entries)</span>
-              </div>
-              <div className="flex items-center gap-2">
-                {onOpenApiDebugger && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onOpenApiDebugger();
-                    }}
-                    className="px-2 py-1 rounded bg-indigo-600 hover:bg-indigo-500 text-white text-[10px] font-semibold flex items-center gap-1 shadow-sm"
-                  >
-                    <span>Open Full API Debugger</span>
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setApiLogs([])}
-                  className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 text-[10px] cursor-pointer"
-                >
-                  Clear Logs
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShowLogsPanel(false)}
-                  className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 text-[10px] cursor-pointer"
-                >
-                  Close Logs
-                </button>
-              </div>
-            </div>
-            {apiLogs.length === 0 ? (
-              <p className="text-slate-500 italic py-2 text-center">No API requests recorded yet. Perform a search or categorize media to view network traces.</p>
-            ) : (
-              <List<ApiLogRowExtraProps>
-                rowCount={apiLogs.length}
-                rowHeight={dynamicApiLogRowHeight}
-                rowComponent={ApiLogRow}
-                rowProps={apiLogRowProps}
-                rowKey={getApiLogRowKey}
-                defaultHeight={200}
-                overscanCount={4}
-                style={{ height: Math.min(220, Math.max(96, apiLogs.length * 124)), width: '100%' }}
-              />
-            )}
-          </div>
+          <CategorizerLogsDrawer
+            apiLogs={apiLogs}
+            dynamicApiLogRowHeight={dynamicApiLogRowHeight}
+            apiLogRowProps={apiLogRowProps}
+            getApiLogRowKey={getApiLogRowKey}
+            onOpenApiDebugger={onOpenApiDebugger}
+            onClearLogs={() => setApiLogs([])}
+            onCloseLogs={() => setShowLogsPanel(false)}
+          />
         )}
       </div>
     </div>

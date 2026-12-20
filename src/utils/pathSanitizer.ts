@@ -116,7 +116,9 @@ export function sanitizeMediaSourcePath(rawPath: string, options?: { preserveAbs
         }
         return `${base}?${params.toString()}`;
       }
-    } catch {}
+    } catch (err) {
+      console.warn('[pathSanitizer] Failed parsing URL query parameters:', err);
+    }
     return trimmed;
   }
 
@@ -136,7 +138,9 @@ export function sanitizeMediaSourcePath(rawPath: string, options?: { preserveAbs
     if (trimmed.includes('%')) {
       trimmed = decodeURIComponent(trimmed);
     }
-  } catch {}
+  } catch (err) {
+    console.warn('[pathSanitizer] Failed URI-decoding path segment:', err);
+  }
 
   // Strip virtual franchise series suffixes
   trimmed = stripVirtualFranchiseSuffix(trimmed);

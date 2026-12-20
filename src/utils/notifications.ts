@@ -40,7 +40,9 @@ export function sendDesktopNotification(title: string, options?: NotificationOpt
             icon: 'https://images.unsplash.com/photo-1534447677768-be436bb09401?w=200&auto=format&fit=crop&q=80',
             ...options,
           });
-        } catch {}
+        } catch (err) {
+          console.warn('[notifications] Failed creating browser notification:', err);
+        }
       }
     });
   }

@@ -335,11 +335,28 @@ export const MediaSearch: React.FC<MediaSearchProps> = React.memo(({
     };
   }, [debouncedSearchQuery, selectedType, onIndexedDbSearch]);
 
+  const readResponseError = async (res: Response): Promise<string> => {
+    try {
+      const payload = await res.json();
+      const detail = payload?.error || payload?.message || payload?.details;
+      if (detail) return String(detail);
+    } catch (parseErr) {
+      console.warn('[MediaSearch] Failed parsing error response JSON:', parseErr);
+    }
+    return `HTTP ${res.status}`;
+  };
+
+  const formatRetryDetail = (err: unknown): string => {
+    const raw = err instanceof Error ? err.message : String(err || '');
+    const trimmed = raw.trim();
+    return trimmed ? ` (${trimmed})` : '';
+  };
+
   const fetchWatchStatus = useCallback(async (isCancelledRef?: { cancelled: boolean }) => {
     try {
       const res = await fetch('/api/db/history?limit=500');
       if (!res.ok) {
-        throw new Error(`HTTP ${res.status}`);
+        throw new Error(await readResponseError(res));
       }
       const data = await res.json();
       if (!isCancelledRef?.cancelled && data.success && Array.isArray(data.history)) {
@@ -362,7 +379,7 @@ export const MediaSearch: React.FC<MediaSearchProps> = React.memo(({
       if (!isCancelledRef?.cancelled) {
         setRetryBanner({
           source: 'history',
-          message: 'Could not load watch history badges from the local database.',
+          message: `Could not load watch history badges from the local database.${formatRetryDetail(err)}`,
           retryAction: () => {
             void fetchWatchStatus();
           },
@@ -442,7 +459,7 @@ export const MediaSearch: React.FC<MediaSearchProps> = React.memo(({
     try {
       const res = await fetch('/api/db/watchlist');
       if (!res.ok) {
-        throw new Error(`HTTP ${res.status}`);
+        throw new Error(await readResponseError(res));
       }
       const data = await res.json();
       if (!isCancelledRef?.cancelled && data.success && Array.isArray(data.watchlist)) {
@@ -455,7 +472,7 @@ export const MediaSearch: React.FC<MediaSearchProps> = React.memo(({
       if (!isCancelledRef?.cancelled) {
         setRetryBanner({
           source: 'watchlist',
-          message: 'Could not load your saved watchlist from the local database.',
+          message: `Could not load your saved watchlist from the local database.${formatRetryDetail(err)}`,
           retryAction: () => {
             void fetchWatchlist();
           },
@@ -486,7 +503,7 @@ export const MediaSearch: React.FC<MediaSearchProps> = React.memo(({
     try {
       const res = await fetch('/api/db/media/recent?limit=20');
       if (!res.ok) {
-        throw new Error(`HTTP ${res.status}`);
+        throw new Error(await readResponseError(res));
       }
       const data = await res.json();
       if (data.success && Array.isArray(data.items)) {
@@ -535,7 +552,7 @@ export const MediaSearch: React.FC<MediaSearchProps> = React.memo(({
       console.error('Failed to fetch recent media from SQLite:', err);
       setRetryBanner({
         source: 'recent',
-        message: 'Failed to load recently added titles from the local database.',
+        message: `Failed to load recently added titles from the local database.${formatRetryDetail(err)}`,
         retryAction: () => {
           void fetchRecentMedia();
         },
@@ -582,7 +599,7 @@ export const MediaSearch: React.FC<MediaSearchProps> = React.memo(({
         }),
       });
       if (!res.ok) {
-        throw new Error(`HTTP ${res.status}`);
+        throw new Error(await readResponseError(res));
       }
       setRetryBanner((prev) => (prev?.source === 'watchlist' ? null : prev));
     } catch (err) {
@@ -598,7 +615,7 @@ export const MediaSearch: React.FC<MediaSearchProps> = React.memo(({
       });
       setRetryBanner({
         source: 'watchlist',
-        message: `Could not update watchlist for "${media.title}".`,
+        message: `Could not update watchlist for "${media.title}".${formatRetryDetail(err)}`,
         retryAction: () => {
           void toggleWatchlist(media);
         },

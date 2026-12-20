@@ -143,7 +143,9 @@ export function getDirectPlaybackUrl(path?: string): string | undefined {
         const unwrapped = search.get('path') || search.get('file');
         if (unwrapped) return decodeURIComponent(unwrapped);
       }
-    } catch {}
+    } catch (err) {
+      console.warn('[mediaParserCore] Failed decoding unwrapped media URL:', err);
+    }
   }
   return trimmed;
 }

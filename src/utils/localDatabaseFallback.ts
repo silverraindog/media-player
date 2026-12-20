@@ -150,7 +150,9 @@ class LocalDatabaseFallbackService {
         localStorage.removeItem('samba_path_debug_logs');
         localStorage.setItem('sambavault_db_reset', 'true');
       }
-    } catch {}
+    } catch (err) {
+      console.warn('[localDatabaseFallback] Failed marking DB reset flag in localStorage:', err);
+    }
   }
 
   public syncWatchHistoryFromApi(items: any[]): void {
@@ -404,7 +406,9 @@ class LocalDatabaseFallbackService {
             if (raw) existingState = JSON.parse(raw);
             const merged = applyVaultStatePatch(existingState, bodyObj);
             localStorage.setItem('sambavault_persistent_vault_state', JSON.stringify(merged));
-          } catch {}
+          } catch (err) {
+            console.warn('[localDatabaseFallback] Failed saving patched vault state:', err);
+          }
           return new Response(
             JSON.stringify({ success: true, savedAt: new Date().toISOString() }),
             { status: 200, headers: { 'Content-Type': 'application/json' } }
@@ -414,7 +418,9 @@ class LocalDatabaseFallbackService {
         try {
           const raw = localStorage.getItem('sambavault_persistent_vault_state');
           if (raw) savedState = JSON.parse(raw);
-        } catch {}
+        } catch (err) {
+          console.warn('[localDatabaseFallback] Failed reading saved vault state:', err);
+        }
         return new Response(
           JSON.stringify({
             success: true,
@@ -572,27 +578,27 @@ class LocalDatabaseFallbackService {
             isMounted: true,
             smbSource: 'Local Storage Offline Cache',
             ping: {
-              samples: [1.2, 1.6, 1.4, 1.3],
-              packetsSent: 4,
-              packetsReceived: 4,
-              packetLossPercent: 0,
-              minLatencyMs: 1.2,
-              avgLatencyMs: 1.4,
-              maxLatencyMs: 1.6,
-              jitterMs: 0.4,
+              samples: [],
+              packetsSent: 0,
+              packetsReceived: 0,
+              packetLossPercent: 100,
+              minLatencyMs: null,
+              avgLatencyMs: null,
+              maxLatencyMs: null,
+              jitterMs: null,
             },
-            smbPort445: { open: true, latencyMs: 1.4 },
-            netbiosPort139: { open: true, latencyMs: 2.1 },
-            qualityRating: 'optimal',
-            healthScore: 98,
+            smbPort445: { open: false, latencyMs: null },
+            netbiosPort139: { open: false, latencyMs: null },
+            qualityRating: 'unavailable',
+            healthScore: 0,
             timestamp: new Date().toISOString(),
+            error: `Backend server unreachable: cannot run real network diagnostics for //${targetHost}/${targetShare}.`,
             logs: [
-              `[OFFLINE CACHE] Network Diagnostics simulated for //${targetHost}/${targetShare}`,
-              `[PING] 4/4 packets returned with 0% loss (Avg: 1.4ms)`,
-              `[SMB DIALECT] Active Protocol: SMB 3.1.1 (AES-128-GCM)`
+              `[OFFLINE] Backend diagnostics service unavailable for //${targetHost}/${targetShare}`,
+              `[INFO] Real ICMP/SMB port checks require the local Node server or desktop app.`,
             ],
           }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } }
+          { status: 503, headers: { 'Content-Type': 'application/json' } }
         );
       }
 

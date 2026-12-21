@@ -9,6 +9,7 @@ import { generateId } from './idGenerator';
  * and 500 Server Errors.
  */
 import { localDbFallback } from './localDatabaseFallback';
+import { clearOfflineCacheActive } from './offlineStatusStore';
 
 export type ApiRequestCategory =
   | 'metadata-primary'    // OMDb API
@@ -226,6 +227,10 @@ class ApiDebuggerStore {
             throw err;
           }
 
+          if (response.ok && url.includes('/api/')) {
+            clearOfflineCacheActive();
+          }
+
           if (
             response.status === 200 &&
             (url.includes('/api/db/history') || url.includes('/api/db/watchlist'))
@@ -291,6 +296,9 @@ class ApiDebuggerStore {
         try {
           response = await originalFetch(modifiedInput, init);
           durationMs = Math.round(performance.now() - startTime);
+          if (response.ok && url.includes('/api/')) {
+            clearOfflineCacheActive();
+          }
         } catch (err: any) {
           durationMs = Math.round(performance.now() - startTime);
 

@@ -51,7 +51,31 @@ import {
   isVaultStatePatch,
   type VaultStateSections,
 } from '../src/utils/vaultStateDiff';
-import type { MediaMetadata, SambaConfig, SambaShareNode } from '../src/types';
+import {
+  detectMediaType,
+  extractEpisodeInfoFromFilename,
+  extractResolution,
+  extractSeasonNumberFromPath,
+  findUnimportedUnsortedNodes,
+  parseTitleAndYear,
+} from '../src/utils/mediaExtractor';
+import {
+  buildUnifiedCollections,
+  extractCollectionFromPath,
+} from '../src/utils/collections';
+import {
+  autoFixNfoXmlSyntax,
+  insertAllMissingTagsIntoXml,
+  insertMissingTagIntoXml,
+  validateNfoXmlContent,
+} from '../src/utils/nfoXmlHelpers';
+import {
+  clearOfflineCacheActive,
+  dismissOfflineBanner,
+  getOfflineStatusSnapshot,
+  subscribeOfflineStatus,
+} from '../src/utils/offlineStatusStore';
+import type { MediaCollection, MediaMetadata, SambaConfig, SambaShareNode } from '../src/types';
 
 let passed = 0;
 let failed = 0;
@@ -592,6 +616,206 @@ async function main() {
       (applied.syncLogs || []).map((l: any) => l.id),
       ['log-2', 'log-1']
     );
+  });
+
+  await test('mediaExtractor parses titles, seasons, episodes, resolution, and unsorted nodes accurately', () => {
+    const parsedMovie = parseTitleAndYear('Arrival (2016) [1080p] BluRay x264.mkv');
+    assert.equal(parsedMovie.title, 'Arrival');
+    assert.equal(parsedMovie.year, 2016);
+
+    const parsedSeries = parseTitleAndYear('Severance.S02E03.1080p.WEB-DL.mkv');
+    assert.equal(parsedSeries.title, 'Severance');
+    assert.equal(parsedSeries.season, 2);
+    assert.equal(parsedSeries.episode, 3);
+
+    assert.equal(extractSeasonNumberFromPath('/Volumes/media/Shows/Severance/Season 02/S02E01.mkv'), 2);
+    assert.equal(extractSeasonNumberFromPath('/Volumes/media/Shows/Severance/Specials/Bonus.mkv'), 0);
+
+    const epInfo = extractEpisodeInfoFromFilename('Severance.S02E03.Who.Is.Alive.1080p.mkv', 1);
+    assert.deepEqual(epInfo, { season: 2, episode: 3, episodeTitle: 'Who Is Alive' });
+
+    assert.equal(detectMediaType('Music/Album/01 - Track.flac'), 'album');
+    assert.equal(detectMediaType('Shows/Severance/S01E01.mkv'), 'series');
+    assert.equal(detectMediaType('Movies/Heat (1995)/Heat.mkv'), 'movie');
+    assert.equal(extractResolution('Movie.2160p.HDR.mkv'), '4K');
+    assert.equal(extractResolution('Show.S01E01.1080p.WEB-DL.mkv'), '1080p');
+
+    const tree: SambaShareNode[] = [
+      {
+        id: 'unsorted',
+        name: 'Unsorted',
+        path: 'Unsorted',
+        type: 'folder',
+        children: [
+          { id: 'u1', name: 'New.Film.2024.mkv', path: 'Unsorted/New.Film.2024.mkv', type: 'file' },
+          { id: 'u2', name: 'Known.Film.2023.mkv', path: 'Unsorted/Known.Film.2023.mkv', type: 'file' },
+          { id: 'u3', name: 'notes.txt', path: 'Unsorted/notes.txt', type: 'file' },
+        ],
+      },
+    ];
+    const existing: MediaMetadata[] = [
+      {
+        id: 'known-1',
+        title: 'Known Film',
+        type: 'movie',
+        year: 2023,
+        overview: '',
+        genres: [],
+        rating: 7.5,
+        posterUrl: '',
+        fanartUrl: '',
+        path: 'Unsorted/Known.Film.2023.mkv',
+      },
+    ];
+    const unimported = findUnimportedUnsortedNodes(tree, existing);
+    assert.deepEqual(unimported.folderPaths, ['Unsorted']);
+    assert.equal(unimported.fileNodes.length, 1);
+    assert.equal(unimported.fileNodes[0].node.name, 'New.Film.2024.mkv');
+  });
+
+  await test('buildUnifiedCollections merges custom and folder collections, honors exclusions, and classifies formats', () => {
+    assert.deepEqual(
+      extractCollectionFromPath('/Volumes/media/Franchises/MCU/Iron Man (2008)/Iron Man.mkv'),
+      { name: 'MCU', matchedRootPath: '/Volumes/media/Franchises/MCU', matchedRootSegment: 'Franchises' }
+    );
+    assert.deepEqual(
+      extractCollectionFromPath('collections/Dune/Dune.2021.mkv'),
+      { name: 'Dune', matchedRootPath: 'collections/Dune', matchedRootSegment: 'collections' }
+    );
+
+    const library: MediaMetadata[] = [
+      {
+        id: 'm1',
+        title: 'Iron Man',
+        type: 'movie',
+        year: 2008,
+        overview: 'Armor hero.',
+        genres: ['Action'],
+        rating: 7.9,
+        posterUrl: 'https://cdn.example.com/im.jpg',
+        fanartUrl: '',
+        folderPath: 'Franchises/MCU/Iron Man (2008)',
+      },
+      {
+        id: 's1',
+        title: 'Loki',
+        type: 'series',
+        year: 2021,
+        overview: 'Multiverse.',
+        genres: ['Sci-Fi'],
+        rating: 8.2,
+        posterUrl: 'https://cdn.example.com/loki.jpg',
+        fanartUrl: '',
+        folderPath: 'Franchises/MCU/Loki',
+      },
+      {
+        id: 'a1',
+        title: 'MCU Soundtrack',
+        type: 'album',
+        year: 2019,
+        overview: 'Score.',
+        genres: ['Soundtrack'],
+        rating: 8.0,
+        posterUrl: '',
+        fanartUrl: '',
+      },
+    ];
+
+    const custom: MediaCollection[] = [
+      {
+        id: 'col-mcu',
+        name: 'MCU',
+        description: 'Marvel Cinematic Universe',
+        source: 'custom',
+        itemIds: ['m1', 'a1'],
+        excludedItemIds: ['s1'],
+        createdAt: '2026-01-01T00:00:00.000Z',
+      },
+    ];
+
+    const unified = buildUnifiedCollections(library, custom);
+    assert.equal(unified.length, 1);
+    const mcu = unified[0];
+    assert.equal(mcu.source, 'hybrid');
+    assert.equal(mcu.movies.length, 1);
+    assert.equal(mcu.music.length, 1);
+    assert.equal(mcu.series.length, 0, 'Expected excluded series s1 to stay excluded');
+    assert.equal(mcu.items.length, 2);
+  });
+
+  await test('nfoXmlHelpers validates syntax, detects missing Kodi tags, inserts tags, and auto-fixes XML', () => {
+    const emptyRes = validateNfoXmlContent('   ');
+    assert.equal(emptyRes.isValid, false);
+    assert.equal(emptyRes.errors[0].message, 'XML document is empty');
+
+    const badXml = `<movie>\n  <title>Dune & Friends</title>\n  <plot>Sand planet.\n</movie>`;
+    const badRes = validateNfoXmlContent(badXml);
+    assert.equal(badRes.isValid, false);
+    assert.ok(badRes.errors.some((e) => e.message.includes("Unescaped '&'")));
+    assert.ok(badRes.errors.some((e) => e.message.includes('Mismatched closing tag')));
+
+    const fixedAmp = autoFixNfoXmlSyntax(`<movie>\n  <title>Dune & Friends</title>\n</movie>`);
+    assert.ok(fixedAmp.startsWith('<?xml version="1.0"'));
+    assert.ok(fixedAmp.includes('<title>Dune &amp; Friends</title>'));
+
+    const validSparseRes = validateNfoXmlContent(fixedAmp, {
+      title: 'Dune',
+      year: 2021,
+      overview: 'Desert world',
+      rating: 8.4,
+      genres: ['Sci-Fi'],
+    });
+    assert.equal(validSparseRes.isValid, true);
+    assert.deepEqual(
+      validSparseRes.missingTags.map((t) => t.tag),
+      ['plot', 'rating', 'year', 'genre']
+    );
+
+    const withPlot = insertMissingTagIntoXml(fixedAmp, validSparseRes.missingTags[0]);
+    assert.ok(withPlot.includes('<plot>Desert world</plot>'));
+
+    const withAll = insertAllMissingTagsIntoXml(fixedAmp, validSparseRes.missingTags);
+    const afterInsertRes = validateNfoXmlContent(withAll);
+    assert.equal(afterInsertRes.isValid, true);
+    assert.equal(afterInsertRes.missingTags.length, 0);
+  });
+
+  await test('offlineStatusStore activates on localDbFallback cached reads and resets when cleared', async () => {
+    clearOfflineCacheActive();
+    assert.equal(getOfflineStatusSnapshot().isOfflineCached, false);
+
+    const seenStates: boolean[] = [];
+    const unsubscribe = subscribeOfflineStatus((snap) => {
+      seenStates.push(snap.isOfflineCached);
+    });
+
+    try {
+      for (const route of ['/api/db/media', '/api/db/history', '/api/collections', '/api/vault/state']) {
+        clearOfflineCacheActive();
+        const res = localDbFallback.handleDbRequestFallback(route, 'GET');
+        assert.ok(res, `Expected cached Response for GET ${route}`);
+        assert.equal(res.status, 200, `Expected HTTP 200 cache hit for GET ${route}`);
+        const payload = await res.json();
+        assert.equal(payload.source, 'local_storage_cache');
+        const snap = getOfflineStatusSnapshot();
+        assert.equal(snap.isOfflineCached, true);
+        assert.equal(snap.lastFallbackRoute, route);
+        assert.equal(snap.dismissed, false);
+      }
+
+      dismissOfflineBanner();
+      assert.equal(getOfflineStatusSnapshot().dismissed, true);
+
+      clearOfflineCacheActive();
+      const cleared = getOfflineStatusSnapshot();
+      assert.equal(cleared.isOfflineCached, false);
+      assert.equal(cleared.lastFallbackRoute, null);
+      assert.ok(seenStates.includes(true));
+      assert.equal(seenStates[seenStates.length - 1], false);
+    } finally {
+      unsubscribe();
+      clearOfflineCacheActive();
+    }
   });
 
   console.log(`\nUnit tests summary: ${passed} passed, ${failed} failed\n`);

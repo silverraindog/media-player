@@ -101,7 +101,9 @@ class TranscodeService {
   public async transcode(path: string, mediaType: 'audio' | 'video'): Promise<string> {
     const previousOutput = this.activeStatus.get(path)?.outputPath;
     if (previousOutput && previousOutput.includes('sambavault-transcode-')) {
-      cleanupTranscodedFile(previousOutput).catch(() => {});
+      cleanupTranscodedFile(previousOutput).catch((err) => {
+        console.warn('[TranscodeService] Failed cleaning up previous transcoded file:', previousOutput, err);
+      });
     }
 
     this.setStatus(path, {

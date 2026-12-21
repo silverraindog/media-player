@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/tauri';
 import { applyVaultStatePatch, isVaultStatePatch } from '../utils/vaultStateDiff';
+import { clearOfflineCacheActive } from '../utils/offlineStatusStore';
 
 export const isTauri = typeof window !== 'undefined' && Boolean(
   (window as any).__TAURI__ ||
@@ -49,18 +50,30 @@ export async function apiCall<T>(endpoint: string, options: any = {}): Promise<T
         }
       }
       if (endpoint.includes('/movies') || typeParam.toLowerCase() === 'movie' || typeParam.toLowerCase() === 'movies') {
-        const items = await invoke<any[]>('get_movies').catch(() => []);
+        const items = await invoke<any[]>('get_movies').catch((err) => {
+          console.warn('[apiCall] Tauri get_movies IPC failed, falling back to empty list:', err);
+          return [];
+        });
         return { success: true, count: items.length, items } as any;
       }
       if (endpoint.includes('/series') || typeParam.toLowerCase() === 'series') {
-        const items = await invoke<any[]>('get_series').catch(() => []);
+        const items = await invoke<any[]>('get_series').catch((err) => {
+          console.warn('[apiCall] Tauri get_series IPC failed, falling back to empty list:', err);
+          return [];
+        });
         return { success: true, count: items.length, items } as any;
       }
       if (endpoint.includes('/music') || endpoint.includes('/albums') || typeParam.toLowerCase() === 'music' || typeParam.toLowerCase() === 'album' || typeParam.toLowerCase() === 'albums') {
-        const items = await invoke<any[]>('get_albums').catch(() => []);
+        const items = await invoke<any[]>('get_albums').catch((err) => {
+          console.warn('[apiCall] Tauri get_albums IPC failed, falling back to empty list:', err);
+          return [];
+        });
         return { success: true, count: items.length, items } as any;
       }
-      const items = await invoke<any[]>('get_all_media').catch(() => []);
+      const items = await invoke<any[]>('get_all_media').catch((err) => {
+        console.warn('[apiCall] Tauri get_all_media IPC failed, falling back to empty list:', err);
+        return [];
+      });
       return { success: true, count: items.length, items } as any;
     }
     if (endpoint === '/api/db/media' && options.method === 'POST') {
@@ -93,7 +106,10 @@ export async function apiCall<T>(endpoint: string, options: any = {}): Promise<T
       return { success: true, count: rustItems.length } as any;
     }
     if (endpoint === '/api/vault/state' && (!options.method || options.method === 'GET')) {
-      const stateJson = await invoke<string | null>('get_vault_state').catch(() => null);
+      const stateJson = await invoke<string | null>('get_vault_state').catch((err) => {
+        console.warn('[apiCall] Tauri get_vault_state IPC failed, checking localStorage fallback:', err);
+        return null;
+      });
       if (stateJson) {
         try {
           return { success: true, hasSavedState: true, state: JSON.parse(stateJson) } as any;
@@ -134,7 +150,10 @@ export async function apiCall<T>(endpoint: string, options: any = {}): Promise<T
           console.warn('[apiCall] Failed reading existing localStorage vault state for patch:', err);
         }
         if (!existingState) {
-          const diskJson = await invoke<string | null>('get_vault_state').catch(() => null);
+          const diskJson = await invoke<string | null>('get_vault_state').catch((err) => {
+            console.warn('[apiCall] Tauri get_vault_state IPC failed during patch merge:', err);
+            return null;
+          });
           if (diskJson) {
             try {
               existingState = JSON.parse(diskJson);
@@ -167,8 +186,12 @@ export async function apiCall<T>(endpoint: string, options: any = {}): Promise<T
       return { success: true, watchlist: list, count: list.length } as any;
     }
     if (endpoint === '/api/db/reset') {
-      await invoke('reset_database').catch(() => {});
-      await invoke('save_vault_state', { stateJson: JSON.stringify({ mediaLibrary: [], sambaTree: [] }) }).catch(() => {});
+      await invoke('reset_database').catch((err) => {
+        console.warn('[apiCall] Tauri reset_database IPC failed during reset:', err);
+      });
+      await invoke('save_vault_state', { stateJson: JSON.stringify({ mediaLibrary: [], sambaTree: [] }) }).catch((err) => {
+        console.warn('[apiCall] Tauri save_vault_state IPC failed during reset:', err);
+      });
       try {
         localStorage.removeItem('sambavault_persistent_vault_state');
       } catch (err) {
@@ -195,6 +218,7 @@ export async function apiCall<T>(endpoint: string, options: any = {}): Promise<T
     }
     const res = await window.fetch(effectiveUrl, options);
     if (!res.ok) throw new Error(`API error: ${res.statusText}`);
+    clearOfflineCacheActive();
     return res.json();
   } catch (err) {
     // If backend fetch failed, use localDbFallback

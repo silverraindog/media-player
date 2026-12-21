@@ -380,26 +380,88 @@ async function main() {
 
     // Extracted metadata router checks (non-network stubs)
     await check('POST /api/metadata/search missing query', 'POST', '/api/metadata/search', 400, undefined, {});
+    await check('POST /api/metadata/search whitespace query', 'POST', '/api/metadata/search', 400, undefined, { query: '   ' });
+    await check(
+      'POST /api/metadata/search valid query returns structured payload',
+      'POST',
+      '/api/metadata/search',
+      200,
+      (j) => (j?.success === true && j?.data?.title === 'Dune' ? null : `unexpected search payload: ${JSON.stringify(j)}`),
+      { query: 'Dune', type: 'movie' }
+    );
     await check('POST /api/metadata/categorize missing name', 'POST', '/api/metadata/categorize', 400, undefined, {});
+    await check('POST /api/metadata/categorize whitespace name', 'POST', '/api/metadata/categorize', 400, undefined, { name: '   ' });
+    await check(
+      'POST /api/metadata/categorize resolves stubbed movie metadata',
+      'POST',
+      '/api/metadata/categorize',
+      200,
+      (j) => (j?.success === true && j?.data?.title === 'Arrival' ? null : `unexpected categorize payload: ${JSON.stringify(j)}`),
+      { name: 'Arrival', type: 'movie', year: 2016 }
+    );
     await check('POST /api/metadata/secondary-fallback missing name', 'POST', '/api/metadata/secondary-fallback', 400, undefined, {});
+    await check('POST /api/metadata/batch-categorize missing items', 'POST', '/api/metadata/batch-categorize', 400, undefined, {});
     await check('POST /api/metadata/batch-categorize empty items', 'POST', '/api/metadata/batch-categorize', 400, undefined, { items: [] });
+    await check(
+      'POST /api/metadata/batch-categorize mixed string & object array',
+      'POST',
+      '/api/metadata/batch-categorize',
+      200,
+      (j) =>
+        j?.success === true &&
+        Array.isArray(j?.results) &&
+        j.results.length === 2 &&
+        j.results[1]?.type === 'series'
+          ? null
+          : `unexpected batch-categorize payload: ${JSON.stringify(j)}`,
+      { items: ['Heat (1995)', { title: 'Severance', type: 'series', year: 2022 }] }
+    );
     await check('POST /api/metadata/parse-filename missing filenames', 'POST', '/api/metadata/parse-filename', 400, undefined, {});
     await check(
-      'POST /api/metadata/parse-filename instant regex',
+      'POST /api/metadata/parse-filename instant regex (series, movie, audio)',
       'POST',
       '/api/metadata/parse-filename',
       200,
       (j) =>
         j?.success === true &&
+        j?.results?.length === 3 &&
         j?.results?.[0]?.detectedType === 'series' &&
         j?.results?.[0]?.detectedSeason === 1 &&
-        j?.results?.[0]?.detectedEpisode === 2
+        j?.results?.[0]?.detectedEpisode === 2 &&
+        j?.results?.[1]?.detectedType === 'movie' &&
+        j?.results?.[1]?.detectedYear === 2021 &&
+        j?.results?.[2]?.detectedType === 'album'
           ? null
-          : `unexpected parse-filename result`,
-      { filenames: ['Breaking.Bad.S01E02.1080p.BluRay.x264.mkv'] }
+          : `unexpected parse-filename result: ${JSON.stringify(j)}`,
+      {
+        filenames: [
+          'Breaking.Bad.S01E02.1080p.BluRay.x264.mkv',
+          'Dune.2021.2160p.WEB-DL.mkv',
+          '01.Everything.In.Its.Right.Place.flac',
+        ],
+      }
     );
     await check('POST /api/metadata/generate-synopsis missing title', 'POST', '/api/metadata/generate-synopsis', 400, undefined, {});
     await check('POST /api/metadata/batch-enrich non-array items', 'POST', '/api/metadata/batch-enrich', 400, undefined, { items: 'bad' });
+    await check(
+      'POST /api/metadata/batch-enrich empty items returns empty results',
+      'POST',
+      '/api/metadata/batch-enrich',
+      200,
+      (j) => (j?.success === true && Array.isArray(j?.results) && j.results.length === 0 ? null : `unexpected empty batch-enrich payload`),
+      { items: [] }
+    );
+    await check(
+      'POST /api/metadata/batch-enrich offline stubs return structured results array',
+      'POST',
+      '/api/metadata/batch-enrich',
+      200,
+      (j) =>
+        j?.success === true && Array.isArray(j?.results)
+          ? null
+          : `unexpected batch-enrich item payload: ${JSON.stringify(j)}`,
+      { items: [{ id: 'enrich-1', title: 'Unknown Film', type: 'movie', year: 2024, hasPoster: false, hasSynopsis: false }] }
+    );
 
     // Extracted Samba FS & streaming router checks (no fake FFmpeg previews / no bogus rename placeholders)
     const streamMissingStart = Date.now();

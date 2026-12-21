@@ -18,6 +18,7 @@ import {
 import { Header } from './components/Header';
 import { MenuBar } from './components/MenuBar';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { OfflineCacheBanner } from './components/OfflineCacheBanner';
 
 // Lazy-load tabs and heavy modals/overlays so the initial entry bundle stays lean
 const MediaSearch = lazy(() => import('./components/MediaSearch').then((m) => ({ default: m.MediaSearch })));
@@ -792,6 +793,8 @@ export default function App() {
         serverVersionInfo={serverVersionInfo}
         syncProgress={syncProgress}
       />
+
+      <OfflineCacheBanner />
 
       {syncProgress.isActive && (
         <div className="max-w-7xl mx-auto w-full px-4 sm:px-6 lg:px-8 pt-4">

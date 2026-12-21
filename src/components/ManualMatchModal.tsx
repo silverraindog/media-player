@@ -12,18 +12,9 @@ import {
   Folder,
   FileText,
   Layers,
-  ChevronDown,
-  ChevronUp,
-  Plus,
-  Edit2,
-  Trash2,
   Database,
-  ArrowRight,
   Wand2,
   RefreshCw,
-  Image,
-  Tag,
-  Star,
 } from 'lucide-react';
 import {
   MediaMetadata,
@@ -39,8 +30,10 @@ import {
   detectMediaType,
 } from '../utils/mediaExtractor';
 import { CURATED_MEDIA_DATABASE } from '../data/curatedMedia';
-import { downloadMediaArtwork } from '../utils/zipDownloader';
 import { saveMediaToTauriDb } from '../utils/tauriBridge';
+import { ManualMatchSeriesEpisodes } from './manual-match/ManualMatchSeriesEpisodes';
+import { ManualMatchArtworkSection } from './manual-match/ManualMatchArtworkSection';
+import { ManualMatchPreviewCard } from './manual-match/ManualMatchPreviewCard';
 
 export interface ManualMatchModalProps {
   isOpen: boolean;
@@ -57,66 +50,55 @@ export const ManualMatchModal: React.FC<ManualMatchModalProps> = ({
   onSaveMatchedMedia,
   initialMediaType,
 }) => {
-  if (!isOpen) return null;
-
-  // Extracted folder and file info
   const [folderName, setFolderName] = useState('');
   const [fileName, setFileName] = useState('');
   const [detectedSeason, setDetectedSeason] = useState<number | undefined>(undefined);
   const [detectedEpisode, setDetectedEpisode] = useState<number | undefined>(undefined);
 
-  // Manual inputs
   const [mediaType, setMediaType] = useState<MediaType>(initialMediaType || 'series');
   const [customTitle, setCustomTitle] = useState('');
   const [customYear, setCustomYear] = useState<number>(new Date().getFullYear());
   const [customSeasonNumber, setCustomSeasonNumber] = useState<number>(1);
-  
-  // Custom Synopsis & Metadata fields
+
   const [customOverview, setCustomOverview] = useState('');
   const [customTagline, setCustomTagline] = useState('');
   const [customGenres, setCustomGenres] = useState('Drama, Feature');
   const [customRating, setCustomRating] = useState<number>(8.5);
   const [customPosterUrl, setCustomPosterUrl] = useState('');
-  
-  // Picture / Poster Search states
+
   const [pictureSearchQuery, setPictureSearchQuery] = useState('');
   const [isSearchingPictures, setIsSearchingPictures] = useState(false);
   const [pictureResults, setPictureResults] = useState<string[]>([]);
   const [pictureSearchError, setPictureSearchError] = useState<string | null>(null);
 
-  // Scraped / Generated result
   const [isSearching, setIsSearching] = useState(false);
   const [isFetchingSynopsisOnly, setIsFetchingSynopsisOnly] = useState(false);
   const [generatingEpIndex, setGeneratingEpIndex] = useState<number | null>(null);
   const [searchError, setSearchError] = useState<string | null>(null);
+  const [episodeError, setEpisodeError] = useState<{ index: number; message: string } | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
   const [previewMedia, setPreviewMedia] = useState<MediaMetadata | null>(null);
-  
-  // Custom Episode list editor for series
+
   const [episodesList, setEpisodesList] = useState<EpisodeMetadata[]>([]);
   const [expandedEpisodeIndex, setExpandedEpisodeIndex] = useState<number | null>(0);
   const [saveStatus, setSaveStatus] = useState<'Unsaved Changes' | 'Writing to Samba...' | 'Saved to Vault'>('Unsaved Changes');
 
-  // Mark changes as unsaved when metadata fields change
   useEffect(() => {
     setSaveStatus('Unsaved Changes');
   }, [customTitle, customOverview, customTagline, customGenres, customRating, customPosterUrl, customSeasonNumber]);
 
-  // Parse path when modal opens or path changes
   useEffect(() => {
-    if (rawPathOrName) {
+    if (isOpen && rawPathOrName) {
       const normalized = rawPathOrName.replace(/\\/g, '/');
       const segments = normalized.split('/').filter(Boolean);
-      
+
       const lastSegment = segments[segments.length - 1] || '';
       const parentFolder = segments.length > 1 ? segments[segments.length - 2] : '';
-      
+
       setFileName(lastSegment);
       setFolderName(parentFolder || segments[0] || '');
 
-      // Check folder for Season number (e.g. season 1, S01, Staffel 2, etc.)
       const seasonFromFolder = extractSeasonNumberFromPath(rawPathOrName);
-      
-      // Check file for episode & season info
       const epInfo = extractEpisodeInfoFromFilename(lastSegment);
       const parsedGeneral = parseTitleAndYear(lastSegment);
 
@@ -130,7 +112,6 @@ export const ManualMatchModal: React.FC<ManualMatchModalProps> = ({
       setDetectedEpisode(epInfo.episode);
       setCustomSeasonNumber(resolvedSeason);
 
-      // Clean default candidate title
       let candidateTitle = parsedGeneral.title;
       if (!candidateTitle || candidateTitle === lastSegment) {
         if (parentFolder && !/^(season|staffel|saison|s\d+|specials)$/i.test(parentFolder)) {
@@ -141,17 +122,24 @@ export const ManualMatchModal: React.FC<ManualMatchModalProps> = ({
       setCustomTitle(initialCandidate);
       setCustomYear(parsedGeneral.year || new Date().getFullYear());
 
-      // Initialize default overview placeholder
       setCustomOverview(`${initialCandidate || 'Media Title'} synopsis and description.`);
       setCustomTagline('Original Media Vault Edition');
       setCustomPosterUrl(buildLocalPosterDataUri(initialCandidate || 'Media Title', detectedType));
 
-      // Try initial automated match
-      handleAutoLookup(initialCandidate, detectedType, resolvedSeason, resolvedEpisode, epInfo.episodeTitle);
+      void handleAutoLookup(initialCandidate, detectedType, resolvedSeason, resolvedEpisode, epInfo.episodeTitle);
     }
-  }, [rawPathOrName, initialMediaType]);
+  }, [isOpen, rawPathOrName, initialMediaType]);
 
-  // Automated lookup in local curated database and API
+  const parseSafeJson = (text: string, context: string): any => {
+    if (!text) return null;
+    try {
+      return JSON.parse(text);
+    } catch (err) {
+      console.warn(`[ManualMatchModal] Failed parsing JSON in ${context}:`, err);
+      return null;
+    }
+  };
+
   const handleAutoLookup = async (
     titleQuery: string,
     type: MediaType,
@@ -164,7 +152,6 @@ export const ManualMatchModal: React.FC<ManualMatchModalProps> = ({
     setSearchError(null);
 
     try {
-      // 1. Check local curated database first for fast match
       const localMatch = CURATED_MEDIA_DATABASE.find(
         (m) => m.title.toLowerCase() === titleQuery.toLowerCase().trim() && m.type === type
       );
@@ -181,17 +168,15 @@ export const ManualMatchModal: React.FC<ManualMatchModalProps> = ({
           const matchedSeason = localMatch.seasons.find((s) => s.seasonNumber === seasonNum) || localMatch.seasons[0];
           setEpisodesList(matchedSeason.episodes || []);
         }
-        setIsSearching(false);
         return;
       }
 
-      // 2. Query server metadata scraper / Gemini generator
       const res = await fetch('/api/metadata/generate-synopsis', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           title: titleQuery,
-          type: type,
+          type,
           year: customYear,
           seasonNumber: seasonNum,
           episodeNumber: episodeNum,
@@ -201,12 +186,7 @@ export const ManualMatchModal: React.FC<ManualMatchModalProps> = ({
 
       if (res.ok) {
         const text = await res.text();
-        let json: any = null;
-        try {
-          json = text ? JSON.parse(text) : null;
-        } catch {
-          json = null;
-        }
+        const json = parseSafeJson(text, 'auto-lookup');
         if (json && json.success && json.data) {
           const d = json.data;
           const overviewText = d.overview || `${titleQuery} synopsis and media package.`;
@@ -216,7 +196,6 @@ export const ManualMatchModal: React.FC<ManualMatchModalProps> = ({
           let poster = d.posterUrl && !d.posterUrl.includes('unsplash.com') ? d.posterUrl : '';
           let fanart = d.fanartUrl && !d.fanartUrl.includes('unsplash.com') ? d.fanartUrl : '';
 
-          // If poster is missing, try live fetch
           if (!poster) {
             try {
               const artRes = await fetch('/api/media/fetch-art', {
@@ -234,12 +213,8 @@ export const ManualMatchModal: React.FC<ManualMatchModalProps> = ({
             }
           }
 
-          if (!poster) {
-            poster = buildLocalPosterDataUri(d.title || titleQuery, type);
-          }
-          if (!fanart) {
-            fanart = poster;
-          }
+          if (!poster) poster = buildLocalPosterDataUri(d.title || titleQuery, type);
+          if (!fanart) fanart = poster;
 
           setCustomOverview(overviewText);
           setCustomTagline(taglineText);
@@ -249,7 +224,7 @@ export const ManualMatchModal: React.FC<ManualMatchModalProps> = ({
 
           const newMedia: MediaMetadata = {
             id: `matched-${type}-${Date.now()}`,
-            type: type,
+            type,
             title: d.title || titleQuery,
             year: d.year || customYear,
             overview: overviewText,
@@ -296,9 +271,10 @@ export const ManualMatchModal: React.FC<ManualMatchModalProps> = ({
           }
           return;
         }
+      } else {
+        throw new Error(`Metadata service returned HTTP ${res.status}`);
       }
 
-      // Offline / Desktop fallback
       const resolved = await resolveMediaWithFallback(titleQuery, type, customYear);
       if (resolved) {
         setCustomOverview(resolved.overview);
@@ -320,13 +296,12 @@ export const ManualMatchModal: React.FC<ManualMatchModalProps> = ({
       }
     } catch (err: any) {
       console.warn('Auto match lookup error:', err);
-      setSearchError('Could not auto-match metadata. You can enter or fetch the synopsis manually below.');
+      setSearchError(err?.message || 'Could not auto-match metadata. You can retry or edit fields directly.');
     } finally {
       setIsSearching(false);
     }
   };
 
-  // Dedicated button to fetch/regenerate just synopsis and tagline via Gemini
   const handleFetchSynopsisWithGemini = async () => {
     if (!customTitle.trim()) return;
     setIsFetchingSynopsisOnly(true);
@@ -344,35 +319,34 @@ export const ManualMatchModal: React.FC<ManualMatchModalProps> = ({
         }),
       });
 
-      if (res.ok) {
-        const text = await res.text();
-        let json: any = null;
-        try {
-          json = text ? JSON.parse(text) : null;
-        } catch {
-          json = null;
-        }
-        if (json && json.success && json.data) {
-          const d = json.data;
-          if (d.overview) setCustomOverview(d.overview);
-          if (d.tagline) setCustomTagline(d.tagline);
-          if (d.genres && d.genres.length > 0) setCustomGenres(d.genres.join(', '));
-          if (d.rating) setCustomRating(d.rating);
-        }
+      if (!res.ok) {
+        throw new Error(`Synopsis generation failed (HTTP ${res.status})`);
       }
-    } catch (err) {
+
+      const text = await res.text();
+      const json = parseSafeJson(text, 'fetch-synopsis');
+      if (json && json.success && json.data) {
+        const d = json.data;
+        if (d.overview) setCustomOverview(d.overview);
+        if (d.tagline) setCustomTagline(d.tagline);
+        if (d.genres && d.genres.length > 0) setCustomGenres(d.genres.join(', '));
+        if (d.rating) setCustomRating(d.rating);
+      } else {
+        throw new Error('Metadata service returned an empty synopsis response.');
+      }
+    } catch (err: any) {
       console.error('Failed to fetch synopsis with Gemini:', err);
-      setSearchError('Could not generate synopsis with Gemini. You can type it directly.');
+      setSearchError(err?.message || 'Could not generate synopsis with Gemini. You can retry or type it directly.');
     } finally {
       setIsFetchingSynopsisOnly(false);
     }
   };
 
-  // Dedicated episode AI synopsis generator in modal
   const handleFetchSingleEpisodeSynopsis = async (index: number) => {
     const ep = episodesList[index];
     if (!ep) return;
     setGeneratingEpIndex(index);
+    setEpisodeError(null);
 
     try {
       const res = await fetch('/api/metadata/generate-synopsis', {
@@ -388,43 +362,40 @@ export const ManualMatchModal: React.FC<ManualMatchModalProps> = ({
         }),
       });
 
-      if (res.ok) {
-        const text = await res.text();
-        let json: any = null;
-        try {
-          json = text ? JSON.parse(text) : null;
-        } catch {
-          json = null;
-        }
-        if (json && json.success && json.data) {
-          const newPlot = json.data.plot || json.data.overview;
-          if (newPlot) {
-            handleUpdateEpisode(index, 'plot', newPlot);
-          }
-          if (json.data.episodeTitle) {
-            handleUpdateEpisode(index, 'title', json.data.episodeTitle);
-          }
-        }
+      if (!res.ok) {
+        throw new Error(`Failed fetching synopsis for E${String(ep.episodeNumber).padStart(2, '0')} (HTTP ${res.status})`);
       }
-    } catch (err) {
+
+      const text = await res.text();
+      const json = parseSafeJson(text, 'episode-synopsis');
+      if (json && json.success && json.data) {
+        const newPlot = json.data.plot || json.data.overview;
+        if (newPlot) handleUpdateEpisode(index, 'plot', newPlot);
+        if (json.data.episodeTitle) handleUpdateEpisode(index, 'title', json.data.episodeTitle);
+      }
+    } catch (err: any) {
       console.error('Failed to fetch episode synopsis:', err);
+      setEpisodeError({
+        index,
+        message: err?.message || `Failed generating AI synopsis for Episode ${ep.episodeNumber}.`,
+      });
     } finally {
       setGeneratingEpIndex(null);
     }
   };
 
-  const handleManualSearch = (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleTriggerLookup = () => {
     if (!customTitle.trim()) return;
-
-    // Check if user changed season or title
     const seasonFromFolder = extractSeasonNumberFromPath(rawPathOrName);
     const epInfo = extractEpisodeInfoFromFilename(fileName);
-
     const resolvedSeason = customSeasonNumber || seasonFromFolder || 1;
     const resolvedEpisode = epInfo.episode || detectedEpisode || 1;
+    void handleAutoLookup(customTitle.trim(), mediaType, resolvedSeason, resolvedEpisode, epInfo.episodeTitle);
+  };
 
-    handleAutoLookup(customTitle.trim(), mediaType, resolvedSeason, resolvedEpisode, epInfo.episodeTitle);
+  const handleManualSearch = (e: React.FormEvent) => {
+    e.preventDefault();
+    handleTriggerLookup();
   };
 
   const handleAddEpisode = () => {
@@ -461,33 +432,26 @@ export const ManualMatchModal: React.FC<ManualMatchModalProps> = ({
       const res = await fetch('/api/media/fetch-art', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          title: query,
-          type: mediaType,
-          year: customYear,
-        }),
+        body: JSON.stringify({ title: query, type: mediaType, year: customYear }),
       });
+      if (!res.ok) {
+        throw new Error(`Artwork search returned HTTP ${res.status}`);
+      }
       const data = await res.json();
       const list: string[] = [];
-      if (Array.isArray(data.posters) && data.posters.length > 0) {
-        list.push(...data.posters);
-      }
-      if (data.posterUrl && !list.includes(data.posterUrl)) {
-        list.unshift(data.posterUrl);
-      }
-      if (data.fanartUrl && !list.includes(data.fanartUrl)) {
-        list.push(data.fanartUrl);
-      }
+      if (Array.isArray(data.posters) && data.posters.length > 0) list.push(...data.posters);
+      if (data.posterUrl && !list.includes(data.posterUrl)) list.unshift(data.posterUrl);
+      if (data.fanartUrl && !list.includes(data.fanartUrl)) list.push(data.fanartUrl);
+
       if (list.length === 0) {
-        setPictureSearchError('No matching pictures found for this query. You can paste a direct image URL below.');
+        setPictureSearchError('No matching pictures found for this query. Retry or paste a direct image URL below.');
       } else {
         setPictureResults(list);
-        if (!customPosterUrl) {
-          setCustomPosterUrl(list[0]);
-        }
+        if (!customPosterUrl) setCustomPosterUrl(list[0]);
       }
     } catch (err: any) {
-      setPictureSearchError('Failed to search pictures. Check network connection or enter image URL directly.');
+      console.warn('[ManualMatchModal] Picture search failed:', err);
+      setPictureSearchError(err?.message || 'Failed to search pictures. Check connection or enter image URL directly.');
     } finally {
       setIsSearchingPictures(false);
     }
@@ -496,6 +460,7 @@ export const ManualMatchModal: React.FC<ManualMatchModalProps> = ({
   const handleSaveChanges = async (): Promise<MediaMetadata | null> => {
     if (!customTitle.trim()) return null;
     setSaveStatus('Writing to Samba...');
+    setSaveError(null);
 
     const parsedGenreArray = customGenres
       .split(',')
@@ -557,11 +522,9 @@ export const ManualMatchModal: React.FC<ManualMatchModalProps> = ({
     };
 
     try {
-      // 1. Persist to in-memory App library state immediately
       onSaveMatchedMedia(finalized);
       setPreviewMedia(finalized);
 
-      // 2. Persist to LocalStorage
       try {
         const stored = JSON.parse(localStorage.getItem('sambavault_media_library_v2') || '[]');
         const idx = stored.findIndex((m: any) => m.id === finalized.id || m.title?.toLowerCase() === finalized.title?.toLowerCase());
@@ -572,35 +535,40 @@ export const ManualMatchModal: React.FC<ManualMatchModalProps> = ({
         console.warn('[ManualMatchModal] Failed persisting match to localStorage:', e);
       }
 
-      // 3. Persist to Tauri SQLite
       saveMediaToTauriDb(finalized).catch((e) => {
         console.warn('[ManualMatchModal] Failed persisting match to Tauri SQLite:', e);
       });
 
-      // 4. Persist to local SQLite Vault via HTTP API
-      await fetch('/api/db/media', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          id: finalized.id,
-          media_type: finalized.type,
-          title: finalized.title,
-          original_title: finalized.title,
-          synopsis: finalized.overview,
-          year: finalized.year,
-          rating: finalized.rating,
-          poster_url: finalized.posterUrl,
-          fanart_url: finalized.fanartUrl,
-          genres: JSON.stringify(finalized.genres),
-          cast: finalized.cast ? JSON.stringify(finalized.cast) : null,
-          recommended_folder: finalized.recommendedFolderStructure,
-          raw_data: finalized.source || 'manual-match'
-        })
-      }).catch((err) => {
-        console.warn('[ManualMatchModal] Failed saving match metadata to database:', err);
-      });
+      const partialWarnings: string[] = [];
 
-      // 5. Trigger asynchronous write operation to Samba filesystem (.nfo and local images)
+      try {
+        const dbRes = await fetch('/api/db/media', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            id: finalized.id,
+            media_type: finalized.type,
+            title: finalized.title,
+            original_title: finalized.title,
+            synopsis: finalized.overview,
+            year: finalized.year,
+            rating: finalized.rating,
+            poster_url: finalized.posterUrl,
+            fanart_url: finalized.fanartUrl,
+            genres: JSON.stringify(finalized.genres),
+            cast: finalized.cast ? JSON.stringify(finalized.cast) : null,
+            recommended_folder: finalized.recommendedFolderStructure,
+            raw_data: finalized.source || 'manual-match',
+          }),
+        });
+        if (!dbRes.ok) {
+          partialWarnings.push(`SQLite sync returned HTTP ${dbRes.status}`);
+        }
+      } catch (err) {
+        console.warn('[ManualMatchModal] Failed saving match metadata to database:', err);
+        partialWarnings.push('SQLite sync unreachable');
+      }
+
       const rootTag = finalized.type === 'series' ? 'tvshow' : 'movie';
       const nfoContent = `<?xml version="1.0" encoding="UTF-8" standalone="yes" ?>
 <${rootTag}>
@@ -610,28 +578,38 @@ export const ManualMatchModal: React.FC<ManualMatchModalProps> = ({
   <rating>${finalized.rating}</rating>
   <plot>${finalized.overview}</plot>
   <tagline>${finalized.tagline || ''}</tagline>
-  ${finalized.genres.map(g => `<genre>${g}</genre>`).join('\n  ')}
+  ${finalized.genres.map((g) => `<genre>${g}</genre>`).join('\n  ')}
 </${rootTag}>`;
 
-      await fetch('/api/samba/write-artwork', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          folderPath: finalized.recommendedFolderStructure,
-          posterUrl: finalized.posterUrl,
-          fanartUrl: finalized.fanartUrl,
-          mediaTitle: finalized.title,
-          type: finalized.type,
-          nfoContent,
-        }),
-      }).catch((err) => {
+      try {
+        const artWriteRes = await fetch('/api/samba/write-artwork', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            folderPath: finalized.recommendedFolderStructure,
+            posterUrl: finalized.posterUrl,
+            fanartUrl: finalized.fanartUrl,
+            mediaTitle: finalized.title,
+            type: finalized.type,
+            nfoContent,
+          }),
+        });
+        if (!artWriteRes.ok) {
+          partialWarnings.push(`Samba sidecar write returned HTTP ${artWriteRes.status}`);
+        }
+      } catch (err) {
         console.warn('[ManualMatchModal] Failed writing NFO sidecar file:', err);
-      });
+        partialWarnings.push('Samba sidecar write unreachable');
+      }
 
+      if (partialWarnings.length > 0) {
+        setSaveError(`Saved to library state, but backend sync reported: ${partialWarnings.join('; ')}.`);
+      }
       setSaveStatus('Saved to Vault');
       return finalized;
-    } catch (err) {
+    } catch (err: any) {
       console.error('Failed to save changes to vault/Samba:', err);
+      setSaveError(err?.message || 'Failed saving metadata changes to Vault/Samba.');
       setSaveStatus('Unsaved Changes');
       return null;
     }
@@ -644,6 +622,8 @@ export const ManualMatchModal: React.FC<ManualMatchModalProps> = ({
       onClose();
     }
   };
+
+  if (!isOpen) return null;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-md overflow-y-auto">
@@ -705,7 +685,6 @@ export const ManualMatchModal: React.FC<ManualMatchModalProps> = ({
               </div>
             </div>
 
-            {/* Hierarchy breakdown tags */}
             <div className="flex flex-wrap gap-2 pt-1 text-[11px]">
               {detectedSeason !== undefined && (
                 <span className="px-2 py-0.5 rounded-md bg-purple-950/80 text-purple-300 border border-purple-800/60 font-semibold flex items-center gap-1">
@@ -722,22 +701,19 @@ export const ManualMatchModal: React.FC<ManualMatchModalProps> = ({
             </div>
           </div>
 
-          {/* Form for entering the Series / Movie Name Manually */}
+          {/* Form */}
           <form onSubmit={handleManualSearch} className="space-y-4">
             <div className="flex items-center justify-between">
               <label className="text-xs font-bold text-white uppercase tracking-wider flex items-center gap-1.5">
                 <span>1. Media Type & Title Identifier</span>
               </label>
 
-              {/* Type Switcher */}
               <div className="flex bg-slate-950 p-1 rounded-xl border border-slate-800 space-x-1">
                 <button
                   type="button"
                   onClick={() => setMediaType('series')}
                   className={`px-3 py-1 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer ${
-                    mediaType === 'series'
-                      ? 'bg-purple-600 text-white'
-                      : 'text-slate-400 hover:text-white'
+                    mediaType === 'series' ? 'bg-purple-600 text-white' : 'text-slate-400 hover:text-white'
                   }`}
                 >
                   <Tv className="w-3.5 h-3.5" />
@@ -747,9 +723,7 @@ export const ManualMatchModal: React.FC<ManualMatchModalProps> = ({
                   type="button"
                   onClick={() => setMediaType('movie')}
                   className={`px-3 py-1 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer ${
-                    mediaType === 'movie'
-                      ? 'bg-cyan-600 text-white'
-                      : 'text-slate-400 hover:text-white'
+                    mediaType === 'movie' ? 'bg-cyan-600 text-white' : 'text-slate-400 hover:text-white'
                   }`}
                 >
                   <Film className="w-3.5 h-3.5" />
@@ -759,9 +733,7 @@ export const ManualMatchModal: React.FC<ManualMatchModalProps> = ({
                   type="button"
                   onClick={() => setMediaType('album')}
                   className={`px-3 py-1 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer ${
-                    mediaType === 'album'
-                      ? 'bg-emerald-600 text-white'
-                      : 'text-slate-400 hover:text-white'
+                    mediaType === 'album' ? 'bg-emerald-600 text-white' : 'text-slate-400 hover:text-white'
                   }`}
                 >
                   <Music className="w-3.5 h-3.5" />
@@ -804,7 +776,7 @@ export const ManualMatchModal: React.FC<ManualMatchModalProps> = ({
               </div>
             </div>
 
-            {/* Synopsis & Metadata Editing Field (Gemini API Integrated) */}
+            {/* Synopsis & Metadata Editing Field */}
             <div className="p-4 bg-slate-950 border border-slate-800 rounded-xl space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-[11px] font-bold text-indigo-300 uppercase tracking-wider flex items-center gap-1.5">
@@ -824,7 +796,6 @@ export const ManualMatchModal: React.FC<ManualMatchModalProps> = ({
                 </button>
               </div>
 
-              {/* Editable Synopsis Field */}
               <div className="space-y-1">
                 <label className="text-[10px] text-slate-400 block">
                   Synopsis / Overview (Edit or supply your own if missing/incorrect):
@@ -838,7 +809,6 @@ export const ManualMatchModal: React.FC<ManualMatchModalProps> = ({
                 />
               </div>
 
-              {/* Tagline, Genres, Rating grid */}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
                 <div>
                   <label className="text-[10px] text-slate-400 block mb-1">Tagline:</label>
@@ -856,7 +826,13 @@ export const ManualMatchModal: React.FC<ManualMatchModalProps> = ({
                     {customGenres.split(',').map((g) => g.trim()).filter(Boolean).map((genre) => (
                       <span key={genre} className="px-2 py-0.5 rounded-full bg-indigo-900 text-indigo-200 text-[10px] flex items-center gap-1">
                         {genre}
-                        <button onClick={() => setCustomGenres(customGenres.split(',').map(g => g.trim()).filter(g => g !== genre).join(', '))} className="hover:text-white">×</button>
+                        <button
+                          type="button"
+                          onClick={() => setCustomGenres(customGenres.split(',').map((g) => g.trim()).filter((g) => g !== genre).join(', '))}
+                          className="hover:text-white cursor-pointer"
+                        >
+                          ×
+                        </button>
                       </span>
                     ))}
                   </div>
@@ -875,11 +851,6 @@ export const ManualMatchModal: React.FC<ManualMatchModalProps> = ({
                     }}
                     className="w-full bg-slate-900 border border-slate-800 rounded-lg px-2.5 py-1.5 text-white text-xs"
                   />
-                  <input
-                    type="hidden"
-                    value={customGenres}
-                    onChange={(e) => setCustomGenres(e.target.value)}
-                  />
                 </div>
                 <div>
                   <label className="text-[10px] text-slate-400 block mb-1">Rating (out of 10):</label>
@@ -896,142 +867,24 @@ export const ManualMatchModal: React.FC<ManualMatchModalProps> = ({
               </div>
             </div>
 
-            {/* If TV Series: Check Season Folder & Episode Names & Individual Synopses */}
             {mediaType === 'series' && (
-              <div className="p-3.5 bg-slate-950 border border-purple-900/40 rounded-xl space-y-3">
-                <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-bold text-purple-300 uppercase tracking-wider flex items-center gap-1.5">
-                    <Layers className="w-3.5 h-3.5" />
-                    <span>3. TV Season & Episode Synopses Hierarchy</span>
-                  </span>
-                  <button
-                    type="button"
-                    onClick={handleAddEpisode}
-                    className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-purple-600/20 hover:bg-purple-600/40 text-purple-300 text-[11px] font-semibold border border-purple-500/30 transition cursor-pointer"
-                  >
-                    <Plus className="w-3 h-3" />
-                    <span>Add Episode</span>
-                  </button>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-[11px] text-slate-400 mb-1">
-                      Matched Season Number (Checked from folder: {folderName || 'Root'}):
-                    </label>
-                    <input
-                      type="number"
-                      min={0}
-                      value={customSeasonNumber}
-                      onChange={(e) => setCustomSeasonNumber(Number(e.target.value))}
-                      className="w-full bg-slate-900 border border-slate-800 rounded-lg px-3 py-2 text-white text-xs font-semibold focus:outline-none focus:border-purple-500"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-[11px] text-slate-400 mb-1">
-                      Episode Count for Season {customSeasonNumber}:
-                    </label>
-                    <div className="px-3 py-2 bg-slate-900 border border-slate-800 rounded-lg text-slate-300 text-xs font-mono">
-                      {episodesList.length} Episode{episodesList.length !== 1 ? 's' : ''} Configured
-                    </div>
-                  </div>
-                </div>
-
-                {/* Episode synopses list */}
-                {episodesList.length > 0 && (
-                  <div className="space-y-2 pt-1">
-                    <span className="text-[11px] font-semibold text-slate-300 block">
-                      Episode Synopses & Metadata:
-                    </span>
-                    <div className="max-h-56 overflow-y-auto space-y-2 pr-1">
-                      {episodesList.map((ep, idx) => {
-                        const isExpanded = expandedEpisodeIndex === idx;
-                        const isEpGen = generatingEpIndex === idx;
-
-                        return (
-                          <div
-                            key={idx}
-                            className="bg-slate-900 border border-slate-800 rounded-xl p-3 space-y-2"
-                          >
-                            <div className="flex items-center justify-between">
-                              <button
-                                type="button"
-                                onClick={() => setExpandedEpisodeIndex(isExpanded ? null : idx)}
-                                className="flex items-center gap-2 text-left font-semibold text-white text-xs flex-1 cursor-pointer"
-                              >
-                                <span className="w-6 h-6 rounded bg-purple-600/30 text-purple-300 flex items-center justify-center font-mono text-[10px]">
-                                  E{String(ep.episodeNumber).padStart(2, '0')}
-                                </span>
-                                <span>{ep.title || `Episode ${ep.episodeNumber}`}</span>
-                                {isExpanded ? (
-                                  <ChevronUp className="w-3.5 h-3.5 text-slate-400 ml-auto" />
-                                ) : (
-                                  <ChevronDown className="w-3.5 h-3.5 text-slate-400 ml-auto" />
-                                )}
-                              </button>
-
-                              <div className="flex items-center gap-1.5 ml-2">
-                                <button
-                                  type="button"
-                                  disabled={isEpGen}
-                                  onClick={() => handleFetchSingleEpisodeSynopsis(idx)}
-                                  className="px-2 py-1 rounded bg-purple-600/20 hover:bg-purple-600/40 text-purple-300 border border-purple-500/30 text-[10px] font-medium flex items-center gap-1 cursor-pointer transition"
-                                  title="Fetch episode synopsis with Gemini"
-                                >
-                                  <Sparkles className={`w-3 h-3 ${isEpGen ? 'animate-spin' : ''}`} />
-                                  <span>{isEpGen ? '...' : 'AI Synopsis'}</span>
-                                </button>
-
-                                <button
-                                  type="button"
-                                  onClick={() => handleDeleteEpisode(idx)}
-                                  className="p-1 rounded text-slate-500 hover:text-red-400 hover:bg-slate-800 cursor-pointer transition"
-                                  title="Remove episode"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
-                              </div>
-                            </div>
-
-                            {isExpanded && (
-                              <div className="space-y-2 pt-1 border-t border-slate-800/80">
-                                <div>
-                                  <label className="text-[10px] text-slate-400 block mb-0.5">
-                                    Episode Title:
-                                  </label>
-                                  <input
-                                    type="text"
-                                    value={ep.title}
-                                    onChange={(e) => handleUpdateEpisode(idx, 'title', e.target.value)}
-                                    placeholder="Episode title"
-                                    className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-white text-xs"
-                                  />
-                                </div>
-                                <div>
-                                  <label className="text-[10px] text-slate-400 block mb-0.5">
-                                    Episode Synopsis / Plot Summary:
-                                  </label>
-                                  <textarea
-                                    rows={2}
-                                    value={ep.plot || ''}
-                                    onChange={(e) => handleUpdateEpisode(idx, 'plot', e.target.value)}
-                                    placeholder="Enter or refine episode synopsis..."
-                                    className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-white text-xs focus:outline-none focus:border-purple-500 resize-none"
-                                  />
-                                </div>
-                              </div>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
-              </div>
+              <ManualMatchSeriesEpisodes
+                folderName={folderName}
+                customSeasonNumber={customSeasonNumber}
+                onChangeSeasonNumber={setCustomSeasonNumber}
+                episodesList={episodesList}
+                expandedEpisodeIndex={expandedEpisodeIndex}
+                onToggleExpandEpisode={(idx) => setExpandedEpisodeIndex(expandedEpisodeIndex === idx ? null : idx)}
+                generatingEpIndex={generatingEpIndex}
+                episodeError={episodeError}
+                onDismissEpisodeError={() => setEpisodeError(null)}
+                onAddEpisode={handleAddEpisode}
+                onUpdateEpisode={handleUpdateEpisode}
+                onDeleteEpisode={handleDeleteEpisode}
+                onFetchEpisodeSynopsis={handleFetchSingleEpisodeSynopsis}
+              />
             )}
 
-            {/* Action Bar */}
             <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
               <button
                 type="submit"
@@ -1041,184 +894,92 @@ export const ManualMatchModal: React.FC<ManualMatchModalProps> = ({
                 <Sparkles className={`w-4 h-4 ${isSearching ? 'animate-spin' : ''}`} />
                 <span>{isSearching ? 'Fetching Full Metadata Package...' : 'Search & Fetch Full AI Package'}</span>
               </button>
+            </div>
 
-              {searchError && (
-                <div className="text-amber-400 text-xs flex items-center gap-1.5">
-                  <AlertCircle className="w-4 h-4 shrink-0" />
+            {searchError && (
+              <div
+                role="alert"
+                className="p-3 rounded-xl bg-amber-950/50 border border-amber-800/60 text-amber-200 text-xs flex flex-wrap items-center justify-between gap-2"
+              >
+                <div className="flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 text-amber-400 shrink-0" />
                   <span>{searchError}</span>
                 </div>
-              )}
-            </div>
-          </form>
-
-          {/* Picture & Poster Artwork Search & Selection */}
-          <div className="p-4 bg-slate-950 border border-slate-800 rounded-xl space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-[11px] font-bold text-cyan-400 uppercase tracking-wider flex items-center gap-1.5">
-                <Image className="w-4 h-4" />
-                <span>Search & Select Picture / Poster</span>
-              </span>
-              <span className="text-[10px] text-slate-400">
-                Find online artwork or enter image URL
-              </span>
-            </div>
-
-            <div className="flex flex-col sm:flex-row gap-2">
-              <div className="relative flex-1">
-                <input
-                  type="text"
-                  value={pictureSearchQuery}
-                  onChange={(e) => setPictureSearchQuery(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault();
-                      handleSearchPictures();
-                    }
-                  }}
-                  placeholder={`Search pictures for "${customTitle || 'title'}"...`}
-                  className="w-full bg-slate-900 border border-slate-700 rounded-xl pl-3.5 pr-3 py-2 text-white placeholder-slate-500 text-xs focus:outline-none focus:border-cyan-500"
-                />
-              </div>
-              <button
-                type="button"
-                disabled={isSearchingPictures || (!pictureSearchQuery.trim() && !customTitle.trim())}
-                onClick={handleSearchPictures}
-                className="px-4 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 disabled:opacity-50 text-white text-xs font-bold transition flex items-center gap-1.5 cursor-pointer shrink-0"
-              >
-                <Search className={`w-3.5 h-3.5 ${isSearchingPictures ? 'animate-spin' : ''}`} />
-                <span>{isSearchingPictures ? 'Searching...' : 'Search Pictures'}</span>
-              </button>
-            </div>
-
-            {pictureSearchError && (
-              <p className="text-amber-400 text-xs">{pictureSearchError}</p>
-            )}
-
-            {/* Gallery of retrieved picture options */}
-            {pictureResults.length > 0 && (
-              <div className="space-y-1.5 pt-1">
-                <label className="text-[10px] text-slate-400 block font-semibold">
-                  Found Picture Options (click to select as cover):
-                </label>
-                <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 gap-2 max-h-56 overflow-y-auto p-2 bg-slate-900/60 rounded-xl border border-slate-800">
-                  {pictureResults.map((url, idx) => {
-                    const isSelected = customPosterUrl === url;
-                    return (
-                      <div
-                        key={idx}
-                        onClick={() => setCustomPosterUrl(url)}
-                        className={`relative group rounded-lg overflow-hidden border-2 cursor-pointer transition aspect-[2/3] bg-slate-950 ${
-                          isSelected
-                            ? 'border-cyan-400 ring-2 ring-cyan-500/50 shadow-md'
-                            : 'border-slate-800 hover:border-slate-600'
-                        }`}
-                      >
-                        <img
-                          src={url}
-                          alt={`Poster ${idx + 1}`}
-                          className="w-full h-full object-cover"
-                        />
-                        {isSelected && (
-                          <div className="absolute top-1 right-1 bg-cyan-500 text-black p-0.5 rounded-full">
-                            <Check className="w-3 h-3 stroke-[3]" />
-                          </div>
-                        )}
-                        <div className="absolute inset-x-0 bottom-0 bg-black/75 p-1 text-[9px] text-center text-white opacity-0 group-hover:opacity-100 transition">
-                          {isSelected ? 'Active Cover' : 'Choose this'}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-
-            {/* Direct Picture URL Input */}
-            <div className="space-y-1 pt-1">
-              <label className="text-[10px] text-slate-400 block">
-                Or enter / paste direct picture image URL:
-              </label>
-              <div className="flex gap-2">
-                <input
-                  type="text"
-                  value={customPosterUrl}
-                  onChange={(e) => setCustomPosterUrl(e.target.value)}
-                  placeholder="https://... (direct poster or cover image URL)"
-                  className="flex-1 bg-slate-900 border border-slate-800 rounded-lg px-2.5 py-1.5 text-white text-xs font-mono focus:outline-none focus:border-cyan-500"
-                />
-                {customPosterUrl && (
+                <div className="flex items-center gap-1.5">
                   <button
                     type="button"
-                    onClick={() => setCustomPosterUrl('')}
-                    className="px-2.5 py-1 rounded-lg bg-slate-800 text-slate-400 hover:text-white text-xs"
+                    disabled={isSearching || !customTitle.trim()}
+                    onClick={handleTriggerLookup}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-semibold cursor-pointer disabled:opacity-50"
                   >
-                    Clear
+                    <RefreshCw className="w-3 h-3" />
+                    <span>Retry Lookup</span>
                   </button>
-                )}
+                  <button
+                    type="button"
+                    onClick={() => setSearchError(null)}
+                    aria-label="Dismiss lookup error"
+                    className="p-1 text-amber-300 hover:text-white cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
               </div>
-            </div>
-          </div>
+            )}
+          </form>
 
-          {/* Generated Synopsis & Media Preview */}
+          <ManualMatchArtworkSection
+            customTitle={customTitle}
+            pictureSearchQuery={pictureSearchQuery}
+            onChangePictureSearchQuery={setPictureSearchQuery}
+            isSearchingPictures={isSearchingPictures}
+            onSearchPictures={handleSearchPictures}
+            pictureSearchError={pictureSearchError}
+            onDismissPictureError={() => setPictureSearchError(null)}
+            pictureResults={pictureResults}
+            customPosterUrl={customPosterUrl}
+            onChangeCustomPosterUrl={setCustomPosterUrl}
+          />
+
           {previewMedia && (
-            <div className="p-4 bg-slate-950 border border-slate-800 rounded-xl space-y-3 animate-in fade-in duration-200">
-              <div className="flex items-center justify-between">
-                <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-400 flex items-center gap-1.5">
-                  <Check className="w-4 h-4" />
-                  <span>Matched Synopsis & Metadata Preview</span>
-                </span>
-                <span className="text-[10px] px-2 py-0.5 rounded bg-slate-800 text-slate-300 font-mono">
-                  {mediaType.toUpperCase()} • {customYear}
-                </span>
+            <ManualMatchPreviewCard
+              previewMedia={previewMedia}
+              mediaType={mediaType}
+              customYear={customYear}
+              customTitle={customTitle}
+              customTagline={customTagline}
+              customOverview={customOverview}
+              customGenres={customGenres}
+              customPosterUrl={customPosterUrl}
+            />
+          )}
+
+          {saveError && (
+            <div
+              role="alert"
+              className="p-3 rounded-xl bg-rose-950/50 border border-rose-800/70 text-rose-200 text-xs flex flex-wrap items-center justify-between gap-2"
+            >
+              <div className="flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+                <span>{saveError}</span>
               </div>
-
-              <div className="flex gap-4">
-                <div className="w-20 h-28 rounded-lg overflow-hidden bg-slate-900 border border-slate-800 shrink-0 hidden sm:block">
-                  <img
-                    src={customPosterUrl || previewMedia.posterUrl}
-                    alt={customTitle || previewMedia.title}
-                    className="w-full h-full object-cover"
-                  />
-                </div>
-
-                <div className="space-y-1.5 flex-1">
-                  <h3 className="text-sm font-bold text-white">{customTitle || previewMedia.title}</h3>
-                  {(customTagline || previewMedia.tagline) && (
-                    <p className="text-slate-400 italic text-xs font-medium">"{customTagline || previewMedia.tagline}"</p>
-                  )}
-                  <p className="text-slate-300 text-xs leading-relaxed line-clamp-3">
-                    {customOverview || previewMedia.overview}
-                  </p>
-
-                  <div className="flex flex-wrap items-center gap-2 pt-2">
-                    {(customGenres ? customGenres.split(',') : previewMedia.genres)?.map((g, i) => (
-                      <span
-                        key={i}
-                        className="px-2 py-0.5 rounded bg-slate-800 text-slate-400 text-[10px]"
-                      >
-                        {typeof g === 'string' ? g.trim() : g}
-                      </span>
-                    ))}
-
-                    <div className="flex items-center gap-1.5 ml-auto">
-                      {(customPosterUrl || previewMedia.posterUrl) && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const url = customPosterUrl || previewMedia.posterUrl;
-                            const name = `${(customTitle || previewMedia.title || 'media').replace(/[/\\?%*:|"<>]/g, '_')}-poster.jpg`;
-                            downloadMediaArtwork(url, name);
-                          }}
-                          className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-950/80 hover:bg-indigo-900 text-indigo-300 border border-indigo-800/60 text-[11px] font-semibold transition cursor-pointer"
-                          title="Download high-resolution poster file directly"
-                        >
-                          <Image className="w-3 h-3" />
-                          <span>Download Art (.jpg)</span>
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={handleSaveChanges}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-semibold cursor-pointer"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  <span>Retry Sync</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSaveError(null)}
+                  aria-label="Dismiss save error"
+                  className="p-1 text-rose-300 hover:text-white cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
               </div>
             </div>
           )}

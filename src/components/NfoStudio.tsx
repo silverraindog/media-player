@@ -24,26 +24,21 @@ import { MediaMetadata, SambaConfig } from '../types';
 import { generateMetadataFile } from '../utils/nfoGenerator';
 import { downloadTextFile } from '../utils/zipDownloader';
 import { CURATED_MEDIA_DATABASE } from '../data/curatedMedia';
+import {
+  XmlSyntaxError,
+  RequiredTagWarning,
+  validateNfoXmlContent,
+  insertMissingTagIntoXml,
+  insertAllMissingTagsIntoXml,
+  autoFixNfoXmlSyntax,
+} from '../utils/nfoXmlHelpers';
+
+export type { RequiredTagWarning };
 
 interface NfoStudioProps {
   initialMedia?: MediaMetadata | null;
   sambaConfig: SambaConfig;
   onPushNfoToSamba: (media: MediaMetadata, xmlContent: string) => void;
-}
-
-interface XmlSyntaxError {
-  line?: number;
-  column?: number;
-  message: string;
-  rawText?: string;
-}
-
-export interface RequiredTagWarning {
-  tag: string;
-  label: string;
-  description: string;
-  severity: 'required' | 'recommended';
-  exampleSnippet: string;
 }
 
 export const NfoStudio: React.FC<NfoStudioProps> = ({
@@ -67,6 +62,15 @@ export const NfoStudio: React.FC<NfoStudioProps> = ({
   const [missingTags, setMissingTags] = useState<RequiredTagWarning[]>([]);
   const [showPushConfirm, setShowPushConfirm] = useState(false);
 
+  const validateXmlContent = (xml: string, mediaProfile: MediaMetadata = selectedMedia) => {
+    const result = validateNfoXmlContent(xml, mediaProfile);
+    setXmlValidation({
+      isValid: result.isValid,
+      errors: result.errors,
+    });
+    setMissingTags(result.missingTags);
+  };
+
   useEffect(() => {
     if (initialMedia) {
       setSelectedMedia(initialMedia);
@@ -76,170 +80,20 @@ export const NfoStudio: React.FC<NfoStudioProps> = ({
   useEffect(() => {
     const generated = generateMetadataFile(selectedMedia);
     setXmlCode(generated);
-    validateXmlContent(generated);
+    validateXmlContent(generated, selectedMedia);
   }, [selectedMedia]);
 
-  const validateXmlContent = (xml: string) => {
-    const errors: XmlSyntaxError[] = [];
-
-    if (!xml.trim()) {
-      setXmlValidation({
-        isValid: false,
-        errors: [{ message: 'XML document is empty' }],
-      });
-      return;
-    }
-
-    // Check for unescaped ampersands
-    const lines = xml.split('\n');
-    lines.forEach((line, idx) => {
-      const lineNum = idx + 1;
-      const unescapedAmpMatch = line.match(/&(?!(amp|lt|gt|quot|apos|#\d+|#x[0-9a-fA-F]+);)/g);
-      if (unescapedAmpMatch) {
-        errors.push({
-          line: lineNum,
-          message: `Unescaped '&' found. In XML, replace '&' with '&amp;'`,
-          rawText: line.trim(),
-        });
-      }
-    });
-
-    // Check DOMParser XML parsing
-    try {
-      const parser = new DOMParser();
-      const doc = parser.parseFromString(xml, 'text/xml');
-      const parserError = doc.querySelector('parsererror');
-      if (parserError) {
-        const errorText = parserError.textContent || 'Syntax error in XML markup';
-        const lineMatch = errorText.match(/line\s*(\d+)/i);
-        const colMatch = errorText.match(/column\s*(\d+)/i);
-        errors.push({
-          line: lineMatch ? parseInt(lineMatch[1], 10) : undefined,
-          column: colMatch ? parseInt(colMatch[1], 10) : undefined,
-          message: errorText.split('\n')[0] || errorText,
-        });
-      }
-
-      // Check root tag matches standard media nfo schemas
-      const rootElement = doc.documentElement;
-      if (rootElement && !['movie', 'tvshow', 'episodedetails', 'album', 'musicvideo'].includes(rootElement.tagName.toLowerCase())) {
-        errors.push({
-          message: `Unrecognized root tag <${rootElement.tagName}>. Recommended: <movie>, <tvshow>, <episodedetails>, or <album>`,
-        });
-      }
-
-      // Check required XML tags for Kodi and Jellyfin compatibility
-      if (rootElement && !parserError) {
-        const warnings: RequiredTagWarning[] = [];
-        const rootTag = rootElement.tagName.toLowerCase();
-
-        const getTagValue = (tagName: string) => {
-          const el = doc.querySelector(tagName);
-          return el && el.textContent ? el.textContent.trim() : null;
-        };
-
-        // 1. <plot> check
-        if (!getTagValue('plot')) {
-          warnings.push({
-            tag: 'plot',
-            label: '<plot>',
-            description: 'Required by Kodi & Jellyfin scrapers to display the storyline synopsis and plot overview.',
-            severity: 'required',
-            exampleSnippet: `<plot>${selectedMedia.overview || 'A compelling storyline overview goes here.'}</plot>`,
-          });
-        }
-
-        // 2. <rating> check
-        if (!getTagValue('rating')) {
-          warnings.push({
-            tag: 'rating',
-            label: '<rating>',
-            description: 'Required by Kodi & Jellyfin to calculate and render star ratings and community score badges.',
-            severity: 'required',
-            exampleSnippet: `<rating>${selectedMedia.rating ? selectedMedia.rating.toFixed(1) : '8.5'}</rating>`,
-          });
-        }
-
-        // 3. <title> check
-        if (!getTagValue('title')) {
-          warnings.push({
-            tag: 'title',
-            label: '<title>',
-            description: 'Required tag to identify and index the primary media title.',
-            severity: 'required',
-            exampleSnippet: `<title>${selectedMedia.title || 'Title'}</title>`,
-          });
-        }
-
-        // 4. <year> or <premiered> check
-        if (['movie', 'tvshow'].includes(rootTag) && !getTagValue('year') && !getTagValue('premiered')) {
-          warnings.push({
-            tag: 'year',
-            label: '<year>',
-            description: 'Recommended by Kodi & Jellyfin for timeline ordering, release year filters, and folder sorting.',
-            severity: 'recommended',
-            exampleSnippet: `<year>${selectedMedia.year || new Date().getFullYear()}</year>`,
-          });
-        }
-
-        // 5. <genre> check
-        if (['movie', 'tvshow'].includes(rootTag) && !getTagValue('genre')) {
-          const firstGenre = selectedMedia.genres && selectedMedia.genres[0] ? selectedMedia.genres[0] : 'Drama';
-          warnings.push({
-            tag: 'genre',
-            label: '<genre>',
-            description: 'Recommended by Kodi & Jellyfin for genre browsing and category indexation.',
-            severity: 'recommended',
-            exampleSnippet: `<genre>${firstGenre}</genre>`,
-          });
-        }
-
-        setMissingTags(warnings);
-      } else {
-        setMissingTags([]);
-      }
-    } catch (err: any) {
-      errors.push({ message: err.message || 'XML Parsing exception' });
-      setMissingTags([]);
-    }
-
-    setXmlValidation({
-      isValid: errors.length === 0,
-      errors,
-    });
-  };
-
-  // Insert a specific missing tag into the XML document before the closing root tag
   const handleInsertMissingTag = (warning: RequiredTagWarning) => {
-    const closingRegex = /(<\/(movie|tvshow|episodedetails|album|musicvideo)>)/i;
-    const match = xmlCode.match(closingRegex);
-    if (match && match.index !== undefined) {
-      const tagToInsert = `  ${warning.exampleSnippet}\n`;
-      const updated = xmlCode.slice(0, match.index) + tagToInsert + xmlCode.slice(match.index);
-      setXmlCode(updated);
-      validateXmlContent(updated);
-    } else {
-      const updated = xmlCode + `\n  ${warning.exampleSnippet}`;
-      setXmlCode(updated);
-      validateXmlContent(updated);
-    }
+    const updated = insertMissingTagIntoXml(xmlCode, warning);
+    setXmlCode(updated);
+    validateXmlContent(updated);
   };
 
-  // Insert all missing required tags at once
   const handleInsertAllMissingTags = () => {
     if (missingTags.length === 0) return;
-    const closingRegex = /(<\/(movie|tvshow|episodedetails|album|musicvideo)>)/i;
-    const match = xmlCode.match(closingRegex);
-    const tagsStr = missingTags.map((t) => `  ${t.exampleSnippet}`).join('\n') + '\n';
-    if (match && match.index !== undefined) {
-      const updated = xmlCode.slice(0, match.index) + tagsStr + xmlCode.slice(match.index);
-      setXmlCode(updated);
-      validateXmlContent(updated);
-    } else {
-      const updated = xmlCode + `\n` + tagsStr;
-      setXmlCode(updated);
-      validateXmlContent(updated);
-    }
+    const updated = insertAllMissingTagsIntoXml(xmlCode, missingTags);
+    setXmlCode(updated);
+    validateXmlContent(updated);
   };
 
   const handleXmlChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
@@ -248,15 +102,8 @@ export const NfoStudio: React.FC<NfoStudioProps> = ({
     validateXmlContent(val);
   };
 
-  // Auto-fix common XML syntax errors
   const handleAutoFixSyntax = () => {
-    let fixed = xmlCode;
-    // Replace unescaped & with &amp;
-    fixed = fixed.replace(/&(?!(amp|lt|gt|quot|apos|#\d+|#x[0-9a-fA-F]+);)/g, '&amp;');
-    // Ensure XML header is present
-    if (!fixed.trim().startsWith('<?xml')) {
-      fixed = `<?xml version="1.0" encoding="UTF-8" standalone="yes" ?>\n` + fixed;
-    }
+    const fixed = autoFixNfoXmlSyntax(xmlCode);
     setXmlCode(fixed);
     validateXmlContent(fixed);
   };

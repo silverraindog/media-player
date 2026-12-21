@@ -373,7 +373,9 @@ class SqliteBatchWriterService {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ items: itemsToFlush }),
           keepalive: true,
-        }).catch(() => {});
+        }).catch((err) => {
+          console.warn('[sqliteBatchWriter] Keepalive batch flush failed on unload:', err);
+        });
         return;
       }
       const blob = new Blob([JSON.stringify({ items: itemsToFlush })], {

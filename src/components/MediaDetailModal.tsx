@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { apiCall } from '../lib/api';
-import { X, Info, Wand2, Users, Award, Star, Clapperboard, Loader2, Search, Check, Image as ImageIcon } from 'lucide-react';
+import { X, Info, Wand2, Users, Award, Star, Clapperboard, Loader2, Search, Check, Image as ImageIcon, AlertTriangle, RefreshCw } from 'lucide-react';
 import { MediaMetadata, SambaConfig, EpisodeMetadata, TrackMetadata } from '../types';
 import { RelatedContent } from './MediaDetailModal/RelatedContent';
 import { SimilarMediaSection } from './MediaDetailModal/SimilarMediaSection';
@@ -80,6 +80,9 @@ export const MediaDetailModal: React.FC<MediaDetailModalProps> = ({
   const [activeTab, setActiveTab] = useState<'overview' | 'cast' | 'versions' | 'episodes' | 'tracks'>('overview');
   const [omdbCastData, setOmdbCastData] = useState<any>(null);
   const [isLoadingCast, setIsLoadingCast] = useState<boolean>(false);
+  const [modalError, setModalError] = useState<string | null>(null);
+  const [retryAction, setRetryAction] = useState<(() => Promise<void>) | null>(null);
+  const [pictureError, setPictureError] = useState<string | null>(null);
 
   useEffect(() => {
     if (activeTab === 'cast' && !omdbCastData && !isLoadingCast) {
@@ -135,6 +138,7 @@ export const MediaDetailModal: React.FC<MediaDetailModalProps> = ({
     setSelectedPicUrl(media.posterUrl || '');
     setCustomPicUrlInput(media.posterUrl || '');
     setFoundPics(media.posterUrl ? [media.posterUrl] : []);
+    setPictureError(null);
     setIsPictureSearchOpen(true);
   };
 
@@ -142,6 +146,7 @@ export const MediaDetailModal: React.FC<MediaDetailModalProps> = ({
     const q = pictureQuery.trim() || media.title;
     if (!q) return;
     setIsSearchingPics(true);
+    setPictureError(null);
     try {
       const data = await apiCall<{ success: boolean; posterUrl?: string; fanartUrl?: string; posters?: string[] }>('/api/media/fetch-art', {
         method: 'POST',
@@ -166,8 +171,12 @@ export const MediaDetailModal: React.FC<MediaDetailModalProps> = ({
       if (list.length > 0 && !selectedPicUrl) {
         setSelectedPicUrl(list[0]);
       }
-    } catch (err) {
+      if (list.length === 0) {
+        setPictureError('No artwork matched that query. Try a broader title or paste a direct image URL below.');
+      }
+    } catch (err: any) {
       console.error('Failed to search pictures:', err);
+      setPictureError(err?.message || 'Artwork search failed. Please retry.');
     } finally {
       setIsSearchingPics(false);
     }
@@ -235,8 +244,10 @@ export const MediaDetailModal: React.FC<MediaDetailModalProps> = ({
           raw_data: updated.source || 'gemini-ai'
         })
       });
-    } catch (err) {
+    } catch (err: any) {
       console.error('Failed to persist media change to database:', err);
+      setModalError(err?.message || 'Failed to persist metadata changes to the vault.');
+      setRetryAction(() => () => persistMediaChange(updated));
     }
   };
 
@@ -318,15 +329,21 @@ export const MediaDetailModal: React.FC<MediaDetailModalProps> = ({
   };
 
   const handleSaveToSqlite = async () => {
+    setModalError(null);
     try {
       sqliteBatchWriter.enqueue(media);
       const res = await sqliteBatchWriter.flushNow();
       if (res.success) {
         setIsSavedSqlite(true);
         setTimeout(() => setIsSavedSqlite(false), 3000);
+      } else {
+        setModalError('Failed to flush metadata record to SQLite.');
+        setRetryAction(() => handleSaveToSqlite);
       }
-    } catch (err) {
+    } catch (err: any) {
       console.error('Error saving to SQLite:', err);
+      setModalError(err?.message || 'Failed to save metadata to SQLite.');
+      setRetryAction(() => handleSaveToSqlite);
     }
   };
 
@@ -395,9 +412,14 @@ export const MediaDetailModal: React.FC<MediaDetailModalProps> = ({
           setTrackedEpNum(null);
           setProgressSaveNotice(null);
         }, 3000);
+      } else {
+        setModalError('Failed to save episode progress to SQLite.');
+        setRetryAction(() => () => handleUpdateEpisodeWatchProgress(ep, minutesWatched, totalMinutes, markCompleted));
       }
-    } catch (err) {
+    } catch (err: any) {
       console.error('Error updating episode progress in SQLite:', err);
+      setModalError(err?.message || 'Failed to save episode progress to SQLite.');
+      setRetryAction(() => () => handleUpdateEpisodeWatchProgress(ep, minutesWatched, totalMinutes, markCompleted));
     }
   };
 
@@ -412,6 +434,7 @@ export const MediaDetailModal: React.FC<MediaDetailModalProps> = ({
 
   const handleRegenerateMainSynopsis = async () => {
     setIsGeneratingSynopsis(true);
+    setModalError(null);
     try {
       const res = await fetch('/api/metadata/generate-synopsis', {
         method: 'POST',
@@ -439,10 +462,18 @@ export const MediaDetailModal: React.FC<MediaDetailModalProps> = ({
           setMedia(updated);
           if (onUpdateMedia) onUpdateMedia(updated);
           persistMediaChange(updated);
+        } else {
+          setModalError(json?.error || 'Could not regenerate synopsis.');
+          setRetryAction(() => handleRegenerateMainSynopsis);
         }
+      } else {
+        setModalError('Failed to regenerate synopsis from metadata server.');
+        setRetryAction(() => handleRegenerateMainSynopsis);
       }
-    } catch (err) {
+    } catch (err: any) {
       console.error('Failed to regenerate main synopsis:', err);
+      setModalError(err?.message || 'Failed to regenerate main synopsis.');
+      setRetryAction(() => handleRegenerateMainSynopsis);
     } finally {
       setIsGeneratingSynopsis(false);
     }
@@ -450,6 +481,7 @@ export const MediaDetailModal: React.FC<MediaDetailModalProps> = ({
 
   const handleGenerateEpisodeSynopsis = async (ep: EpisodeMetadata) => {
     setGeneratingEpNum(ep.episodeNumber);
+    setModalError(null);
     try {
       const res = await fetch('/api/metadata/generate-synopsis', {
         method: 'POST',
@@ -491,10 +523,18 @@ export const MediaDetailModal: React.FC<MediaDetailModalProps> = ({
           setMedia(updated);
           if (onUpdateMedia) onUpdateMedia(updated);
           persistMediaChange(updated);
+        } else {
+          setModalError(json?.error || `Failed to generate synopsis for Episode ${ep.episodeNumber}.`);
+          setRetryAction(() => () => handleGenerateEpisodeSynopsis(ep));
         }
+      } else {
+        setModalError(`Failed to generate synopsis for Episode ${ep.episodeNumber}.`);
+        setRetryAction(() => () => handleGenerateEpisodeSynopsis(ep));
       }
-    } catch (err) {
+    } catch (err: any) {
       console.error('Failed to generate episode synopsis:', err);
+      setModalError(err?.message || `Failed to generate synopsis for Episode ${ep.episodeNumber}.`);
+      setRetryAction(() => () => handleGenerateEpisodeSynopsis(ep));
     } finally {
       setGeneratingEpNum(null);
     }
@@ -527,6 +567,7 @@ export const MediaDetailModal: React.FC<MediaDetailModalProps> = ({
 
   const handleGenerateFanart = async () => {
     setIsGeneratingFanart(true);
+    setModalError(null);
     try {
       const data = await apiCall<{ success: boolean; url: string }>('/api/media/generate-fanart', {
         method: 'POST',
@@ -547,9 +588,14 @@ export const MediaDetailModal: React.FC<MediaDetailModalProps> = ({
         setMedia(updated);
         if (onUpdateMedia) onUpdateMedia(updated);
         persistMediaChange(updated);
+      } else {
+        setModalError('Fanart generation did not return an artwork URL.');
+        setRetryAction(() => handleGenerateFanart);
       }
-    } catch (err) {
+    } catch (err: any) {
       console.error('Fanart generation failed:', err);
+      setModalError(err?.message || 'Fanart generation failed.');
+      setRetryAction(() => handleGenerateFanart);
     } finally {
       setIsGeneratingFanart(false);
     }
@@ -557,6 +603,7 @@ export const MediaDetailModal: React.FC<MediaDetailModalProps> = ({
 
   const handleFetchOfficialArt = async () => {
     setIsFetchingArt(true);
+    setModalError(null);
     try {
       const data = await apiCall<{ success: boolean; posterUrl?: string; fanartUrl?: string }>('/api/media/fetch-art', {
         method: 'POST',
@@ -577,9 +624,14 @@ export const MediaDetailModal: React.FC<MediaDetailModalProps> = ({
         setMedia(updated);
         if (onUpdateMedia) onUpdateMedia(updated);
         persistMediaChange(updated);
+      } else {
+        setModalError('No official artwork returned for this title.');
+        setRetryAction(() => handleFetchOfficialArt);
       }
-    } catch (err) {
+    } catch (err: any) {
       console.error('Fetch official artwork failed:', err);
+      setModalError(err?.message || 'Fetch official artwork failed.');
+      setRetryAction(() => handleFetchOfficialArt);
     } finally {
       setIsFetchingArt(false);
     }
@@ -587,6 +639,7 @@ export const MediaDetailModal: React.FC<MediaDetailModalProps> = ({
 
   const handleBulkRefresh = async () => {
     setIsBulkRefreshing(true);
+    setModalError(null);
     try {
       let data: any = null;
       try {
@@ -627,17 +680,21 @@ export const MediaDetailModal: React.FC<MediaDetailModalProps> = ({
         setMedia(updated);
         if (onUpdateMedia) onUpdateMedia(updated);
         persistMediaChange(updated);
-        
-        // Reset season/episode selection if needed
+
         if (updated.seasons && updated.seasons.length > 0) {
           setActiveSeasonTab(updated.seasons[0].seasonNumber);
           if (updated.seasons[0].episodes && updated.seasons[0].episodes.length > 0) {
             setSelectedEpisodeNumber(updated.seasons[0].episodes[0].episodeNumber);
           }
         }
+      } else {
+        setModalError('Bulk metadata refresh returned no updated fields.');
+        setRetryAction(() => handleBulkRefresh);
       }
-    } catch (err) {
+    } catch (err: any) {
       console.error('Bulk refresh failed:', err);
+      setModalError(err?.message || 'Bulk metadata refresh failed.');
+      setRetryAction(() => handleBulkRefresh);
     } finally {
       setIsBulkRefreshing(false);
     }
@@ -646,6 +703,7 @@ export const MediaDetailModal: React.FC<MediaDetailModalProps> = ({
   const handleForceRefresh = async () => {
     if (isForceRefreshing) return;
     setIsForceRefreshing(true);
+    setModalError(null);
     try {
       const cacheKey = media.recommendedFolderStructure || media.title;
       await fetch(`/api/thumbnails/cache?path=${encodeURIComponent(cacheKey)}`, {
@@ -671,11 +729,14 @@ export const MediaDetailModal: React.FC<MediaDetailModalProps> = ({
         persistMediaChange(refreshed);
         setProgressSaveNotice('Cache bypassed & metadata forcefully refreshed from web!');
         setTimeout(() => setProgressSaveNotice(null), 4000);
+      } else {
+        setModalError('Force refresh could not find updated metadata for this title.');
+        setRetryAction(() => handleForceRefresh);
       }
-    } catch (err) {
+    } catch (err: any) {
       console.error('Force refresh failed:', err);
-      setProgressSaveNotice('Force refresh failed.');
-      setTimeout(() => setProgressSaveNotice(null), 4000);
+      setModalError(err?.message || 'Force refresh failed.');
+      setRetryAction(() => handleForceRefresh);
     } finally {
       setIsForceRefreshing(false);
     }
@@ -756,6 +817,27 @@ export const MediaDetailModal: React.FC<MediaDetailModalProps> = ({
                     <span>{isSearchingPics ? 'Searching...' : 'Search'}</span>
                   </button>
                 </div>
+
+                {pictureError && (
+                  <div
+                    role="alert"
+                    className="p-2.5 rounded-xl bg-rose-950/70 border border-rose-500/40 text-xs text-rose-100 flex items-center justify-between gap-2"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <AlertTriangle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                      <span className="truncate">{pictureError}</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void handleExecutePictureSearch();
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-semibold shrink-0 cursor-pointer"
+                    >
+                      Retry
+                    </button>
+                  </div>
+                )}
 
                 {/* Picture options grid */}
                 {foundPics.length > 0 && (
@@ -908,6 +990,51 @@ export const MediaDetailModal: React.FC<MediaDetailModalProps> = ({
 
         {/* Modal Body - Scrollable */}
         <div className="p-6 overflow-y-auto space-y-6 flex-1 text-xs">
+          {modalError && (
+            <div
+              id="media-detail-retry-banner"
+              role="alert"
+              className="bg-rose-950/80 border border-rose-500/40 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs text-rose-100"
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+                <span className="truncate">{modalError}</span>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {retryAction && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      setModalError(null);
+                      await retryAction();
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-semibold flex items-center gap-1 cursor-pointer"
+                  >
+                    <RefreshCw className="w-3 h-3" />
+                    <span>Retry</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setModalError(null);
+                    setRetryAction(null);
+                  }}
+                  className="p-1 rounded-lg text-rose-300 hover:text-white hover:bg-rose-900/60 cursor-pointer"
+                  aria-label="Dismiss error"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
+
+          {progressSaveNotice && (
+            <div className="p-2.5 rounded-xl bg-emerald-950/60 border border-emerald-500/40 text-emerald-200 text-xs">
+              {progressSaveNotice}
+            </div>
+          )}
+
           {activeTab === 'overview' && (
             <>
               {/* Overview & Synopsis Section */}

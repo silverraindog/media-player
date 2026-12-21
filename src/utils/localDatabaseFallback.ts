@@ -10,6 +10,7 @@ import { generateId } from './idGenerator';
  * preventing network error crashes, 500s, and unhandled connection timeouts.
  */
 import { applyVaultStatePatch } from './vaultStateDiff';
+import { markOfflineCacheActive } from './offlineStatusStore';
 
 const STORAGE_KEYS = {
   WATCH_HISTORY: 'media_vault_watch_history_cache',
@@ -251,6 +252,13 @@ class LocalDatabaseFallbackService {
     try {
       const url = new URL(urlStr, 'http://localhost');
       const path = url.pathname;
+      const respondWithCache = (body: any, status = 200) => {
+        markOfflineCacheActive(path);
+        return new Response(JSON.stringify(body), {
+          status,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      };
 
       if (path === '/api/db/history') {
         if (method === 'GET') {
@@ -258,32 +266,23 @@ class LocalDatabaseFallbackService {
           const mediaType = url.searchParams.get('mediaType') || undefined;
           const search = url.searchParams.get('search') || undefined;
           const history = this.getWatchHistory(limit, mediaType, search);
-          return new Response(
-            JSON.stringify({
-              success: true,
-              history,
-              count: history.length,
-              source: 'local_storage_cache',
-            }),
-            { status: 200, headers: { 'Content-Type': 'application/json' } }
-          );
+          return respondWithCache({
+            success: true,
+            history,
+            count: history.length,
+            source: 'local_storage_cache',
+          });
         } else if (method === 'POST') {
           const record = this.saveWatchHistoryItem(bodyObj || {});
-          return new Response(
-            JSON.stringify({
-              success: true,
-              record,
-              message: 'Recorded to watch history (local cache)',
-              source: 'local_storage',
-            }),
-            { status: 200, headers: { 'Content-Type': 'application/json' } }
-          );
+          return respondWithCache({
+            success: true,
+            record,
+            message: 'Recorded to watch history (local cache)',
+            source: 'local_storage',
+          });
         } else if (method === 'DELETE') {
           this.clearWatchHistory();
-          return new Response(
-            JSON.stringify({ success: true, message: 'Cleared all watch history (local cache)' }),
-            { status: 200, headers: { 'Content-Type': 'application/json' } }
-          );
+          return respondWithCache({ success: true, message: 'Cleared all watch history (local cache)' });
         }
       }
 
@@ -294,64 +293,43 @@ class LocalDatabaseFallbackService {
           const totalWatched = history.length;
           const completedCount = history.filter((h) => h.is_completed).length;
           const totalMinutes = history.reduce((acc, h) => acc + Math.round((h.playback_position_seconds || 0) / 60), 0);
-          return new Response(
-            JSON.stringify({
-              success: true,
-              stats: { totalWatched, completedCount, inProgressCount: totalWatched - completedCount, totalMinutesWatched: totalMinutes },
-              source: 'local_storage_cache',
-            }),
-            { status: 200, headers: { 'Content-Type': 'application/json' } }
-          );
+          return respondWithCache({
+            success: true,
+            stats: { totalWatched, completedCount, inProgressCount: totalWatched - completedCount, totalMinutesWatched: totalMinutes },
+            source: 'local_storage_cache',
+          });
         } else if (method === 'DELETE') {
           this.deleteWatchHistoryItem(id);
-          return new Response(
-            JSON.stringify({ success: true, message: 'Deleted history entry (local cache)' }),
-            { status: 200, headers: { 'Content-Type': 'application/json' } }
-          );
+          return respondWithCache({ success: true, message: 'Deleted history entry (local cache)' });
         }
       }
 
       if (path === '/api/db/watchlist') {
         if (method === 'GET') {
           const watchlist = this.getWatchlist();
-          return new Response(
-            JSON.stringify({ success: true, watchlist, count: watchlist.length, source: 'local_storage_cache' }),
-            { status: 200, headers: { 'Content-Type': 'application/json' } }
-          );
+          return respondWithCache({ success: true, watchlist, count: watchlist.length, source: 'local_storage_cache' });
         }
       }
 
       if (path === '/api/db/watchlist/toggle' && method === 'POST') {
         const res = this.toggleWatchlist(bodyObj || {});
-        return new Response(
-          JSON.stringify({ success: true, ...res, message: res.inWatchlist ? 'Added to watchlist' : 'Removed from watchlist' }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } }
-        );
+        return respondWithCache({ success: true, ...res, message: res.inWatchlist ? 'Added to watchlist' : 'Removed from watchlist' });
       }
 
       if (path.startsWith('/api/db/watchlist/') && method === 'DELETE') {
         const mediaId = decodeURIComponent(path.replace('/api/db/watchlist/', ''));
         this.removeWatchlist(mediaId);
-        return new Response(
-          JSON.stringify({ success: true, message: 'Removed from watchlist (local cache)' }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } }
-        );
+        return respondWithCache({ success: true, message: 'Removed from watchlist (local cache)' });
       }
 
       if (path === '/api/collections') {
         if (method === 'GET') {
           const collections = this.getCollections();
-          return new Response(
-            JSON.stringify({ success: true, collections, source: 'local_storage_cache' }),
-            { status: 200, headers: { 'Content-Type': 'application/json' } }
-          );
+          return respondWithCache({ success: true, collections, source: 'local_storage_cache' });
         }
         if (method === 'POST') {
           const collection = this.saveCollection(bodyObj || {});
-          return new Response(
-            JSON.stringify({ success: true, collection, source: 'local_storage_cache' }),
-            { status: 200, headers: { 'Content-Type': 'application/json' } }
-          );
+          return respondWithCache({ success: true, collection, source: 'local_storage_cache' });
         }
       }
 
@@ -359,37 +337,25 @@ class LocalDatabaseFallbackService {
         const id = decodeURIComponent(path.replace('/api/collections/', ''));
         if (method === 'PUT') {
           const collection = this.saveCollection({ ...(bodyObj || {}), id });
-          return new Response(
-            JSON.stringify({ success: true, collection, source: 'local_storage_cache' }),
-            { status: 200, headers: { 'Content-Type': 'application/json' } }
-          );
+          return respondWithCache({ success: true, collection, source: 'local_storage_cache' });
         }
         if (method === 'DELETE') {
           this.deleteCollection(id);
-          return new Response(
-            JSON.stringify({ success: true, source: 'local_storage_cache' }),
-            { status: 200, headers: { 'Content-Type': 'application/json' } }
-          );
+          return respondWithCache({ success: true, source: 'local_storage_cache' });
         }
       }
 
       if (path === '/api/db/schema/ensure-indexes') {
-        return new Response(
-          JSON.stringify({
-            success: true,
-            indexes: ['idx_media_items_title', 'idx_media_items_type', 'idx_media_items_type_title'],
-            source: 'local_storage_cache',
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } }
-        );
+        return respondWithCache({
+          success: true,
+          indexes: ['idx_media_items_title', 'idx_media_items_type', 'idx_media_items_type_title'],
+          source: 'local_storage_cache',
+        });
       }
 
       if (path === '/api/db/media') {
         const cached = this.getJson<any[]>(STORAGE_KEYS.MEDIA_ITEMS, []);
-        return new Response(
-          JSON.stringify({ success: true, count: cached.length, items: cached, source: 'local_storage_cache' }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } }
-        );
+        return respondWithCache({ success: true, count: cached.length, items: cached, source: 'local_storage_cache' });
       }
 
       if (path === '/api/db/reset' && (method === 'POST' || method === 'DELETE')) {
@@ -403,11 +369,13 @@ class LocalDatabaseFallbackService {
       if (path === '/api/vault/state') {
         if ((method === 'POST' || method === 'PATCH') && bodyObj) {
           try {
-            let existingState: any = null;
-            const raw = localStorage.getItem('sambavault_persistent_vault_state');
-            if (raw) existingState = JSON.parse(raw);
-            const merged = applyVaultStatePatch(existingState, bodyObj);
-            localStorage.setItem('sambavault_persistent_vault_state', JSON.stringify(merged));
+            if (typeof localStorage !== 'undefined') {
+              let existingState: any = null;
+              const raw = localStorage.getItem('sambavault_persistent_vault_state');
+              if (raw) existingState = JSON.parse(raw);
+              const merged = applyVaultStatePatch(existingState, bodyObj);
+              localStorage.setItem('sambavault_persistent_vault_state', JSON.stringify(merged));
+            }
           } catch (err) {
             console.warn('[localDatabaseFallback] Failed saving patched vault state:', err);
           }
@@ -418,20 +386,19 @@ class LocalDatabaseFallbackService {
         }
         let savedState: any = null;
         try {
-          const raw = localStorage.getItem('sambavault_persistent_vault_state');
-          if (raw) savedState = JSON.parse(raw);
+          if (typeof localStorage !== 'undefined') {
+            const raw = localStorage.getItem('sambavault_persistent_vault_state');
+            if (raw) savedState = JSON.parse(raw);
+          }
         } catch (err) {
           console.warn('[localDatabaseFallback] Failed reading saved vault state:', err);
         }
-        return new Response(
-          JSON.stringify({
-            success: true,
-            hasSavedState: Boolean(savedState),
-            state: savedState,
-            source: 'local_storage_cache',
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } }
-        );
+        return respondWithCache({
+          success: true,
+          hasSavedState: Boolean(savedState),
+          state: savedState,
+          source: 'local_storage_cache',
+        });
       }
 
       if (path.startsWith('/api/vault/')) {

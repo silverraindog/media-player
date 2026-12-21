@@ -1,57 +1,22 @@
 import React, { Profiler, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { generateId } from '../utils/idGenerator';
-import {
-  Grid,
-  List,
-  useDynamicRowHeight,
-  useListRef,
-} from 'react-window';
-import {
-  X,
-  Search,
-  Sparkles,
-  Globe,
-  Film,
-  Tv,
-  FileCode,
-  Tag,
-  Calendar,
-  Clock,
-  CheckCircle2,
-  Compass,
-  ArrowRight,
-  ListFilter,
-  AlertCircle,
-  RefreshCw,
-  Loader2,
-  SlidersHorizontal,
-  FolderOpen,
-  FolderSync,
-  Music,
-} from 'lucide-react';
+import { useDynamicRowHeight, useListRef } from 'react-window';
+import { FileCode, Globe, ListFilter, Search, X } from 'lucide-react';
 import { MediaMetadata, MediaType, SambaShareNode } from '../types';
 import { resolveMediaWithFallback } from '../utils/clientMediaResolver';
 import {
   fetchSecondaryMetadata,
-  findUnimportedUnsortedNodesAsync,
-  isMediaImportedOrUnverified,
   isMediaInUnsortedPath,
   isMediaMissingArtwork,
   isMediaMissingGenres,
   isMediaMissingSynopsis,
   nodeToMediaMetadata,
-  type UnimportedUnsortedEntry,
 } from '../utils/mediaExtractor';
 import { categorizeMediaWithRetry, type CategorizerDiagnosticLog } from '../utils/metadataCategorizer';
 import { mainThreadProfiler } from '../utils/performanceProfiler';
 import { createRafBatcher, createRafLatest } from '../utils/rafBatcher';
-import { metadataSearchWorkerClient } from '../services/metadataSearchWorkerClient';
 import {
-  UncategorizedMediaRow,
-  UncatNavCell,
-  PresetNavCell,
   POPULAR_SEARCH_PRESETS,
-  type MediaDefectFlags,
   type UncategorizedRowExtraProps,
   type UncatCategoryFilter,
   type UncatSubFilter,
@@ -62,10 +27,10 @@ import {
   type ApiLogItemEntry,
   type ApiLogRowExtraProps,
 } from './categorizer/CategorizerRows';
-import {
-  CategorizerSearchResultCard,
-  CategorizerLogsDrawer,
-} from './categorizer/CategorizerPanels';
+import { CategorizerLogsDrawer } from './categorizer/CategorizerPanels';
+import { useDefectSummary } from './categorizer/useDefectSummary';
+import { UncategorizedMediaPanel } from './categorizer/UncategorizedMediaPanel';
+import { SearchCategorizePanel } from './categorizer/SearchCategorizePanel';
 
 interface WebSearchCategorizerModalProps {
   isOpen: boolean;
@@ -106,6 +71,7 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
   const [batchProcessing, setBatchProcessing] = useState(false);
   const [batchProgress, setBatchProgress] = useState({ current: 0, total: 0 });
   const [batchMessage, setBatchMessage] = useState<string | null>(null);
+  const [batchError, setBatchError] = useState<string | null>(null);
   const [activeSourceItem, setActiveSourceItem] = useState<MediaMetadata | null>(null);
   const [showAllLibraryInUncat, setShowAllLibraryInUncat] = useState(false);
 
@@ -118,10 +84,6 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
   const [detectedCategories, setDetectedCategories] = useState<string[]>([]);
   const [selectedPrimaryCategory, setSelectedPrimaryCategory] = useState<string>('Drama');
   const [isSaved, setIsSaved] = useState(false);
-  const [unimportedUnsorted, setUnimportedUnsorted] = useState<{
-    folderPaths: string[];
-    fileNodes: UnimportedUnsortedEntry[];
-  }>({ folderPaths: [], fileNodes: [] });
 
   const [apiLogs, setApiLogs] = useState<ApiLogItemEntry[]>([]);
   const [showLogsPanel, setShowLogsPanel] = useState(false);
@@ -154,21 +116,14 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
       ...entry,
     };
     apiLogsBufferRef.current = [newEntry, ...apiLogsBufferRef.current.slice(0, 49)];
-
-    // Only update React state if the logs panel is currently open, batched to animation frames
     if (showLogsPanelRef.current) {
       logFlushRafRef.current?.schedule([...apiLogsBufferRef.current]);
     }
   }, []);
 
-  // Synchronize when initialQuery or initialType changes
-  React.useEffect(() => {
-    if (initialQuery) {
-      setQuery(initialQuery);
-    }
-    if (initialType) {
-      setMediaType(initialType);
-    }
+  useEffect(() => {
+    if (initialQuery) setQuery(initialQuery);
+    if (initialType) setMediaType(initialType);
   }, [initialQuery, initialType]);
 
   const uncatListRef = useListRef(null);
@@ -177,7 +132,6 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
     []
   );
 
-  // Start >16ms frame-budget & long-task monitoring while Web Search & Media Categorizer is open
   useEffect(() => {
     if (!isOpen) return;
     const stopMonitor = mainThreadProfiler.startScopeMonitor('WebSearchCategorizerModal');
@@ -191,211 +145,21 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
     };
   }, [isOpen]);
 
-  interface DefectSummaryState {
-    flagsById: Map<string, MediaDefectFlags>;
-    incompleteItems: MediaMetadata[];
-    unsortedPathCount: number;
-    missingSynopsisCount: number;
-    missingArtworkCount: number;
-    missingGenresCount: number;
-  }
-
-  const emptyDefectSummary: DefectSummaryState = useMemo(
-    () => ({
-      flagsById: new Map<string, MediaDefectFlags>(),
-      incompleteItems: [],
-      unsortedPathCount: 0,
-      missingSynopsisCount: 0,
-      missingArtworkCount: 0,
-      missingGenresCount: 0,
-    }),
-    []
-  );
-
-  // Sync fast-path for small libraries (<= 250 items)
-  const useWorkerDefects = isOpen && mediaLibrary.length > 250 && metadataSearchWorkerClient.isSupported();
-  const [workerDefectSummary, setWorkerDefectSummary] = useState<DefectSummaryState>(emptyDefectSummary);
-
-  const syncDefectSummary = useMemo((): DefectSummaryState => {
-    if (!isOpen || mediaLibrary.length === 0 || useWorkerDefects) {
-      return emptyDefectSummary;
-    }
-
-    return mainThreadProfiler.profileSyncTask(
-      'WebSearchCategorizerModal',
-      'classifyLibrary',
-      () => {
-        const flagsMap = new Map<string, MediaDefectFlags>();
-        const incomplete: MediaMetadata[] = [];
-        let unsorted = 0;
-        let missingSynCount = 0;
-        let missingArtCount = 0;
-        let missingGenCount = 0;
-
-        for (let i = 0; i < mediaLibrary.length; i++) {
-          const m = mediaLibrary[i];
-          const missingSyn = isMediaMissingSynopsis(m);
-          const missingArt = isMediaMissingArtwork(m);
-          const missingGen = isMediaMissingGenres(m);
-          const inUnsorted = isMediaInUnsortedPath(m);
-          const isUncategorized =
-            missingSyn ||
-            missingArt ||
-            missingGen ||
-            (inUnsorted && m.status !== 'categorized') ||
-            (isMediaImportedOrUnverified(m) && m.status !== 'categorized');
-
-          flagsMap.set(m.id, {
-            inUnsorted,
-            missingSyn,
-            missingArt,
-            missingGen,
-            isUncategorized,
-          });
-
-          if (isUncategorized) {
-            incomplete.push(m);
-            if (inUnsorted) unsorted++;
-            if (missingSyn) missingSynCount++;
-            if (missingArt) missingArtCount++;
-            if (missingGen) missingGenCount++;
-          }
-        }
-
-        return {
-          flagsById: flagsMap,
-          incompleteItems: incomplete,
-          unsortedPathCount: unsorted,
-          missingSynopsisCount: missingSynCount,
-          missingArtworkCount: missingArtCount,
-          missingGenresCount: missingGenCount,
-        };
-      },
-      { itemCount: mediaLibrary.length }
-    );
-  }, [isOpen, mediaLibrary, useWorkerDefects, emptyDefectSummary]);
-
-  // Off-main-thread chunked defect classification for large libraries (> 250 items), committed via rAF
-  useEffect(() => {
-    if (!useWorkerDefects) {
-      return;
-    }
-    const controller = new AbortController();
-    const byId = new Map<string, MediaMetadata>();
-    for (let i = 0; i < mediaLibrary.length; i++) {
-      byId.set(mediaLibrary[i].id, mediaLibrary[i]);
-    }
-
-    const flagsMap = new Map<string, MediaDefectFlags>();
-    const incomplete: MediaMetadata[] = [];
-    let unsorted = 0;
-    let missingSynCount = 0;
-    let missingArtCount = 0;
-    let missingGenCount = 0;
-
-    const commitRaf = createRafLatest<DefectSummaryState>((snapshot) => {
-      React.startTransition(() => {
-        setWorkerDefectSummary(snapshot);
-      });
-    }, 100);
-
-    void metadataSearchWorkerClient
-      .classifyDefectsChunked(
-        mediaLibrary,
-        (chunkFlags) => {
-          if (controller.signal.aborted) return;
-          for (let i = 0; i < chunkFlags.length; i++) {
-            const f = chunkFlags[i];
-            flagsMap.set(f.id, {
-              inUnsorted: f.inUnsorted,
-              missingSyn: f.missingSyn,
-              missingArt: f.missingArt,
-              missingGen: f.missingGen,
-              isUncategorized: f.isUncategorized,
-            });
-            if (f.isUncategorized) {
-              const item = byId.get(f.id);
-              if (item) {
-                incomplete.push(item);
-                if (f.inUnsorted) unsorted++;
-                if (f.missingSyn) missingSynCount++;
-                if (f.missingArt) missingArtCount++;
-                if (f.missingGen) missingGenCount++;
-              }
-            }
-          }
-          commitRaf.schedule({
-            flagsById: new Map(flagsMap),
-            incompleteItems: incomplete.slice(),
-            unsortedPathCount: unsorted,
-            missingSynopsisCount: missingSynCount,
-            missingArtworkCount: missingArtCount,
-            missingGenresCount: missingGenCount,
-          });
-        },
-        controller.signal,
-        250
-      )
-      .then((completed) => {
-        if (!controller.signal.aborted && completed) {
-          commitRaf.flushNow();
-        }
-      });
-
-    return () => {
-      controller.abort();
-      commitRaf.cancel();
-    };
-  }, [useWorkerDefects, mediaLibrary]);
-
   const {
     flagsById,
     incompleteItems,
     unsortedPathCount,
-    missingSynopsisCount,
-    missingArtworkCount,
-    missingGenresCount,
-  } = useWorkerDefects ? workerDefectSummary : syncDefectSummary;
+    unimportedUnsorted,
+  } = useDefectSummary({
+    isOpen,
+    activeTabFilter,
+    mediaLibrary,
+    sambaTree,
+    batchProcessing,
+  });
 
   const sourceUncatList = showAllLibraryInUncat ? mediaLibrary : incompleteItems;
 
-  const mediaLibraryRef = useRef(mediaLibrary);
-  mediaLibraryRef.current = mediaLibrary;
-  const mediaLibraryLength = mediaLibrary.length;
-
-  // Non-blocking chunked scan of sambaTree scoped to uncategorized tab to prevent freezing search tab.
-  // Re-runs only when tree or library size changes (not on every metadata edit) and skips mid-batch.
-  useEffect(() => {
-    if (!isOpen || activeTabFilter !== 'uncategorized' || !Array.isArray(sambaTree) || sambaTree.length === 0) {
-      if (!isOpen) {
-        setUnimportedUnsorted((prev) =>
-          prev.folderPaths.length === 0 && prev.fileNodes.length === 0
-            ? prev
-            : { folderPaths: [], fileNodes: [] }
-        );
-      }
-      return;
-    }
-    if (batchProcessing) return;
-
-    const controller = new AbortController();
-    const timer = window.setTimeout(() => {
-      findUnimportedUnsortedNodesAsync(sambaTree, mediaLibraryRef.current, undefined, controller.signal)
-        .then((result) => {
-          if (!controller.signal.aborted) {
-            setUnimportedUnsorted(result);
-          }
-        })
-        .catch(() => null);
-    }, 600);
-
-    return () => {
-      window.clearTimeout(timer);
-      controller.abort();
-    };
-  }, [isOpen, activeTabFilter, sambaTree, mediaLibraryLength, batchProcessing]);
-
-  // Abort any in-flight search or batch categorization when modal closes
   useEffect(() => {
     if (!isOpen && activeTaskAbortRef.current) {
       activeTaskAbortRef.current.abort();
@@ -409,10 +173,7 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
     for (const entry of unimportedUnsorted.fileNodes) {
       const converted = nodeToMediaMetadata(entry.node, entry.parentPath);
       if (converted) {
-        extracted.push({
-          ...converted,
-          status: 'uncategorized',
-        });
+        extracted.push({ ...converted, status: 'uncategorized' });
       }
     }
     if (extracted.length > 0) {
@@ -511,10 +272,7 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
         const qLower = deferredUncatSearchQuery.trim().toLowerCase();
 
         return sourceUncatList.filter((item) => {
-          if (uncatCategoryFilter !== 'all' && item.type !== uncatCategoryFilter) {
-            return false;
-          }
-
+          if (uncatCategoryFilter !== 'all' && item.type !== uncatCategoryFilter) return false;
           if (qLower) {
             const matchText =
               item.title.toLowerCase().includes(qLower) ||
@@ -533,15 +291,7 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
       },
       { sourceCount: sourceUncatList.length, category: uncatCategoryFilter, filter: uncatSubFilter }
     );
-  }, [
-    isOpen,
-    activeTabFilter,
-    sourceUncatList,
-    uncatCategoryFilter,
-    deferredUncatSearchQuery,
-    uncatSubFilter,
-    flagsById,
-  ]);
+  }, [isOpen, activeTabFilter, sourceUncatList, uncatCategoryFilter, deferredUncatSearchQuery, uncatSubFilter, flagsById]);
 
   const dynamicUncatRowHeight = useDynamicRowHeight({
     defaultRowHeight: 88,
@@ -549,9 +299,7 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
   });
 
   const getUncatRowKey = useCallback(
-    (index: number, data: UncategorizedRowExtraProps) => {
-      return data.items[index]?.id || `uncat-${index}`;
-    },
+    (index: number, data: UncategorizedRowExtraProps) => data.items[index]?.id || `uncat-${index}`,
     []
   );
 
@@ -570,10 +318,7 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
 
   const handleSelectUncatCategory = useCallback(
     (nextCategory: UncatCategoryFilter) => {
-      const trace = mainThreadProfiler.traceNavigation(
-        'WebSearchCategorizerModal',
-        `category-filter:${nextCategory}`
-      );
+      const trace = mainThreadProfiler.traceNavigation('WebSearchCategorizerModal', `category-filter:${nextCategory}`);
       setUncatCategoryFilter(nextCategory);
       try {
         uncatListRef.current?.scrollToRow({ index: 0 });
@@ -585,35 +330,30 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
     [uncatListRef]
   );
 
-  const handleSelectUncatFilter = useCallback((nextFilter: UncatSubFilter) => {
-    const trace = mainThreadProfiler.traceNavigation(
-      'WebSearchCategorizerModal',
-      `sub-filter:${nextFilter}`
-    );
-    setUncatSubFilter(nextFilter);
-    try {
-      uncatListRef.current?.scrollToRow({ index: 0 });
-    } catch (err) {
-      console.warn('[WebSearchCategorizerModal] Failed scrolling uncategorized list on filter change:', err);
-    }
-    trace.endSync();
-  }, [uncatListRef]);
+  const handleSelectUncatFilter = useCallback(
+    (nextFilter: UncatSubFilter) => {
+      const trace = mainThreadProfiler.traceNavigation('WebSearchCategorizerModal', `sub-filter:${nextFilter}`);
+      setUncatSubFilter(nextFilter);
+      try {
+        uncatListRef.current?.scrollToRow({ index: 0 });
+      } catch (err) {
+        console.warn('[WebSearchCategorizerModal] Failed scrolling uncategorized list on filter change:', err);
+      }
+      trace.endSync();
+    },
+    [uncatListRef]
+  );
 
-  const uncatNavItems: UncatNavItem[] = useMemo(() => {
-    return [
+  const uncatNavItems: UncatNavItem[] = useMemo(
+    () => [
       { id: 'all', label: 'All Issues', count: categoryScopedCount, activeClass: 'bg-amber-600 text-white', width: 112 },
       { id: 'unsorted', label: 'Unsorted Path', count: scopedUnsortedCount, activeClass: 'bg-orange-600 text-white', width: 132 },
       { id: 'genres', label: 'Needs Genres', count: scopedMissingGenCount, activeClass: 'bg-indigo-600 text-white', width: 134 },
       { id: 'synopsis', label: 'No Synopsis', count: scopedMissingSynCount, activeClass: 'bg-red-600 text-white', width: 124 },
       { id: 'artwork', label: 'No Artwork', count: scopedMissingArtCount, activeClass: 'bg-cyan-600 text-white', width: 118 },
-    ];
-  }, [
-    categoryScopedCount,
-    scopedUnsortedCount,
-    scopedMissingGenCount,
-    scopedMissingSynCount,
-    scopedMissingArtCount,
-  ]);
+    ],
+    [categoryScopedCount, scopedUnsortedCount, scopedMissingGenCount, scopedMissingSynCount, scopedMissingArtCount]
+  );
 
   const uncatNavCellProps: UncatNavCellExtraProps = useMemo(
     () => ({
@@ -624,11 +364,7 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
     [uncatNavItems, uncatSubFilter, handleSelectUncatFilter]
   );
 
-  const getUncatNavColWidth = useCallback(
-    (index: number, data: UncatNavCellExtraProps) => data.items[index]?.width ?? 116,
-    []
-  );
-
+  const getUncatNavColWidth = useCallback((index: number, data: UncatNavCellExtraProps) => data.items[index]?.width ?? 116, []);
   const getUncatNavColKey = useCallback(
     ({ columnIndex, data }: { columnIndex: number; data: UncatNavCellExtraProps; rowIndex: number }) =>
       data.items[columnIndex]?.id || `nav-${columnIndex}`,
@@ -647,15 +383,12 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
     setBatchProcessing(true);
     setBatchProgress({ current: 0, total: targetSnapshot.length });
     setBatchMessage(null);
+    setBatchError(null);
 
     appendApiLog({
       method: 'BATCH_START',
       url: `categorize://${uncatCategoryFilter}`,
-      requestBody: {
-        categoryScope: uncatCategoryFilter,
-        categoryLabel: scopeLabel,
-        totalItems: targetSnapshot.length,
-      },
+      requestBody: { categoryScope: uncatCategoryFilter, categoryLabel: scopeLabel, totalItems: targetSnapshot.length },
       status: 200,
       statusText: `Started (${scopeLabel})`,
       headers: {},
@@ -669,22 +402,14 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
     const savesBatcher = createRafBatcher<MediaMetadata>(
       (chunk) => {
         React.startTransition(() => {
-          if (onImportMediaBatch) {
-            onImportMediaBatch(chunk);
-          } else {
-            chunk.forEach((m) => onSaveCategorizedMedia(m));
-          }
+          if (onImportMediaBatch) onImportMediaBatch(chunk);
+          else chunk.forEach((m) => onSaveCategorizedMedia(m));
         });
       },
       { maxPerFrame: 35, minIntervalMs: 120 }
     );
 
-    const progressRaf = createRafLatest<{ current: number; total: number }>(
-      (next) => {
-        setBatchProgress(next);
-      },
-      100
-    );
+    const progressRaf = createRafLatest<{ current: number; total: number }>((next) => setBatchProgress(next), 100);
 
     const processItem = async (item: MediaMetadata) => {
       if (batchAbort.signal.aborted) return;
@@ -699,12 +424,7 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
         if (batchAbort.signal.aborted) return;
 
         if (!itemData) {
-          const fallbackResolved = await resolveMediaWithFallback(
-            item.title,
-            item.type,
-            item.year,
-            batchAbort.signal
-          );
+          const fallbackResolved = await resolveMediaWithFallback(item.title, item.type, item.year, batchAbort.signal);
           if (batchAbort.signal.aborted) return;
           appendApiLog({
             method: 'CLIENT_RESOLVER',
@@ -714,12 +434,7 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
             statusText: fallbackResolved ? `200 OK (${fallbackResolved.source || 'Client Fallback'})` : 'No Fallback Match',
             headers: { 'x-resolver': 'clientMediaResolver' },
             responseBody: fallbackResolved
-              ? {
-                  title: fallbackResolved.title,
-                  type: fallbackResolved.type,
-                  genres: fallbackResolved.genres,
-                  source: fallbackResolved.source,
-                }
+              ? { title: fallbackResolved.title, type: fallbackResolved.type, genres: fallbackResolved.genres, source: fallbackResolved.source }
               : undefined,
             error: fallbackResolved ? undefined : `No metadata resolved for "${item.title}"`,
           });
@@ -760,7 +475,6 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
         if (!batchAbort.signal.aborted) {
           progressRaf.schedule({ current: completedCount, total: targetSnapshot.length });
         }
-        // Yield to the browser frame budget to prevent UI freezes
         await new Promise((resolve) => setTimeout(resolve, 20));
       }
     };
@@ -785,9 +499,7 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
       progressRaf.flushNow();
     }
 
-    if (activeTaskAbortRef.current === batchAbort) {
-      activeTaskAbortRef.current = null;
-    }
+    if (activeTaskAbortRef.current === batchAbort) activeTaskAbortRef.current = null;
 
     if (!batchAbort.signal.aborted) {
       appendApiLog({
@@ -797,19 +509,18 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
         status: successCount > 0 || failedCount === 0 ? 200 : 207,
         statusText: `Finished (${successCount}/${targetSnapshot.length} updated)`,
         headers: {},
-        responseBody: {
-          categoryScope: scopeLabel,
-          updatedCount: successCount,
-          failedCount,
-          totalItems: targetSnapshot.length,
-        },
+        responseBody: { categoryScope: scopeLabel, updatedCount: successCount, failedCount, totalItems: targetSnapshot.length },
       });
 
       setBatchProcessing(false);
-      setBatchMessage(
-        `Batch categorization (${scopeLabel}) complete! Updated ${successCount} of ${targetSnapshot.length} item(s).`
-      );
-      setTimeout(() => setBatchMessage(null), 5000);
+      if (failedCount > 0 && successCount === 0) {
+        setBatchError(`Batch categorization failed for all ${failedCount} ${scopeLabel.toLowerCase()} item(s). Check backend connection or logs and retry.`);
+      } else if (failedCount > 0) {
+        setBatchError(`Categorized ${successCount} of ${targetSnapshot.length} item(s); ${failedCount} failed and can be retried.`);
+      } else {
+        setBatchMessage(`Batch categorization (${scopeLabel}) complete! Updated ${successCount} of ${targetSnapshot.length} item(s).`);
+        setTimeout(() => setBatchMessage(null), 5000);
+      }
     } else {
       setBatchProcessing(false);
     }
@@ -836,26 +547,18 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
 
     try {
       const parsedYear = yearHint ? parseInt(yearHint, 10) : undefined;
-      let media: MediaMetadata | null = await categorizeMediaWithRetry(
-        q,
-        effectiveType,
-        parsedYear,
-        { maxRetries: 2, timeoutMs: 8000, signal: searchAbort.signal, onDiagnosticLog: appendApiLog }
-      );
+      let media: MediaMetadata | null = await categorizeMediaWithRetry(q, effectiveType, parsedYear, {
+        maxRetries: 2,
+        timeoutMs: 8000,
+        signal: searchAbort.signal,
+        onDiagnosticLog: appendApiLog,
+      });
       if (searchAbort.signal.aborted) return;
 
       if (!media) {
-        // Safe and resilient fallback: Primary API failed, returned 404/500, or HTML SPA redirect
-        // Activate secondary metadata fetcher (TVMaze / TMDB fallback) to resolve titles
         console.info(`[Media Resolver] Primary endpoint returned non-JSON / HTML / incomplete for "${q}". Activating secondary metadata fetcher (TVMaze)...`);
-
         try {
-          const secondary = await fetchSecondaryMetadata(
-            q,
-            effectiveType,
-            parsedYear,
-            searchAbort.signal
-          );
+          const secondary = await fetchSecondaryMetadata(q, effectiveType, parsedYear, searchAbort.signal);
           if (searchAbort.signal.aborted) return;
 
           if (secondary) {
@@ -866,18 +569,8 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
               requestBody: { name: q, type: effectiveType, year: yearHint || undefined },
               status: 200,
               statusText: '200 OK (TVMaze Secondary Fallback)',
-              headers: {
-                'content-type': 'application/json',
-                'x-fallback-provider': 'TVMaze API',
-              },
-              responseBody: {
-                success: true,
-                source: secondary.source,
-                title: secondary.title,
-                type: secondary.type,
-                genres: secondary.genres,
-                year: secondary.year,
-              },
+              headers: { 'content-type': 'application/json', 'x-fallback-provider': 'TVMaze API' },
+              responseBody: { success: true, source: secondary.source, title: secondary.title, type: secondary.type, genres: secondary.genres, year: secondary.year },
             });
           } else {
             appendApiLog({
@@ -889,12 +582,7 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
               headers: { 'x-fallback-provider': 'TVMaze / iTunes' },
               error: `Secondary metadata providers returned no match for "${q}". Falling back to client resolver.`,
             });
-            const resolved = await resolveMediaWithFallback(
-              q,
-              effectiveType,
-              parsedYear,
-              searchAbort.signal
-            );
+            const resolved = await resolveMediaWithFallback(q, effectiveType, parsedYear, searchAbort.signal);
             if (searchAbort.signal.aborted) return;
             appendApiLog({
               method: 'CLIENT_RESOLVER',
@@ -903,14 +591,10 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
               status: resolved ? 200 : 404,
               statusText: resolved ? `200 OK (${resolved.source || 'Client Resolver'})` : 'No Client Match',
               headers: { 'x-resolver': 'clientMediaResolver' },
-              responseBody: resolved
-                ? { title: resolved.title, type: resolved.type, genres: resolved.genres, source: resolved.source }
-                : undefined,
+              responseBody: resolved ? { title: resolved.title, type: resolved.type, genres: resolved.genres, source: resolved.source } : undefined,
               error: resolved ? undefined : `Client fallback resolver could not find metadata for "${q}".`,
             });
-            if (resolved) {
-              media = resolved;
-            }
+            if (resolved) media = resolved;
           }
         } catch (resolverErr: any) {
           if (searchAbort.signal.aborted) return;
@@ -924,12 +608,7 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
             headers: {},
             error: resolverErr?.message || String(resolverErr),
           });
-          const resolved = await resolveMediaWithFallback(
-            q,
-            effectiveType,
-            parsedYear,
-            searchAbort.signal
-          );
+          const resolved = await resolveMediaWithFallback(q, effectiveType, parsedYear, searchAbort.signal);
           if (searchAbort.signal.aborted) return;
           appendApiLog({
             method: 'CLIENT_RESOLVER',
@@ -938,21 +617,16 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
             status: resolved ? 200 : 404,
             statusText: resolved ? `200 OK (${resolved.source || 'Client Resolver'})` : 'No Client Match',
             headers: { 'x-resolver': 'clientMediaResolver' },
-            responseBody: resolved
-              ? { title: resolved.title, type: resolved.type, genres: resolved.genres, source: resolved.source }
-              : undefined,
+            responseBody: resolved ? { title: resolved.title, type: resolved.type, genres: resolved.genres, source: resolved.source } : undefined,
             error: resolved ? undefined : `Client fallback resolver could not find metadata for "${q}".`,
           });
-          if (resolved) {
-            media = resolved;
-          }
+          if (resolved) media = resolved;
         }
       }
 
       if (searchAbort.signal.aborted) return;
 
       if (!media) {
-        // Safe instant fallback: Check if query exists in media library or matching item
         const local = mediaLibrary.find(
           (m) => m.title.toLowerCase() === q.toLowerCase() || m.title.toLowerCase().includes(q.toLowerCase())
         );
@@ -974,10 +648,9 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
         throw new Error('Unable to retrieve media details after retries and fallbacks.');
       }
 
-      const finalizedMedia: MediaMetadata = media;
-      setResultData(finalizedMedia);
-      setDetectedCategories(finalizedMedia.genres || ['Drama']);
-      setSelectedPrimaryCategory(finalizedMedia.genres?.[0] || 'Drama');
+      setResultData(media);
+      setDetectedCategories(media.genres || ['Drama']);
+      setSelectedPrimaryCategory(media.genres?.[0] || 'Drama');
     } catch (err: any) {
       if (searchAbort.signal.aborted) return;
       console.error('Web categorization search error:', err);
@@ -1004,11 +677,10 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
           setSelectedPrimaryCategory(resolved.genres?.[0] || 'Drama');
           return;
         }
-      } catch (err) {
-        console.warn('[WebSearchCategorizerModal] Client fallback resolver error:', err);
+      } catch (recoveryErr) {
+        console.warn('[WebSearchCategorizerModal] Client fallback resolver error:', recoveryErr);
       }
 
-      // Safe fallback if network/parsing failed: Check local library
       const local = mediaLibrary.find(
         (m) => m.title.toLowerCase() === q.toLowerCase() || m.title.toLowerCase().includes(q.toLowerCase())
       );
@@ -1026,8 +698,7 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
         setDetectedCategories(local.genres || ['Drama']);
         setSelectedPrimaryCategory(local.genres?.[0] || 'Drama');
       } else {
-        const msg = typeof err?.message === 'string' ? err.message : 'Failed to perform web categorization';
-        setErrorMsg(msg);
+        setErrorMsg(typeof err?.message === 'string' ? err.message : 'Failed to perform web categorization');
       }
     } finally {
       if (!searchAbort.signal.aborted) {
@@ -1052,20 +723,12 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
         status: 'categorized',
       };
     }
-    return {
-      ...baseResult,
-      genres: mergedGenres,
-      status: 'categorized',
-    };
+    return { ...baseResult, genres: mergedGenres, status: 'categorized' };
   };
 
   const handleSave = () => {
     if (!resultData) return;
-
-    // Build finalized media metadata and route through the unified library/SQLite batch pipeline
-    // (avoids redundant double writes to /api/db/media + /api/db/media/batch)
     const updatedMedia = buildUpdatedMediaRecord(resultData);
-
     onSaveCategorizedMedia(updatedMedia);
     appendApiLog({
       method: 'POST',
@@ -1079,9 +742,7 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
 
     setActiveSourceItem(null);
     setIsSaved(true);
-    setTimeout(() => {
-      setIsSaved(false);
-    }, 2500);
+    setTimeout(() => setIsSaved(false), 2500);
   };
 
   const handleCategorizeAndPlay = () => {
@@ -1089,25 +750,20 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
     const updatedMedia = buildUpdatedMediaRecord(resultData);
     onSaveCategorizedMedia(updatedMedia);
     setActiveSourceItem(null);
-    if (onPlayMedia) {
-      onPlayMedia(updatedMedia);
-    }
+    if (onPlayMedia) onPlayMedia(updatedMedia);
     onClose();
   };
 
   handleSearchRef.current = handleSearch;
 
-  const handleSelectItemForWebCategorize = useCallback(
-    (item: MediaMetadata) => {
-      setActiveSourceItem(item);
-      setActiveTabFilter('search');
-      setQuery(item.title);
-      setMediaType(item.type);
-      if (item.year) setYearHint(item.year.toString());
-      void handleSearchRef.current(item.title, item.type);
-    },
-    []
-  );
+  const handleSelectItemForWebCategorize = useCallback((item: MediaMetadata) => {
+    setActiveSourceItem(item);
+    setActiveTabFilter('search');
+    setQuery(item.title);
+    setMediaType(item.type);
+    if (item.year) setYearHint(item.year.toString());
+    void handleSearchRef.current(item.title, item.type);
+  }, []);
 
   const uncatRowProps: UncategorizedRowExtraProps = useMemo(
     () => ({
@@ -1127,21 +783,15 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
   }, []);
 
   const presetCellProps: PresetNavCellExtraProps = useMemo(
-    () => ({
-      presets: POPULAR_SEARCH_PRESETS,
-      onSelectPreset: handleSelectPreset,
-    }),
+    () => ({ presets: POPULAR_SEARCH_PRESETS, onSelectPreset: handleSelectPreset }),
     [handleSelectPreset]
   );
 
-  const getPresetColWidth = useCallback(
-    (index: number, data: PresetNavCellExtraProps) => {
-      const p = data.presets[index];
-      if (!p) return 150;
-      return Math.min(260, Math.max(125, (p.name.length + p.category.length) * 7 + 44));
-    },
-    []
-  );
+  const getPresetColWidth = useCallback((index: number, data: PresetNavCellExtraProps) => {
+    const p = data.presets[index];
+    if (!p) return 150;
+    return Math.min(260, Math.max(125, (p.name.length + p.category.length) * 7 + 44));
+  }, []);
 
   const getPresetColKey = useCallback(
     ({ columnIndex, data }: { columnIndex: number; data: PresetNavCellExtraProps; rowIndex: number }) =>
@@ -1163,511 +813,186 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
 
   return (
     <Profiler id="WebSearchCategorizerModal" onRender={modalProfilerOnRender}>
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/85 animate-in fade-in duration-150">
-      <div className="relative w-full max-w-3xl bg-slate-950 border border-slate-800 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
-        {/* Modal Header */}
-        <div className="flex items-center justify-between px-6 py-4 bg-slate-900 border-b border-slate-800 shrink-0">
-          <div className="flex items-center gap-2.5">
-            <div className="p-2 rounded-xl bg-gradient-to-tr from-indigo-600 to-cyan-500 text-white shadow-md shadow-indigo-500/20">
-              <Globe className="w-5 h-5" />
-            </div>
-            <div>
-              <h2 className="text-base sm:text-lg font-bold text-white flex items-center gap-2">
-                <span>Web Search & Media Categorizer</span>
-                <span className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-indigo-950 border border-indigo-700/60 text-indigo-300">
-                  AI Web Grounded
-                </span>
-              </h2>
-              <p className="text-xs text-slate-400">
-                Discover official genres, synopsis & Kodi/Plex file structures, or inspect uncategorized files.
-              </p>
-            </div>
-          </div>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setShowLogsPanel(!showLogsPanel)}
-              className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition flex items-center gap-1.5 cursor-pointer ${
-                showLogsPanel
-                  ? 'bg-amber-600 text-white border-amber-500'
-                  : 'bg-slate-800 hover:bg-slate-750 text-slate-300 border-slate-700'
-              }`}
-              title="Toggle API Diagnostic Logs & Response Headers"
-            >
-              <FileCode className="w-3.5 h-3.5 text-amber-400" />
-              <span>Logs ({apiLogs.length})</span>
-            </button>
-            <button
-              onClick={onClose}
-              className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-white transition cursor-pointer"
-            >
-              <X className="w-5 h-5" />
-            </button>
-          </div>
-        </div>
-
-        {/* Modal Top View Switcher Tabs */}
-        <div className="flex items-center gap-2 px-6 pt-3 pb-2.5 bg-slate-900/90 border-b border-slate-800 shrink-0">
-          <button
-            type="button"
-            onClick={() => handleSwitchTab('search')}
-            className={`flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
-              activeTabFilter === 'search'
-                ? 'bg-indigo-600 text-white shadow-xs'
-                : 'bg-slate-950 text-slate-400 hover:text-white hover:bg-slate-800 border border-slate-800'
-            }`}
-          >
-            <Search className="w-3.5 h-3.5" />
-            <span>Search & Categorize</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => handleSwitchTab('uncategorized')}
-            className={`flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
-              activeTabFilter === 'uncategorized'
-                ? 'bg-amber-600 text-white shadow-xs ring-1 ring-amber-400/50'
-                : 'bg-slate-950 text-slate-400 hover:text-white hover:bg-slate-800 border border-slate-800'
-            }`}
-          >
-            <ListFilter className="w-3.5 h-3.5 text-amber-400" />
-            <span>Uncategorized Media</span>
-            <span
-              className={`px-1.5 py-0.5 rounded-full text-[10px] font-mono font-bold ${
-                activeTabFilter === 'uncategorized'
-                  ? 'bg-amber-950 text-amber-200'
-                  : 'bg-amber-950/80 text-amber-400 border border-amber-800/60'
-              }`}
-            >
-              {incompleteItems.length}
-            </span>
-          </button>
-        </div>
-
-        {/* Modal Body */}
-        <div className="p-6 overflow-y-auto space-y-6">
-          {/* TAB 1: DEDICATED UNCATEGORIZED MEDIA VIEW */}
-          {activeTabFilter === 'uncategorized' && (
-            <div className="space-y-4">
-              {/* Header explanation, scoped batch action & logs trigger */}
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 bg-amber-950/20 border border-amber-800/40 rounded-xl">
-                <div className="space-y-1">
-                  <div className="flex items-center gap-2 text-xs font-bold text-amber-300">
-                    <AlertCircle className="w-4 h-4 text-amber-400 shrink-0" />
-                    <span>
-                      Dedicated View Filter: Uncategorized Media
-                      {uncatCategoryFilter !== 'all' ? ` — ${uncatCategoryLabel} Only` : ''}
-                    </span>
-                  </div>
-                  <p className="text-[11px] text-slate-400">
-                    {uncatCategoryFilter === 'all'
-                      ? `These ${batchTargetItems.length} library items lack official genres, synopsis, or artwork. Select a category below to filter or batch categorize.`
-                      : `Filtered to ${uncatCategoryLabel}: ${batchTargetItems.length} uncategorized item(s) ready for metadata retrieval.`}
-                  </p>
-                </div>
-
-                <div className="flex items-center gap-2 shrink-0 flex-wrap">
-                  <button
-                    type="button"
-                    onClick={() => setShowLogsPanel((prev) => !prev)}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition flex items-center gap-1.5 cursor-pointer ${
-                      showLogsPanel
-                        ? 'bg-amber-600 text-white border-amber-500'
-                        : 'bg-slate-900 hover:bg-slate-800 text-slate-200 border-slate-700'
-                    }`}
-                    title="Inspect Media Retrieval & API Logs"
-                  >
-                    <FileCode className="w-3.5 h-3.5 text-amber-400" />
-                    <span>Logs ({apiLogs.length})</span>
-                  </button>
-
-                  {batchTargetItems.length > 0 && (
-                    <button
-                      type="button"
-                      disabled={batchProcessing}
-                      onClick={handleBatchCategorizeAll}
-                      className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 disabled:opacity-50 text-white text-xs font-bold transition flex items-center gap-1.5 shadow-xs cursor-pointer"
-                    >
-                      {batchProcessing ? (
-                        <>
-                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                          <span>Processing ({batchProgress.current}/{batchProgress.total})...</span>
-                        </>
-                      ) : (
-                        <>
-                          <Sparkles className="w-3.5 h-3.5" />
-                          <span>Auto-Categorize {uncatCategoryLabel} ({batchTargetItems.length})</span>
-                        </>
-                      )}
-                    </button>
-                  )}
-                </div>
+      <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/85 animate-in fade-in duration-150">
+        <div className="relative w-full max-w-3xl bg-slate-950 border border-slate-800 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
+          {/* Modal Header */}
+          <div className="flex items-center justify-between px-6 py-4 bg-slate-900 border-b border-slate-800 shrink-0">
+            <div className="flex items-center gap-2.5">
+              <div className="p-2 rounded-xl bg-gradient-to-tr from-indigo-600 to-cyan-500 text-white shadow-md shadow-indigo-500/20">
+                <Globe className="w-5 h-5" />
               </div>
-
-              {/* Dedicated Category Filter Selector: All, Movies, Series, Music */}
-              <div
-                className="flex flex-wrap items-center gap-2 p-2 bg-slate-900/90 border border-slate-800 rounded-xl"
-                data-category-filter="true"
+              <div>
+                <h2 className="text-base sm:text-lg font-bold text-white flex items-center gap-2">
+                  <span>Web Search & Media Categorizer</span>
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-indigo-950 border border-indigo-700/60 text-indigo-300">
+                    AI Web Grounded
+                  </span>
+                </h2>
+                <p className="text-xs text-slate-400">
+                  Discover official genres, synopsis & Kodi/Plex file structures, or inspect uncategorized files.
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setShowLogsPanel(!showLogsPanel)}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition flex items-center gap-1.5 cursor-pointer ${
+                  showLogsPanel
+                    ? 'bg-amber-600 text-white border-amber-500'
+                    : 'bg-slate-800 hover:bg-slate-750 text-slate-300 border-slate-700'
+                }`}
+                title="Toggle API Diagnostic Logs & Response Headers"
               >
-                <span className="text-[11px] font-semibold text-slate-400 px-1.5 shrink-0">
-                  Category:
-                </span>
-                <button
-                  type="button"
-                  onClick={() => handleSelectUncatCategory('all')}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition flex items-center gap-1.5 cursor-pointer ${
-                    uncatCategoryFilter === 'all'
-                      ? 'bg-amber-600 text-white shadow-xs'
-                      : 'bg-slate-950 text-slate-400 hover:text-white border border-slate-800'
-                  }`}
-                >
-                  <ListFilter className="w-3.5 h-3.5" />
-                  <span>All ({sourceUncatList.length})</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleSelectUncatCategory('movie')}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition flex items-center gap-1.5 cursor-pointer ${
-                    uncatCategoryFilter === 'movie'
-                      ? 'bg-cyan-600 text-white shadow-xs'
-                      : 'bg-slate-950 text-slate-400 hover:text-white border border-slate-800'
-                  }`}
-                >
-                  <Film className="w-3.5 h-3.5" />
-                  <span>Movies ({movieIncompleteCount})</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleSelectUncatCategory('series')}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition flex items-center gap-1.5 cursor-pointer ${
-                    uncatCategoryFilter === 'series'
-                      ? 'bg-purple-600 text-white shadow-xs'
-                      : 'bg-slate-950 text-slate-400 hover:text-white border border-slate-800'
-                  }`}
-                >
-                  <Tv className="w-3.5 h-3.5" />
-                  <span>Series ({seriesIncompleteCount})</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleSelectUncatCategory('album')}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition flex items-center gap-1.5 cursor-pointer ${
-                    uncatCategoryFilter === 'album'
-                      ? 'bg-emerald-600 text-white shadow-xs'
-                      : 'bg-slate-950 text-slate-400 hover:text-white border border-slate-800'
-                  }`}
-                >
-                  <Music className="w-3.5 h-3.5" />
-                  <span>Music ({albumIncompleteCount})</span>
-                </button>
-              </div>
-
-              {/* Batch feedback message */}
-              {batchMessage && (
-                <div className="p-3 bg-emerald-950/40 border border-emerald-800/50 rounded-xl text-xs text-emerald-300 flex items-center gap-2">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                  <span>{batchMessage}</span>
-                </div>
-              )}
-
-              {/* Virtualized Defect Sub-Filters Navigation & Quick Search */}
-              <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5">
-                {/* Virtualized Horizontal Navigation Strip */}
-                <div className="flex-1 min-w-0" data-virtualized-nav="true">
-                  <Grid<UncatNavCellExtraProps>
-                    columnCount={uncatNavItems.length}
-                    columnWidth={getUncatNavColWidth}
-                    columnKey={getUncatNavColKey}
-                    rowCount={1}
-                    rowHeight={34}
-                    cellComponent={UncatNavCell}
-                    cellProps={uncatNavCellProps}
-                    defaultHeight={38}
-                    defaultWidth={480}
-                    overscanCount={3}
-                    style={{ height: 40, width: '100%' }}
-                  />
-                </div>
-
-                {/* Search in uncategorized */}
-                <div className="relative min-w-[200px] shrink-0">
-                  <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400" />
-                  <input
-                    type="text"
-                    value={uncatSearchQuery}
-                    onChange={(e) => setUncatSearchQuery(e.target.value)}
-                    placeholder="Filter by title or path..."
-                    className="w-full bg-slate-900 border border-slate-800 rounded-lg pl-8 pr-3 py-1 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-amber-500"
-                  />
-                </div>
-              </div>
-
-              {/* Unimported Unsorted / Staging Folders Diagnostic Notice */}
-              {unimportedUnsorted.fileNodes.length > 0 && (
-                <div className="p-3.5 rounded-xl bg-orange-950/30 border border-orange-500/40 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div className="space-y-1">
-                    <div className="flex items-center gap-2 text-xs font-bold text-orange-300">
-                      <FolderOpen className="w-4 h-4 text-orange-400 shrink-0" />
-                      <span>
-                        {unimportedUnsorted.fileNodes.length} Unimported Media File(s) Detected in Unsorted / Staging Folders
-                      </span>
-                    </div>
-                    <p className="text-[11px] text-slate-300 leading-relaxed">
-                      These files sit in {unimportedUnsorted.folderPaths.slice(0, 3).map((p) => `"${p}"`).join(', ')}
-                      {unimportedUnsorted.folderPaths.length > 3 ? ` (+${unimportedUnsorted.folderPaths.length - 3} more)` : ''} and were excluded by default because the Folder Classifier assigns <span className="font-mono text-orange-300">Unsorted / Staging</span> below its auto-import threshold.
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <button
-                      type="button"
-                      onClick={handleImportUnsortedFromTree}
-                      className="px-3 py-1.5 rounded-lg bg-orange-600 hover:bg-orange-500 text-white text-xs font-bold transition flex items-center gap-1.5 shadow-xs cursor-pointer"
-                    >
-                      <FolderSync className="w-3.5 h-3.5" />
-                      <span>Import {unimportedUnsorted.fileNodes.length} Unsorted</span>
-                    </button>
-                    {onOpenClassifierModal && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onClose();
-                          onOpenClassifierModal();
-                        }}
-                        className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-semibold transition cursor-pointer"
-                      >
-                        Folder Classifier
-                      </button>
-                    )}
-                  </div>
-                </div>
-              )}
-
-              {/* Items List */}
-              {filteredUncategorized.length === 0 ? (
-                <div className="p-8 text-center bg-slate-900/50 border border-slate-800 rounded-xl space-y-3">
-                  <CheckCircle2 className="w-8 h-8 text-emerald-400 mx-auto" />
-                  <div className="text-xs font-bold text-white">No uncategorized items found matching this filter!</div>
-                  <p className="text-[11px] text-slate-400 max-w-xl mx-auto">
-                    {unimportedUnsorted.fileNodes.length > 0
-                      ? `Your active library has 0 uncategorized records matching ${uncatCategoryLabel}, but ${unimportedUnsorted.fileNodes.length} file(s) in Unsorted / Staging folders have not been imported yet. Click "Import ${unimportedUnsorted.fileNodes.length} Unsorted" above to queue them for Web Search categorization.`
-                      : sambaTree.length === 0
-                      ? `All ${mediaLibrary.length} active library item(s) matching this view currently have genres, synopses, and artwork. No Samba or local folder scan tree is loaded yet — scan a share or import files to inspect new unsorted/uncategorized media here.`
-                      : `All ${mediaLibrary.length} items matching this view in your active library currently have genres, synopses, and artwork.`}
-                  </p>
-                  {mediaLibrary.length > 0 && !showAllLibraryInUncat && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setUncatCategoryFilter('all');
-                        setUncatSubFilter('all');
-                        setUncatSearchQuery('');
-                        setShowAllLibraryInUncat(true);
-                      }}
-                      className="px-3.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-indigo-300 hover:text-white text-xs font-semibold border border-slate-700 transition cursor-pointer"
-                    >
-                      Show All Library Items for Re-Categorization ({mediaLibrary.length})
-                    </button>
-                  )}
-                </div>
-              ) : (
-                <div className="space-y-2.5">
-                  {showAllLibraryInUncat && (
-                    <div className="flex items-center justify-between px-3 py-1.5 rounded-lg bg-indigo-950/40 border border-indigo-800/50 text-[11px] text-indigo-200">
-                      <span>Showing all {mediaLibrary.length} library items for optional re-categorization.</span>
-                      <button
-                        type="button"
-                        onClick={() => setShowAllLibraryInUncat(false)}
-                        className="text-indigo-300 hover:text-white font-semibold underline cursor-pointer"
-                      >
-                        Uncategorized only ({incompleteItems.length})
-                      </button>
-                    </div>
-                  )}
-                  <List<UncategorizedRowExtraProps>
-                    listRef={uncatListRef}
-                    rowCount={filteredUncategorized.length}
-                    rowHeight={dynamicUncatRowHeight}
-                    rowComponent={UncategorizedMediaRow}
-                    rowProps={uncatRowProps}
-                    rowKey={getUncatRowKey}
-                    defaultHeight={400}
-                    overscanCount={5}
-                    style={{
-                      height: Math.min(420, Math.max(108, filteredUncategorized.length * 88)),
-                      width: '100%',
-                    }}
-                  />
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* TAB 2: WEB SEARCH & CATEGORIZE VIEW */}
-          {activeTabFilter === 'search' && (
-            <>
-              {/* Reminder banner for uncategorized media or unimported unsorted folders */}
-              {incompleteItems.length > 0 ? (
-                <div className="bg-amber-950/20 border border-amber-800/40 rounded-xl p-3 flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 text-xs font-semibold text-amber-300">
-                    <span className="w-2 h-2 rounded-full bg-amber-400 animate-pulse" />
-                    <span>
-                      {incompleteItems.length} library item(s) need categorization
-                      {unsortedPathCount > 0 ? ` (${unsortedPathCount} in Unsorted/Staging paths)` : ''}
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => handleSwitchTab('uncategorized')}
-                    className="px-2.5 py-1 rounded-md bg-amber-900/60 hover:bg-amber-800/80 border border-amber-700/60 text-amber-200 text-xs font-bold transition cursor-pointer"
-                  >
-                    View Uncategorized Media →
-                  </button>
-                </div>
-              ) : unimportedUnsorted.fileNodes.length > 0 ? (
-                <div className="bg-orange-950/25 border border-orange-700/40 rounded-xl p-3 flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 text-xs font-semibold text-orange-300">
-                    <FolderOpen className="w-4 h-4 text-orange-400 shrink-0" />
-                    <span>
-                      0 uncategorized in library, but {unimportedUnsorted.fileNodes.length} unimported file(s) found in Unsorted / Staging folders
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => handleSwitchTab('uncategorized')}
-                    className="px-2.5 py-1 rounded-md bg-orange-900/60 hover:bg-orange-800/80 border border-orange-700/60 text-orange-200 text-xs font-bold transition cursor-pointer"
-                  >
-                    Inspect Unsorted →
-                  </button>
-                </div>
-              ) : null}
-
-              {/* Search Inputs */}
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              setActiveSourceItem(null);
-              handleSearch();
-            }}
-            className="space-y-3"
-          >
-            <div className="flex flex-col sm:flex-row gap-2">
-              <div className="relative flex-1">
-                <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
-                <input
-                  type="text"
-                  value={query}
-                  onChange={(e) => setQuery(e.target.value)}
-                  placeholder="e.g. Severance, Ted Lasso, The Matrix, Dune, Succession..."
-                  className="w-full bg-slate-900 border border-slate-800 rounded-xl pl-10 pr-4 py-3 text-sm text-slate-100 placeholder-slate-500 focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500"
-                />
-              </div>
-
-              <div className="flex gap-2">
-                <select
-                  value={mediaType}
-                  onChange={(e) => setMediaType(e.target.value as any)}
-                  className="bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-xs font-semibold text-slate-200 focus:outline-none focus:border-indigo-500 cursor-pointer"
-                >
-                  <option value="all">Auto Detect</option>
-                  <option value="movie">Movie</option>
-                  <option value="series">TV Series</option>
-                  <option value="album">Music Album</option>
-                </select>
-
-                <input
-                  type="number"
-                  value={yearHint}
-                  onChange={(e) => setYearHint(e.target.value)}
-                  placeholder="Year (opt)"
-                  className="w-24 bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-indigo-500 text-center"
-                />
-
-                <button
-                  type="submit"
-                  disabled={isSearching || !query.trim()}
-                  className="px-5 py-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold flex items-center gap-2 transition shadow-lg shadow-indigo-600/30 disabled:opacity-50 cursor-pointer shrink-0"
-                >
-                  {isSearching ? (
-                    <>
-                      <span className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin"></span>
-                      <span>Searching Web...</span>
-                    </>
-                  ) : (
-                    <>
-                      <Sparkles className="w-4 h-4" />
-                      <span>Search & Categorize</span>
-                    </>
-                  )}
-                </button>
-              </div>
-            </div>
-
-            {/* Virtualized Preset Suggestions Strip */}
-            <div className="flex items-center gap-2 text-xs pt-1">
-              <span className="text-slate-400 text-[11px] font-medium flex items-center gap-1 shrink-0">
-                <Compass className="w-3.5 h-3.5 text-indigo-400" />
-                <span>Try:</span>
-              </span>
-              <div className="flex-1 min-w-0" data-virtualized-presets="true">
-                <Grid<PresetNavCellExtraProps>
-                  columnCount={POPULAR_SEARCH_PRESETS.length}
-                  columnWidth={getPresetColWidth}
-                  columnKey={getPresetColKey}
-                  rowCount={1}
-                  rowHeight={30}
-                  cellComponent={PresetNavCell}
-                  cellProps={presetCellProps}
-                  defaultHeight={36}
-                  defaultWidth={560}
-                  overscanCount={3}
-                  style={{ height: 36, width: '100%' }}
-                />
-              </div>
-            </div>
-          </form>
-
-          {/* Error Message */}
-          {errorMsg && (
-            <div className="p-3.5 rounded-xl bg-rose-950/50 border border-rose-800 text-rose-300 text-xs flex items-center justify-between">
-              <span>{errorMsg}</span>
-              <button onClick={() => setErrorMsg(null)} className="text-rose-400 hover:text-white">
-                ×
+                <FileCode className="w-3.5 h-3.5 text-amber-400" />
+                <span>Logs ({apiLogs.length})</span>
+              </button>
+              <button
+                onClick={onClose}
+                className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-white transition cursor-pointer"
+              >
+                <X className="w-5 h-5" />
               </button>
             </div>
-          )}
+          </div>
 
-          {/* Search Result Card & Category Breakdown */}
-          {resultData && (
-            <CategorizerSearchResultCard
-              resultData={resultData}
-              detectedCategories={detectedCategories}
-              selectedPrimaryCategory={selectedPrimaryCategory}
-              onSelectPrimaryCategory={setSelectedPrimaryCategory}
-              isSaved={isSaved}
-              onSave={handleSave}
-              onPlayMedia={onPlayMedia}
-              onCategorizeAndPlay={handleCategorizeAndPlay}
-              onOpenInNfoStudio={onOpenInNfoStudio}
-              onClose={onClose}
+          {/* Modal Top View Switcher Tabs */}
+          <div className="flex items-center gap-2 px-6 pt-3 pb-2.5 bg-slate-900/90 border-b border-slate-800 shrink-0">
+            <button
+              type="button"
+              onClick={() => handleSwitchTab('search')}
+              className={`flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                activeTabFilter === 'search'
+                  ? 'bg-indigo-600 text-white shadow-xs'
+                  : 'bg-slate-950 text-slate-400 hover:text-white hover:bg-slate-800 border border-slate-800'
+              }`}
+            >
+              <Search className="w-3.5 h-3.5" />
+              <span>Search & Categorize</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleSwitchTab('uncategorized')}
+              className={`flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                activeTabFilter === 'uncategorized'
+                  ? 'bg-amber-600 text-white shadow-xs ring-1 ring-amber-400/50'
+                  : 'bg-slate-950 text-slate-400 hover:text-white hover:bg-slate-800 border border-slate-800'
+              }`}
+            >
+              <ListFilter className="w-3.5 h-3.5 text-amber-400" />
+              <span>Uncategorized Media</span>
+              <span
+                className={`px-1.5 py-0.5 rounded-full text-[10px] font-mono font-bold ${
+                  activeTabFilter === 'uncategorized'
+                    ? 'bg-amber-950 text-amber-200'
+                    : 'bg-amber-950/80 text-amber-400 border border-amber-800/60'
+                }`}
+              >
+                {incompleteItems.length}
+              </span>
+            </button>
+          </div>
+
+          {/* Modal Body */}
+          <div className="p-6 overflow-y-auto space-y-6">
+            {activeTabFilter === 'uncategorized' && (
+              <UncategorizedMediaPanel
+                uncatCategoryFilter={uncatCategoryFilter}
+                uncatCategoryLabel={uncatCategoryLabel}
+                batchTargetItems={batchTargetItems}
+                batchProcessing={batchProcessing}
+                batchProgress={batchProgress}
+                batchMessage={batchMessage}
+                batchError={batchError}
+                onDismissBatchError={() => setBatchError(null)}
+                showLogsPanel={showLogsPanel}
+                apiLogsCount={apiLogs.length}
+                onToggleLogs={() => setShowLogsPanel((prev) => !prev)}
+                onBatchCategorizeAll={handleBatchCategorizeAll}
+                onSelectUncatCategory={handleSelectUncatCategory}
+                sourceUncatListLength={sourceUncatList.length}
+                movieIncompleteCount={movieIncompleteCount}
+                seriesIncompleteCount={seriesIncompleteCount}
+                albumIncompleteCount={albumIncompleteCount}
+                uncatNavItems={uncatNavItems}
+                getUncatNavColWidth={getUncatNavColWidth}
+                getUncatNavColKey={getUncatNavColKey}
+                uncatNavCellProps={uncatNavCellProps}
+                uncatSearchQuery={uncatSearchQuery}
+                onChangeUncatSearchQuery={setUncatSearchQuery}
+                unimportedUnsorted={unimportedUnsorted}
+                onImportUnsortedFromTree={handleImportUnsortedFromTree}
+                onOpenClassifierModal={onOpenClassifierModal}
+                onCloseModal={onClose}
+                filteredUncategorized={filteredUncategorized}
+                sambaTree={sambaTree}
+                mediaLibraryCount={mediaLibrary.length}
+                showAllLibraryInUncat={showAllLibraryInUncat}
+                incompleteCount={incompleteItems.length}
+                onShowAllLibraryInUncat={() => {
+                  setUncatCategoryFilter('all');
+                  setUncatSubFilter('all');
+                  setUncatSearchQuery('');
+                  setShowAllLibraryInUncat(true);
+                }}
+                onShowUncatOnly={() => setShowAllLibraryInUncat(false)}
+                uncatListRef={uncatListRef}
+                dynamicUncatRowHeight={dynamicUncatRowHeight}
+                uncatRowProps={uncatRowProps}
+                getUncatRowKey={getUncatRowKey}
+              />
+            )}
+
+            {activeTabFilter === 'search' && (
+              <SearchCategorizePanel
+                incompleteCount={incompleteItems.length}
+                unsortedPathCount={unsortedPathCount}
+                unimportedUnsorted={unimportedUnsorted}
+                onSwitchToUncategorized={() => handleSwitchTab('uncategorized')}
+                query={query}
+                onChangeQuery={setQuery}
+                mediaType={mediaType}
+                onChangeMediaType={setMediaType}
+                yearHint={yearHint}
+                onChangeYearHint={setYearHint}
+                isSearching={isSearching}
+                onSubmitSearch={() => {
+                  setActiveSourceItem(null);
+                  handleSearch();
+                }}
+                getPresetColWidth={getPresetColWidth}
+                getPresetColKey={getPresetColKey}
+                presetCellProps={presetCellProps}
+                errorMsg={errorMsg}
+                onDismissError={() => setErrorMsg(null)}
+                resultData={resultData}
+                detectedCategories={detectedCategories}
+                selectedPrimaryCategory={selectedPrimaryCategory}
+                onSelectPrimaryCategory={setSelectedPrimaryCategory}
+                isSaved={isSaved}
+                onSave={handleSave}
+                onPlayMedia={onPlayMedia}
+                onCategorizeAndPlay={handleCategorizeAndPlay}
+                onOpenInNfoStudio={onOpenInNfoStudio}
+                onCloseModal={onClose}
+              />
+            )}
+          </div>
+
+          {showLogsPanel && (
+            <CategorizerLogsDrawer
+              apiLogs={apiLogs}
+              dynamicApiLogRowHeight={dynamicApiLogRowHeight}
+              apiLogRowProps={apiLogRowProps}
+              getApiLogRowKey={getApiLogRowKey}
+              onOpenApiDebugger={onOpenApiDebugger}
+              onClearLogs={() => setApiLogs([])}
+              onCloseLogs={() => setShowLogsPanel(false)}
             />
           )}
-            </>
-          )}
         </div>
-        {/* Diagnostic Logs Panel Drawer */}
-        {showLogsPanel && (
-          <CategorizerLogsDrawer
-            apiLogs={apiLogs}
-            dynamicApiLogRowHeight={dynamicApiLogRowHeight}
-            apiLogRowProps={apiLogRowProps}
-            getApiLogRowKey={getApiLogRowKey}
-            onOpenApiDebugger={onOpenApiDebugger}
-            onClearLogs={() => setApiLogs([])}
-            onCloseLogs={() => setShowLogsPanel(false)}
-          />
-        )}
       </div>
-    </div>
     </Profiler>
   );
 });

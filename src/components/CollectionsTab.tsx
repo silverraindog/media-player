@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { generateId } from '../utils/idGenerator';
 import {
+  AlertTriangle,
   ArrowLeft,
   Check,
   Edit3,
@@ -11,6 +12,7 @@ import {
   Music,
   Play,
   Plus,
+  RefreshCw,
   Search,
   Sparkles,
   Trash2,
@@ -188,6 +190,8 @@ export const CollectionsTab: React.FC<CollectionsTabProps> = React.memo(({
   const [pickerType, setPickerType] = useState<'all' | MediaType>('all');
   const [isSaving, setIsSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [retryAction, setRetryAction] = useState<(() => Promise<void>) | null>(null);
 
   // Add-items-only quick modal when inside detail view
   const [isAddItemsOpen, setIsAddItemsOpen] = useState(false);
@@ -365,75 +369,111 @@ export const CollectionsTab: React.FC<CollectionsTabProps> = React.memo(({
   };
 
   const handleRemoveItemFromCollection = async (col: UnifiedCollection, mediaId: string) => {
-    const existingCustom = customCollections.find(
-      (c) =>
-        c.id === col.customCollectionId ||
-        c.id === col.id ||
-        c.name.trim().toLowerCase() === col.name.trim().toLowerCase()
-    );
+    setActionError(null);
+    const execute = async () => {
+      const existingCustom = customCollections.find(
+        (c) =>
+          c.id === col.customCollectionId ||
+          c.id === col.id ||
+          c.name.trim().toLowerCase() === col.name.trim().toLowerCase()
+      );
 
-    const remainingIds = col.itemIds.filter((id) => id !== mediaId);
-    const nextExcluded = Array.from(new Set([...col.excludedItemIds, mediaId]));
+      const remainingIds = col.itemIds.filter((id) => id !== mediaId);
+      const nextExcluded = Array.from(new Set([...col.excludedItemIds, mediaId]));
 
-    const payload: MediaCollection = {
-      id: existingCustom?.id || `col-${Date.now()}`,
-      name: col.name,
-      description: col.description,
-      posterUrl: col.posterUrl === COLLECTION_FALLBACK_POSTER ? undefined : col.posterUrl,
-      fanartUrl: col.fanartUrl,
-      source: col.source === 'folder' ? 'folder' : 'custom',
-      folderPath: col.folderPath,
-      itemIds: remainingIds,
-      excludedItemIds: nextExcluded,
-      createdAt: existingCustom?.createdAt || col.createdAt,
-      updatedAt: new Date().toISOString(),
+      const payload: MediaCollection = {
+        id: existingCustom?.id || `col-${Date.now()}`,
+        name: col.name,
+        description: col.description,
+        posterUrl: col.posterUrl === COLLECTION_FALLBACK_POSTER ? undefined : col.posterUrl,
+        fanartUrl: col.fanartUrl,
+        source: col.source === 'folder' ? 'folder' : 'custom',
+        folderPath: col.folderPath,
+        itemIds: remainingIds,
+        excludedItemIds: nextExcluded,
+        createdAt: existingCustom?.createdAt || col.createdAt,
+        updatedAt: new Date().toISOString(),
+      };
+
+      if (existingCustom) {
+        await onUpdateCollection(payload);
+      } else {
+        await onCreateCollection(payload);
+      }
     };
 
-    if (existingCustom) {
-      await onUpdateCollection(payload);
-    } else {
-      await onCreateCollection(payload);
+    try {
+      await execute();
+      setRetryAction(null);
+    } catch (err: any) {
+      console.warn('[CollectionsTab] Failed removing item from collection:', err);
+      setActionError(err?.message || 'Failed to remove item from collection.');
+      setRetryAction(() => execute);
     }
   };
 
   const handleQuickAddItemToCollection = async (col: UnifiedCollection, mediaId: string) => {
-    const existingCustom = customCollections.find(
-      (c) =>
-        c.id === col.customCollectionId ||
-        c.id === col.id ||
-        c.name.trim().toLowerCase() === col.name.trim().toLowerCase()
-    );
+    setActionError(null);
+    const execute = async () => {
+      const existingCustom = customCollections.find(
+        (c) =>
+          c.id === col.customCollectionId ||
+          c.id === col.id ||
+          c.name.trim().toLowerCase() === col.name.trim().toLowerCase()
+      );
 
-    const nextIds = Array.from(new Set([...col.itemIds, mediaId]));
-    const nextExcluded = col.excludedItemIds.filter((id) => id !== mediaId);
+      const nextIds = Array.from(new Set([...col.itemIds, mediaId]));
+      const nextExcluded = col.excludedItemIds.filter((id) => id !== mediaId);
 
-    const payload: MediaCollection = {
-      id: existingCustom?.id || `col-${Date.now()}`,
-      name: col.name,
-      description: col.description,
-      posterUrl: col.posterUrl === COLLECTION_FALLBACK_POSTER ? undefined : col.posterUrl,
-      fanartUrl: col.fanartUrl,
-      source: col.source === 'folder' ? 'folder' : 'custom',
-      folderPath: col.folderPath,
-      itemIds: nextIds,
-      excludedItemIds: nextExcluded,
-      createdAt: existingCustom?.createdAt || col.createdAt,
-      updatedAt: new Date().toISOString(),
+      const payload: MediaCollection = {
+        id: existingCustom?.id || `col-${Date.now()}`,
+        name: col.name,
+        description: col.description,
+        posterUrl: col.posterUrl === COLLECTION_FALLBACK_POSTER ? undefined : col.posterUrl,
+        fanartUrl: col.fanartUrl,
+        source: col.source === 'folder' ? 'folder' : 'custom',
+        folderPath: col.folderPath,
+        itemIds: nextIds,
+        excludedItemIds: nextExcluded,
+        createdAt: existingCustom?.createdAt || col.createdAt,
+        updatedAt: new Date().toISOString(),
+      };
+
+      if (existingCustom) {
+        await onUpdateCollection(payload);
+      } else {
+        await onCreateCollection(payload);
+        setSelectedCollectionId(payload.id);
+      }
     };
 
-    if (existingCustom) {
-      await onUpdateCollection(payload);
-    } else {
-      await onCreateCollection(payload);
-      setSelectedCollectionId(payload.id);
+    try {
+      await execute();
+      setRetryAction(null);
+    } catch (err: any) {
+      console.warn('[CollectionsTab] Failed adding item to collection:', err);
+      setActionError(err?.message || 'Failed to add item to collection.');
+      setRetryAction(() => execute);
     }
   };
 
   const handleDelete = async (col: UnifiedCollection) => {
-    const targetId = col.customCollectionId || col.id;
-    await onDeleteCollection(targetId);
-    if (selectedCollectionId === col.id || selectedCollectionId === targetId) {
-      setSelectedCollectionId(null);
+    setActionError(null);
+    const execute = async () => {
+      const targetId = col.customCollectionId || col.id;
+      await onDeleteCollection(targetId);
+      if (selectedCollectionId === col.id || selectedCollectionId === targetId) {
+        setSelectedCollectionId(null);
+      }
+    };
+
+    try {
+      await execute();
+      setRetryAction(null);
+    } catch (err: any) {
+      console.warn('[CollectionsTab] Failed deleting collection:', err);
+      setActionError(err?.message || 'Failed to delete collection.');
+      setRetryAction(() => execute);
     }
   };
 
@@ -475,6 +515,50 @@ export const CollectionsTab: React.FC<CollectionsTabProps> = React.memo(({
 
   return (
     <div id="collections-tab-view" className="space-y-6 pb-12">
+      {actionError && (
+        <div
+          id="collections-retry-banner"
+          role="alert"
+          className="bg-rose-950/80 border border-rose-500/40 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-rose-100 shadow-lg"
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+            <span className="font-medium truncate">{actionError}</span>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            {retryAction && (
+              <button
+                type="button"
+                onClick={async () => {
+                  setActionError(null);
+                  try {
+                    await retryAction();
+                    setRetryAction(null);
+                  } catch (err: any) {
+                    setActionError(err?.message || 'Retry failed.');
+                  }
+                }}
+                className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-semibold flex items-center gap-1.5 transition cursor-pointer shadow-sm"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>Retry</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setActionError(null);
+                setRetryAction(null);
+              }}
+              className="p-1.5 rounded-lg text-rose-300 hover:text-white hover:bg-rose-900/60 transition cursor-pointer"
+              aria-label="Dismiss error"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Detail Drill-Down View */}
       {selectedCollection ? (
         <div className="space-y-6">

@@ -348,14 +348,103 @@ class LocalDatabaseFallbackService {
       if (path === '/api/db/schema/ensure-indexes') {
         return respondWithCache({
           success: true,
-          indexes: ['idx_media_items_title', 'idx_media_items_type', 'idx_media_items_type_title'],
+          indexes: [
+            'idx_media_items_title',
+            'idx_media_items_type',
+            'idx_media_items_title_nocase',
+            'idx_media_items_type_title',
+            'idx_media_items_updated_at',
+            'idx_media_items_type_updated_at',
+            'idx_media_items_type_year_title',
+            'idx_media_items_type_rating_title',
+            'idx_media_items_year_rating',
+            'idx_media_items_type_year_rating_title',
+          ],
+          watchlistIndexes: [
+            'idx_watchlist_media_id',
+            'idx_watchlist_type_added_at',
+            'idx_watchlist_type_year_title',
+            'idx_watchlist_type_rating_title',
+          ],
           source: 'local_storage_cache',
         });
       }
 
       if (path === '/api/db/media') {
         const cached = this.getJson<any[]>(STORAGE_KEYS.MEDIA_ITEMS, []);
-        return respondWithCache({ success: true, count: cached.length, items: cached, source: 'local_storage_cache' });
+        const queryStr = urlStr.includes('?') ? urlStr.slice(urlStr.indexOf('?') + 1) : '';
+        const params = new URLSearchParams(queryStr);
+        let filtered = [...cached];
+
+        const typeParam = (params.get('type') || '').trim().toLowerCase();
+        if (typeParam && typeParam !== 'all' && typeParam !== 'collections') {
+          if (typeParam === 'movie' || typeParam === 'movies') {
+            filtered = filtered.filter((it) => String(it.media_type || it.type || '').toLowerCase() === 'movie');
+          } else if (typeParam === 'series' || typeParam === 'tv' || typeParam === 'shows') {
+            filtered = filtered.filter((it) => String(it.media_type || it.type || '').toLowerCase() === 'series');
+          } else if (typeParam === 'album' || typeParam === 'albums' || typeParam === 'music' || typeParam === 'audio') {
+            filtered = filtered.filter((it) =>
+              ['album', 'music', 'audio'].includes(String(it.media_type || it.type || '').toLowerCase())
+            );
+          } else {
+            filtered = filtered.filter((it) => String(it.media_type || it.type || '').toLowerCase() === typeParam);
+          }
+        }
+
+        const yearVal = params.get('year') ? parseInt(String(params.get('year')), 10) : NaN;
+        const yearMinVal = params.get('yearMin') ? parseInt(String(params.get('yearMin')), 10) : NaN;
+        const yearMaxVal = params.get('yearMax') ? parseInt(String(params.get('yearMax')), 10) : NaN;
+        if (Number.isFinite(yearVal) && yearVal > 0) {
+          filtered = filtered.filter((it) => Number(it.year) === yearVal);
+        } else {
+          if (Number.isFinite(yearMinVal) && yearMinVal > 0) {
+            filtered = filtered.filter((it) => Number(it.year || 0) >= yearMinVal);
+          }
+          if (Number.isFinite(yearMaxVal) && yearMaxVal > 0) {
+            filtered = filtered.filter((it) => Number(it.year || 0) <= yearMaxVal);
+          }
+        }
+
+        const minRatingVal = params.get('minRating') ? parseFloat(String(params.get('minRating'))) : NaN;
+        if (Number.isFinite(minRatingVal) && minRatingVal > 0) {
+          filtered = filtered.filter((it) => Number(it.rating || 0) >= minRatingVal);
+        }
+
+        const searchParam = (params.get('search') || '').trim().toLowerCase();
+        if (searchParam) {
+          filtered = filtered.filter(
+            (it) =>
+              String(it.title || '').toLowerCase().includes(searchParam) ||
+              String(it.original_title || it.originalTitle || '').toLowerCase().includes(searchParam)
+          );
+        }
+
+        const sortParam = (params.get('sort') || '').trim().toLowerCase();
+        const cmpTitle = (a: any, b: any) => String(a.title || '').localeCompare(String(b.title || ''));
+        if (sortParam === 'year-desc') {
+          filtered.sort((a, b) => Number(b.year || 0) - Number(a.year || 0) || Number(b.rating || 0) - Number(a.rating || 0) || cmpTitle(a, b));
+        } else if (sortParam === 'year-asc') {
+          filtered.sort((a, b) => Number(a.year || 0) - Number(b.year || 0) || cmpTitle(a, b));
+        } else if (sortParam === 'rating-desc') {
+          filtered.sort((a, b) => Number(b.rating || 0) - Number(a.rating || 0) || cmpTitle(a, b));
+        } else if (sortParam === 'rating-asc') {
+          filtered.sort((a, b) => Number(a.rating || 0) - Number(b.rating || 0) || cmpTitle(a, b));
+        } else if (sortParam === 'title-asc') {
+          filtered.sort(cmpTitle);
+        } else if (sortParam === 'title-desc') {
+          filtered.sort((a, b) => cmpTitle(b, a));
+        }
+
+        const rawLimit = params.get('limit') ? parseInt(String(params.get('limit')), 10) : NaN;
+        const rawOffset = params.get('offset') ? parseInt(String(params.get('offset')), 10) : 0;
+        if (Number.isFinite(rawOffset) && rawOffset > 0) {
+          filtered = filtered.slice(rawOffset);
+        }
+        if (Number.isFinite(rawLimit) && rawLimit > 0) {
+          filtered = filtered.slice(0, Math.min(rawLimit, 500));
+        }
+
+        return respondWithCache({ success: true, count: filtered.length, items: filtered, source: 'local_storage_cache' });
       }
 
       if (path === '/api/db/reset' && (method === 'POST' || method === 'DELETE')) {

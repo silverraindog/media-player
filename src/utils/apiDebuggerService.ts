@@ -1,4 +1,5 @@
 import { generateId } from './idGenerator';
+import { isLegacyStockArtworkUrl } from './artworkFallback';
 
 /**
  * API Debugger & Network Interceptor Service
@@ -677,7 +678,7 @@ class ApiDebuggerStore {
     if (lower.includes('/api/')) {
       return { category: 'internal-api', isMetadataRequest: false, queryTarget };
     }
-    if (/\.(jpg|jpeg|png|webp|gif|svg)$/i.test(lower) || lower.includes('images.unsplash.com') || lower.includes('image-proxy')) {
+    if (/\.(jpg|jpeg|png|webp|gif|svg)$/i.test(lower) || isLegacyStockArtworkUrl(lower) || lower.includes('image-proxy')) {
       return { category: 'asset', isMetadataRequest: false, queryTarget };
     }
 

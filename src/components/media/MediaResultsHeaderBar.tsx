@@ -1,5 +1,5 @@
 import React from 'react';
-import { ArrowUpDown, Info, Sparkles, Target } from 'lucide-react';
+import { ArrowUpDown, Info, Sparkles, Star, Target } from 'lucide-react';
 import type { GenreAffinityScore, MediaSortOption, MediaType } from '../../types';
 import { MOVIE_SERIES_CATEGORIES } from '../../utils/mediaCategoryHelpers';
 
@@ -11,6 +11,9 @@ export interface MediaResultsHeaderBarProps {
   onClearSearch: () => void;
   sortBy: MediaSortOption;
   onChangeSort: (sort: MediaSortOption) => void;
+  minRating?: number;
+  onChangeMinRating?: (rating: number) => void;
+  isIndexedQuerying?: boolean;
   topAffinityGenres: GenreAffinityScore[];
   totalWatchEventsCount: number;
   onOpenAffinityBreakdown: () => void;
@@ -24,6 +27,9 @@ export const MediaResultsHeaderBar: React.FC<MediaResultsHeaderBarProps> = ({
   onClearSearch,
   sortBy,
   onChangeSort,
+  minRating = 0,
+  onChangeMinRating,
+  isIndexedQuerying = false,
   topAffinityGenres,
   totalWatchEventsCount,
   onOpenAffinityBreakdown,
@@ -80,8 +86,29 @@ export const MediaResultsHeaderBar: React.FC<MediaResultsHeaderBarProps> = ({
           )}
         </button>
 
+        {onChangeMinRating && (
+          <div className="flex items-center gap-1.5 bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1 text-slate-300">
+            <Star className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+            <label htmlFor="media-min-rating-select" className="text-[11px] text-slate-400 shrink-0 hidden sm:inline">
+              Rating:
+            </label>
+            <select
+              id="media-min-rating-select"
+              value={minRating}
+              onChange={(e) => onChangeMinRating(parseFloat(e.target.value) || 0)}
+              className="bg-transparent text-xs text-slate-200 focus:outline-hidden cursor-pointer font-medium"
+            >
+              <option value="0" className="bg-slate-900 text-slate-200">Any Rating</option>
+              <option value="6" className="bg-slate-900 text-slate-200">6.0+</option>
+              <option value="7" className="bg-slate-900 text-slate-200">7.0+</option>
+              <option value="8" className="bg-slate-900 text-slate-200">8.0+</option>
+              <option value="9" className="bg-slate-900 text-slate-200">9.0+</option>
+            </select>
+          </div>
+        )}
+
         <div className="flex items-center gap-1.5 bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1 text-slate-300">
-          <ArrowUpDown className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
+          <ArrowUpDown className={`w-3.5 h-3.5 shrink-0 ${isIndexedQuerying ? 'text-emerald-400 animate-pulse' : 'text-indigo-400'}`} />
           <label htmlFor="media-sort-select" className="text-[11px] text-slate-400 shrink-0 hidden sm:inline">
             Sort:
           </label>

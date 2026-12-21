@@ -23,6 +23,7 @@ import { getFileCategory, getFileExtension } from '../../utils/mediaExtractor';
 import { thumbnailStorage } from '../../utils/thumbnailStorage';
 import { checkPathDirtyState } from '../../utils/sambaExplorerHelpers';
 import { SubtitleScanResult } from '../../utils/subtitleHelpers';
+import { hasRealArtworkUrl } from '../../utils/artworkFallback';
 import { logger } from '../../utils/loggerService';
 import { SambaFileIcon } from './SambaFileIcon';
 import { PathHealthScoreIndicator } from './PathHealthScoreIndicator';
@@ -446,45 +447,32 @@ export const SambaTreeNodeRow: React.FC<SambaTreeNodeRowProps> = ({
             </span>
           )}
 
-          {node.matchedMedia && (
-            <div
-              className={`flex items-center gap-1 px-1.5 py-0.2 rounded border text-[8px] font-bold uppercase tracking-tight ${
-                node.matchedMedia.posterUrl &&
-                !node.matchedMedia.posterUrl.includes('unsplash.com') &&
-                node.matchedMedia.overview &&
-                node.matchedMedia.overview.length > 50
-                  ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30'
-                  : 'bg-amber-500/10 text-amber-400 border-amber-500/30'
-              }`}
-              title={
-                node.matchedMedia.posterUrl &&
-                !node.matchedMedia.posterUrl.includes('unsplash.com') &&
-                node.matchedMedia.overview &&
-                node.matchedMedia.overview.length > 50
-                  ? 'Full Metadata (Artwork + Synopsis)'
-                  : 'Partial Metadata (Missing Artwork or Synopsis)'
-              }
-            >
+          {node.matchedMedia && (() => {
+            const hasFullMetadata =
+              hasRealArtworkUrl(node.matchedMedia.posterUrl) &&
+              Boolean(node.matchedMedia.overview && node.matchedMedia.overview.length > 50);
+            return (
               <div
-                className={`w-1 h-1 rounded-full ${
-                  node.matchedMedia.posterUrl &&
-                  !node.matchedMedia.posterUrl.includes('unsplash.com') &&
-                  node.matchedMedia.overview &&
-                  node.matchedMedia.overview.length > 50
-                    ? 'bg-emerald-400'
-                    : 'bg-amber-400'
+                className={`flex items-center gap-1 px-1.5 py-0.2 rounded border text-[8px] font-bold uppercase tracking-tight ${
+                  hasFullMetadata
+                    ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30'
+                    : 'bg-amber-500/10 text-amber-400 border-amber-500/30'
                 }`}
-              />
-              <span>
-                {node.matchedMedia.posterUrl &&
-                !node.matchedMedia.posterUrl.includes('unsplash.com') &&
-                node.matchedMedia.overview &&
-                node.matchedMedia.overview.length > 50
-                  ? 'Full'
-                  : 'Partial'}
-              </span>
-            </div>
-          )}
+                title={
+                  hasFullMetadata
+                    ? 'Full Metadata (Artwork + Synopsis)'
+                    : 'Partial Metadata (Missing Artwork or Synopsis)'
+                }
+              >
+                <div
+                  className={`w-1 h-1 rounded-full ${
+                    hasFullMetadata ? 'bg-emerald-400' : 'bg-amber-400'
+                  }`}
+                />
+                <span>{hasFullMetadata ? 'Full' : 'Partial'}</span>
+              </div>
+            );
+          })()}
         </div>
 
         <div className="flex items-center gap-2 text-[10px] text-slate-500 font-mono shrink-0">

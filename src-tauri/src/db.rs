@@ -140,8 +140,19 @@ pub fn init_db(app_handle: &AppHandle) -> Result<()> {
         );
 
         CREATE INDEX IF NOT EXISTS idx_watchlist_media_id ON user_watchlist(media_id);
+        CREATE INDEX IF NOT EXISTS idx_watchlist_type_added_at ON user_watchlist(media_type, added_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_watchlist_type_year_title ON user_watchlist(media_type, year DESC, title COLLATE NOCASE);
+        CREATE INDEX IF NOT EXISTS idx_watchlist_type_rating_title ON user_watchlist(media_type, rating DESC, title COLLATE NOCASE);
         CREATE INDEX IF NOT EXISTS idx_media_items_title ON media_items(title);
         CREATE INDEX IF NOT EXISTS idx_media_items_type ON media_items(media_type);
+        CREATE INDEX IF NOT EXISTS idx_media_items_title_nocase ON media_items(title COLLATE NOCASE);
+        CREATE INDEX IF NOT EXISTS idx_media_items_type_title ON media_items(media_type, title COLLATE NOCASE);
+        CREATE INDEX IF NOT EXISTS idx_media_items_updated_at ON media_items(updated_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_media_items_type_updated_at ON media_items(media_type, updated_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_media_items_type_year_title ON media_items(media_type, year DESC, title COLLATE NOCASE);
+        CREATE INDEX IF NOT EXISTS idx_media_items_type_rating_title ON media_items(media_type, rating DESC, title COLLATE NOCASE);
+        CREATE INDEX IF NOT EXISTS idx_media_items_year_rating ON media_items(year DESC, rating DESC);
+        CREATE INDEX IF NOT EXISTS idx_media_items_type_year_rating_title ON media_items(media_type, year DESC, rating DESC, title COLLATE NOCASE);
         CREATE INDEX IF NOT EXISTS idx_watch_history_watched ON watch_history_log(watched_at);
         CREATE INDEX IF NOT EXISTS idx_watch_progress_series ON series_watch_progress(series_id);"
     )?;

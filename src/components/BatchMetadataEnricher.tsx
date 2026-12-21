@@ -11,6 +11,7 @@ import {
   PlayCircle
 } from 'lucide-react';
 import { MediaMetadata } from '../types';
+import { hasRealArtworkUrl, isPlaceholderArtworkUrl } from '../utils/artworkFallback';
 
 interface BatchMetadataEnricherProps {
   mediaLibrary: MediaMetadata[];
@@ -31,14 +32,12 @@ export const BatchMetadataEnricher: React.FC<BatchMetadataEnricherProps> = ({
   const [repairMode, setRepairMode] = useState<'standard' | 'high-res'>('standard');
 
   const missingMetadataItems = mediaLibrary.filter(item => {
-    const hasMissingPoster = !item.posterUrl || item.posterUrl.includes('unsplash.com') || item.posterUrl.includes('images.unsplash.com');
+    const hasMissingPoster = isPlaceholderArtworkUrl(item.posterUrl);
     const hasMissingSynopsis = !item.overview || item.overview.length < 50;
     return hasMissingPoster || hasMissingSynopsis;
   });
 
-  const lowResItems = mediaLibrary.filter(item => {
-    return !item.posterUrl || item.posterUrl.includes('unsplash.com') || item.posterUrl.includes('images.unsplash.com');
-  });
+  const lowResItems = mediaLibrary.filter(item => isPlaceholderArtworkUrl(item.posterUrl));
 
   const activeItemsToProcess = repairMode === 'high-res' ? lowResItems : missingMetadataItems;
 
@@ -59,7 +58,7 @@ export const BatchMetadataEnricher: React.FC<BatchMetadataEnricherProps> = ({
       title: item.title,
       type: item.type,
       year: item.year,
-      hasPoster: !( !item.posterUrl || item.posterUrl.includes('unsplash.com') || item.posterUrl.includes('images.unsplash.com') ),
+      hasPoster: hasRealArtworkUrl(item.posterUrl),
       hasSynopsis: !!(item.overview && item.overview.length > 50),
       forcePosterRepair: repairMode === 'high-res'
     }));
@@ -121,7 +120,7 @@ export const BatchMetadataEnricher: React.FC<BatchMetadataEnricherProps> = ({
           }
         }
 
-        const isStillPlaceholder = !currentMedia.posterUrl || currentMedia.posterUrl.includes('unsplash.com') || currentMedia.posterUrl.includes('images.unsplash.com');
+        const isStillPlaceholder = isPlaceholderArtworkUrl(currentMedia.posterUrl);
         if (result.triggerAiFanart || isStillPlaceholder) {
           try {
             const artRes = await fetch('/api/media/fetch-art', {

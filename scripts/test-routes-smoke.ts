@@ -649,6 +649,172 @@ async function main() {
         ? null
         : `expected empty watchlist array after reset, got ${JSON.stringify(j)}`
     );
+
+    const expectedCompoundIndexes = [
+      'idx_media_items_type_updated_at',
+      'idx_media_items_type_year_title',
+      'idx_media_items_type_rating_title',
+      'idx_media_items_year_rating',
+      'idx_media_items_type_year_rating_title',
+    ];
+    await check(
+      'POST /api/db/schema/ensure-indexes reports all compound media_items indices',
+      'POST',
+      '/api/db/schema/ensure-indexes',
+      200,
+      (j) => {
+        const list = Array.isArray(j?.indexes) ? (j.indexes as string[]) : [];
+        const missing = expectedCompoundIndexes.filter((name) => !list.includes(name));
+        return j?.success === true && missing.length === 0
+          ? null
+          : `missing compound indexes: ${missing.join(', ')} (got ${list.join(', ')})`;
+      }
+    );
+    await check(
+      'POST /api/db/query confirms compound indices exist in sqlite_master',
+      'POST',
+      '/api/db/query',
+      200,
+      (j) => {
+        const values: unknown[][] = Array.isArray(j?.result?.values) ? j.result.values : [];
+        const names = values.map((row) => String(row[0] ?? ''));
+        const missing = expectedCompoundIndexes.filter((name) => !names.includes(name));
+        return j?.success === true && missing.length === 0
+          ? null
+          : `missing in sqlite_master: ${missing.join(', ')}`;
+      },
+      { sql: "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'media_items' ORDER BY name" }
+    );
+    await check(
+      'EXPLAIN QUERY PLAN uses idx_media_items_type_year_title for type+year+title query',
+      'POST',
+      '/api/db/query',
+      200,
+      (j) => {
+        const plan = JSON.stringify(j?.result?.values || []);
+        return j?.success === true && plan.includes('idx_media_items_type_year_title')
+          ? null
+          : `expected plan to use idx_media_items_type_year_title, got ${plan}`;
+      },
+      {
+        sql: "EXPLAIN QUERY PLAN SELECT id, title FROM media_items WHERE media_type = 'movie' AND year = 2024 ORDER BY title COLLATE NOCASE",
+      }
+    );
+    await check(
+      'EXPLAIN QUERY PLAN uses idx_media_items_type_year_rating_title for type+year+rating+title query',
+      'POST',
+      '/api/db/query',
+      200,
+      (j) => {
+        const plan = JSON.stringify(j?.result?.values || []);
+        return j?.success === true && plan.includes('idx_media_items_type_year_rating_title')
+          ? null
+          : `expected plan to use idx_media_items_type_year_rating_title, got ${plan}`;
+      },
+      {
+        sql: "EXPLAIN QUERY PLAN SELECT id, title FROM media_items WHERE media_type = 'movie' AND year = 2024 ORDER BY rating DESC, title COLLATE NOCASE",
+      }
+    );
+    await check(
+      'EXPLAIN QUERY PLAN uses idx_media_items_year_rating for year+rating query',
+      'POST',
+      '/api/db/query',
+      200,
+      (j) => {
+        const plan = JSON.stringify(j?.result?.values || []);
+        return j?.success === true && plan.includes('idx_media_items_year_rating')
+          ? null
+          : `expected plan to use idx_media_items_year_rating, got ${plan}`;
+      },
+      {
+        sql: 'EXPLAIN QUERY PLAN SELECT id, title FROM media_items WHERE year = 2024 AND rating >= 8.0',
+      }
+    );
+
+    const expectedWatchlistIndexes = [
+      'idx_watchlist_media_id',
+      'idx_watchlist_type_added_at',
+      'idx_watchlist_type_year_title',
+      'idx_watchlist_type_rating_title',
+    ];
+    await check(
+      'POST /api/db/schema/ensure-indexes reports all compound user_watchlist indices',
+      'POST',
+      '/api/db/schema/ensure-indexes',
+      200,
+      (j) => {
+        const list = Array.isArray(j?.watchlistIndexes) ? (j.watchlistIndexes as string[]) : [];
+        const missing = expectedWatchlistIndexes.filter((name) => !list.includes(name));
+        return j?.success === true && missing.length === 0
+          ? null
+          : `missing watchlist indexes: ${missing.join(', ')} (got ${list.join(', ')})`;
+      }
+    );
+    await check(
+      'EXPLAIN QUERY PLAN uses idx_watchlist_type_rating_title for watchlist type+rating query',
+      'POST',
+      '/api/db/query',
+      200,
+      (j) => {
+        const plan = JSON.stringify(j?.result?.values || []);
+        return j?.success === true && plan.includes('idx_watchlist_type_rating_title')
+          ? null
+          : `expected plan to use idx_watchlist_type_rating_title, got ${plan}`;
+      },
+      {
+        sql: "EXPLAIN QUERY PLAN SELECT id, title FROM user_watchlist WHERE media_type = 'movie' ORDER BY rating DESC, title COLLATE NOCASE",
+      }
+    );
+
+    // Seed 3 items in isolated temp DB to verify indexed GET /api/db/media filtering & sorting
+    for (const seed of [
+      { id: 'idx-1', title: 'Beta Film', type: 'movie', year: 2020, rating: 7.1, overview: 'Seed 1', genres: ['Drama'] },
+      { id: 'idx-2', title: 'Alpha Film', type: 'movie', year: 2024, rating: 9.0, overview: 'Seed 2', genres: ['Sci-Fi'] },
+      { id: 'idx-3', title: 'Gamma Show', type: 'series', year: 2024, rating: 8.4, overview: 'Seed 3', genres: ['Drama'] },
+    ]) {
+      await check(`POST /api/db/media seeds ${seed.id}`, 'POST', '/api/db/media', 200, (j) =>
+        j?.success === true ? null : `failed seeding ${seed.id}`,
+        seed
+      );
+    }
+
+    await check(
+      'GET /api/db/media filters by type, yearMin, and minRating',
+      'GET',
+      '/api/db/media?type=movie&yearMin=2022&minRating=8.0&sort=rating-desc',
+      200,
+      (j) => {
+        const ids = Array.isArray(j?.items) ? j.items.map((x: any) => x.id) : [];
+        return j?.success === true && ids.length === 1 && ids[0] === 'idx-2'
+          ? null
+          : `expected ['idx-2'], got ${JSON.stringify(ids)}`;
+      }
+    );
+    await check(
+      'GET /api/db/media sorts movies by title-asc',
+      'GET',
+      '/api/db/media?type=movie&sort=title-asc',
+      200,
+      (j) => {
+        const ids = Array.isArray(j?.items) ? j.items.map((x: any) => x.id) : [];
+        return j?.success === true && ids[0] === 'idx-2' && ids[1] === 'idx-1'
+          ? null
+          : `expected ['idx-2', 'idx-1'], got ${JSON.stringify(ids)}`;
+      }
+    );
+    await check(
+      'GET /api/db/media filters exact year=2024 sorted by rating-desc',
+      'GET',
+      '/api/db/media?year=2024&sort=rating-desc',
+      200,
+      (j) => {
+        const ids = Array.isArray(j?.items) ? j.items.map((x: any) => x.id) : [];
+        return j?.success === true && ids[0] === 'idx-2' && ids[1] === 'idx-3'
+          ? null
+          : `expected ['idx-2', 'idx-3'], got ${JSON.stringify(ids)}`;
+      }
+    );
+    await check('DELETE /api/db/reset cleans up seeded filter test rows', 'DELETE', '/api/db/reset', 200);
   } finally {
     streaming.cleanupHlsSessions();
     await new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));

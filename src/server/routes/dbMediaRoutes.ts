@@ -67,6 +67,18 @@ dbMediaRouter.get(['/api/db/media', '/api/media', '/api/media/all', '/api/db/med
   try {
     const typeParam = typeof req.query.type === 'string' ? req.query.type : undefined;
     const searchParam = typeof req.query.search === 'string' ? req.query.search : undefined;
+    const sortParam = typeof req.query.sort === 'string' ? req.query.sort : undefined;
+    const rawYear = req.query.year !== undefined ? parseInt(String(req.query.year), 10) : undefined;
+    const rawYearMin = req.query.yearMin !== undefined ? parseInt(String(req.query.yearMin), 10) : undefined;
+    const rawYearMax = req.query.yearMax !== undefined ? parseInt(String(req.query.yearMax), 10) : undefined;
+    const rawMinRating = req.query.minRating !== undefined ? parseFloat(String(req.query.minRating)) : undefined;
+    const yearParam = rawYear !== undefined && Number.isFinite(rawYear) && rawYear > 0 ? rawYear : undefined;
+    const yearMinParam = rawYearMin !== undefined && Number.isFinite(rawYearMin) && rawYearMin > 0 ? rawYearMin : undefined;
+    const yearMaxParam = rawYearMax !== undefined && Number.isFinite(rawYearMax) && rawYearMax > 0 ? rawYearMax : undefined;
+    const minRatingParam =
+      rawMinRating !== undefined && Number.isFinite(rawMinRating) && rawMinRating >= 0 && rawMinRating <= 10
+        ? rawMinRating
+        : undefined;
     const rawLimit = req.query.limit !== undefined ? parseInt(String(req.query.limit), 10) : undefined;
     const rawOffset = req.query.offset !== undefined ? parseInt(String(req.query.offset), 10) : undefined;
     const limitParam = rawLimit !== undefined && Number.isFinite(rawLimit) ? Math.max(1, Math.min(rawLimit, 500)) : undefined;
@@ -74,24 +86,46 @@ dbMediaRouter.get(['/api/db/media', '/api/media', '/api/media/all', '/api/db/med
     const ensureIndexes = req.query.ensureIndexes === '1' || req.query.ensureIndexes === 'true';
 
     let indexes: string[] | undefined;
+    let watchlistIndexes: string[] | undefined;
     if (ensureIndexes) {
       const idxResult = await ensureMediaLibraryIndexes();
       indexes = idxResult.indexes;
+      watchlistIndexes = idxResult.watchlistIndexes;
     }
 
-    const items =
-      searchParam || limitParam !== undefined || offsetParam !== undefined
-        ? await searchMediaInDb({
-            mediaType: typeParam,
-            search: searchParam,
-            limit: limitParam,
-            offset: offsetParam,
-          })
-        : typeParam
-        ? await getMediaByTypeFromDb(typeParam)
-        : await getAllMediaFromDb();
+    const useIndexedSearch = Boolean(
+      searchParam ||
+        sortParam ||
+        yearParam !== undefined ||
+        yearMinParam !== undefined ||
+        yearMaxParam !== undefined ||
+        minRatingParam !== undefined ||
+        limitParam !== undefined ||
+        offsetParam !== undefined
+    );
 
-    res.json({ success: true, count: items.length, items, ...(indexes ? { indexes } : {}) });
+    const items = useIndexedSearch
+      ? await searchMediaInDb({
+          mediaType: typeParam,
+          search: searchParam,
+          year: yearParam,
+          yearMin: yearMinParam,
+          yearMax: yearMaxParam,
+          minRating: minRatingParam,
+          sort: sortParam,
+          limit: limitParam,
+          offset: offsetParam,
+        })
+      : typeParam
+      ? await getMediaByTypeFromDb(typeParam)
+      : await getAllMediaFromDb();
+
+    res.json({
+      success: true,
+      count: items.length,
+      items,
+      ...(indexes ? { indexes, watchlistIndexes } : {}),
+    });
   } catch (error: any) {
     console.error('Error fetching media from SQLite:', error);
     res.status(500).json({ error: 'Failed to fetch media from SQLite', message: error?.message });

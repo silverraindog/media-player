@@ -3,6 +3,7 @@ import { motion } from 'motion/react';
 import { Bookmark, ChevronLeft, ChevronRight, Film, Music, Play, Sparkles, Star, Tv } from 'lucide-react';
 import { EpisodeMetadata, MediaMetadata, TrackMetadata } from '../../types';
 import { LazyThumbnail } from '../LazyThumbnail';
+import { hasRealArtworkUrl } from '../../utils/artworkFallback';
 
 export interface RecentlyAddedShelfProps {
   items: MediaMetadata[];
@@ -79,8 +80,7 @@ export const RecentlyAddedShelf: React.FC<RecentlyAddedShelfProps> = ({
           items.map((item) => {
             const isSavedWatchlist = watchlistIds.has(item.id);
             const hasFull =
-              item.posterUrl &&
-              !item.posterUrl.includes('unsplash.com') &&
+              hasRealArtworkUrl(item.posterUrl) &&
               item.overview &&
               item.overview.length > 50;
             return (

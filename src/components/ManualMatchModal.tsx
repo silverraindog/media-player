@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { buildLocalPosterDataUri, buildLocalFanartDataUri } from '../utils/artworkFallback';
+import { buildLocalPosterDataUri, buildLocalFanartDataUri, hasRealArtworkUrl } from '../utils/artworkFallback';
 import {
   X,
   Search,
@@ -193,8 +193,8 @@ export const ManualMatchModal: React.FC<ManualMatchModalProps> = ({
           const taglineText = d.tagline || 'Original Media Vault Edition';
           const genreList = d.genres || (type === 'series' ? ['Drama', 'Series'] : ['Feature Film', 'Cinema']);
           const ratingNum = d.rating || 8.5;
-          let poster = d.posterUrl && !d.posterUrl.includes('unsplash.com') ? d.posterUrl : '';
-          let fanart = d.fanartUrl && !d.fanartUrl.includes('unsplash.com') ? d.fanartUrl : '';
+          let poster = hasRealArtworkUrl(d.posterUrl) ? d.posterUrl : '';
+          let fanart = hasRealArtworkUrl(d.fanartUrl) ? d.fanartUrl : '';
 
           if (!poster) {
             try {

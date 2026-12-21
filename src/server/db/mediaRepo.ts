@@ -42,7 +42,29 @@ const REQUIRED_MEDIA_INDEXES = [
   'idx_media_items_title_nocase',
   'idx_media_items_type_title',
   'idx_media_items_updated_at',
+  'idx_media_items_type_updated_at',
+  'idx_media_items_type_year_title',
+  'idx_media_items_type_rating_title',
+  'idx_media_items_year_rating',
+  'idx_media_items_type_year_rating_title',
 ];
+
+const REQUIRED_WATCHLIST_INDEXES = [
+  'idx_watchlist_media_id',
+  'idx_watchlist_type_added_at',
+  'idx_watchlist_type_year_title',
+  'idx_watchlist_type_rating_title',
+];
+
+export type MediaSearchSortOption =
+  | 'updated_at'
+  | 'recently-added'
+  | 'year-desc'
+  | 'year-asc'
+  | 'rating-desc'
+  | 'rating-asc'
+  | 'title-asc'
+  | 'title-desc';
 
 export interface MediaRepoContext extends DbContext {
   hasDbInstance?: () => boolean;
@@ -125,25 +147,34 @@ export function createMediaRepo(ctx: MediaRepoContext) {
   async function ensureMediaLibraryIndexes(): Promise<{
     success: boolean;
     indexes: string[];
+    watchlistIndexes: string[];
   }> {
-    if (cachedMediaIndexes && (!hasDbInstance || hasDbInstance())) {
-      return { success: true, indexes: cachedMediaIndexes };
-    }
     const db = await getDatabase();
-    const readIndexes = () => {
+    const readTableIndexes = (tableName: 'media_items' | 'user_watchlist') => {
       const idxRes = db.exec(
-        `SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'media_items' ORDER BY name`
+        `SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = '${tableName}' ORDER BY name`
       );
       return idxRes.length > 0 ? idxRes[0].values.map((row) => String(row[0] ?? '')).filter(Boolean) : [];
     };
 
-    const existing = readIndexes();
-    const existingSet = new Set(existing);
-    const missingAny = REQUIRED_MEDIA_INDEXES.some((name) => !existingSet.has(name));
+    if (cachedMediaIndexes && (!hasDbInstance || hasDbInstance())) {
+      return {
+        success: true,
+        indexes: cachedMediaIndexes,
+        watchlistIndexes: readTableIndexes('user_watchlist'),
+      };
+    }
 
-    if (!missingAny) {
+    const existing = readTableIndexes('media_items');
+    const existingSet = new Set(existing);
+    const existingWatchlist = readTableIndexes('user_watchlist');
+    const existingWatchlistSet = new Set(existingWatchlist);
+    const missingAnyMedia = REQUIRED_MEDIA_INDEXES.some((name) => !existingSet.has(name));
+    const missingAnyWatchlist = REQUIRED_WATCHLIST_INDEXES.some((name) => !existingWatchlistSet.has(name));
+
+    if (!missingAnyMedia && !missingAnyWatchlist) {
       cachedMediaIndexes = existing;
-      return { success: true, indexes: existing };
+      return { success: true, indexes: existing, watchlistIndexes: existingWatchlist };
     }
 
     db.run(`
@@ -152,16 +183,52 @@ export function createMediaRepo(ctx: MediaRepoContext) {
       CREATE INDEX IF NOT EXISTS idx_media_items_title_nocase ON media_items(title COLLATE NOCASE);
       CREATE INDEX IF NOT EXISTS idx_media_items_type_title ON media_items(media_type, title COLLATE NOCASE);
       CREATE INDEX IF NOT EXISTS idx_media_items_updated_at ON media_items(updated_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_media_items_type_updated_at ON media_items(media_type, updated_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_media_items_type_year_title ON media_items(media_type, year DESC, title COLLATE NOCASE);
+      CREATE INDEX IF NOT EXISTS idx_media_items_type_rating_title ON media_items(media_type, rating DESC, title COLLATE NOCASE);
+      CREATE INDEX IF NOT EXISTS idx_media_items_year_rating ON media_items(year DESC, rating DESC);
+      CREATE INDEX IF NOT EXISTS idx_media_items_type_year_rating_title ON media_items(media_type, year DESC, rating DESC, title COLLATE NOCASE);
+      CREATE INDEX IF NOT EXISTS idx_watchlist_media_id ON user_watchlist(media_id);
+      CREATE INDEX IF NOT EXISTS idx_watchlist_type_added_at ON user_watchlist(media_type, added_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_watchlist_type_year_title ON user_watchlist(media_type, year DESC, title COLLATE NOCASE);
+      CREATE INDEX IF NOT EXISTS idx_watchlist_type_rating_title ON user_watchlist(media_type, rating DESC, title COLLATE NOCASE);
     `);
-    const indexes = readIndexes();
+    const indexes = readTableIndexes('media_items');
+    const watchlistIndexes = readTableIndexes('user_watchlist');
     cachedMediaIndexes = indexes;
     persistDbToDisk();
-    return { success: true, indexes };
+    return { success: true, indexes, watchlistIndexes };
+  }
+
+  function resolveMediaOrderBy(sort?: string): string {
+    switch ((sort || '').trim().toLowerCase()) {
+      case 'year-desc':
+        return 'year DESC, rating DESC, title COLLATE NOCASE ASC';
+      case 'year-asc':
+        return 'year ASC, title COLLATE NOCASE ASC';
+      case 'rating-desc':
+        return 'rating DESC, title COLLATE NOCASE ASC';
+      case 'rating-asc':
+        return 'rating ASC, title COLLATE NOCASE ASC';
+      case 'title-asc':
+        return 'title COLLATE NOCASE ASC';
+      case 'title-desc':
+        return 'title COLLATE NOCASE DESC';
+      case 'recently-added':
+      case 'updated_at':
+      default:
+        return 'updated_at DESC, title COLLATE NOCASE ASC';
+    }
   }
 
   async function searchMediaInDb(options: {
     mediaType?: string;
     search?: string;
+    year?: number;
+    yearMin?: number;
+    yearMax?: number;
+    minRating?: number;
+    sort?: MediaSearchSortOption | string;
     limit?: number;
     offset?: number;
   }): Promise<MediaItemDb[]> {
@@ -185,6 +252,25 @@ export function createMediaRepo(ctx: MediaRepoContext) {
       }
     }
 
+    if (typeof options.year === 'number' && Number.isFinite(options.year)) {
+      whereClauses.push(`year = ?`);
+      params.push(Math.floor(options.year));
+    } else {
+      if (typeof options.yearMin === 'number' && Number.isFinite(options.yearMin)) {
+        whereClauses.push(`year >= ?`);
+        params.push(Math.floor(options.yearMin));
+      }
+      if (typeof options.yearMax === 'number' && Number.isFinite(options.yearMax)) {
+        whereClauses.push(`year <= ?`);
+        params.push(Math.floor(options.yearMax));
+      }
+    }
+
+    if (typeof options.minRating === 'number' && Number.isFinite(options.minRating) && options.minRating > 0) {
+      whereClauses.push(`rating >= ?`);
+      params.push(options.minRating);
+    }
+
     const trimmedSearch = (options.search || '').trim();
     if (trimmedSearch) {
       const likePattern = `%${trimmedSearch}%`;
@@ -193,10 +279,11 @@ export function createMediaRepo(ctx: MediaRepoContext) {
     }
 
     const whereSql = whereClauses.length > 0 ? `WHERE ${whereClauses.join(' AND ')}` : '';
+    const orderBySql = resolveMediaOrderBy(options.sort);
     const limitVal = options.limit !== undefined ? Math.max(1, Math.min(Number(options.limit) || 100, 5000)) : null;
     const offsetVal = options.offset !== undefined ? Math.max(0, Number(options.offset) || 0) : null;
 
-    let sql = `SELECT * FROM media_items ${whereSql} ORDER BY updated_at DESC, title COLLATE NOCASE ASC`;
+    let sql = `SELECT * FROM media_items ${whereSql} ORDER BY ${orderBySql}`;
     if (limitVal !== null) {
       sql += ` LIMIT ?`;
       params.push(limitVal);

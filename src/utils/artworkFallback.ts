@@ -31,6 +31,14 @@ function getMediaGlyphPath(type?: string): { path: string; accent: string; label
 }
 
 /**
+ * True when a URL points to legacy Unsplash stock imagery.
+ */
+export function isLegacyStockArtworkUrl(url?: string | null): boolean {
+  if (!url) return false;
+  return url.toLowerCase().includes('unsplash.com');
+}
+
+/**
  * True when an artwork URL is missing, a legacy Unsplash stock URL,
  * or a generated local SVG placeholder.
  */
@@ -41,6 +49,13 @@ export function isPlaceholderArtworkUrl(url?: string | null): boolean {
     lower.includes('unsplash.com') ||
     lower.startsWith('data:image/svg+xml')
   );
+}
+
+/**
+ * True when an artwork URL is present and not a legacy stock or SVG placeholder.
+ */
+export function hasRealArtworkUrl(url?: string | null): boolean {
+  return !isPlaceholderArtworkUrl(url);
 }
 
 /**
@@ -88,7 +103,7 @@ export function buildLocalFanartDataUri(title?: string, type?: string): string {
 }
 
 export function resolvePosterUrl(url?: string | null, title?: string, type?: string): string {
-  if (url && !url.toLowerCase().includes('unsplash.com')) {
+  if (url && !isLegacyStockArtworkUrl(url)) {
     return url;
   }
   return buildLocalPosterDataUri(title, type);

@@ -4,7 +4,7 @@ import { resolveMediaWithFallback } from './clientMediaResolver';
 import { generateTvShowNfo } from './nfoGenerator';
 import { sanitizeSambaPath } from './pathSanitizer';
 import { categorizeMediaWithRetry } from './metadataCategorizer';
-import { buildLocalFanartDataUri, buildLocalPosterDataUri } from './artworkFallback';
+import { buildLocalFanartDataUri, buildLocalPosterDataUri, isPlaceholderArtworkUrl } from './artworkFallback';
 
 export interface DeepRefreshStepUpdate {
   seriesTitle: string;
@@ -379,8 +379,7 @@ export function findMetadataMissingSeries(
             node.matchedMedia &&
             (!node.matchedMedia.overview ||
               node.matchedMedia.overview.includes('Catalog record') ||
-              !node.matchedMedia.posterUrl ||
-              node.matchedMedia.posterUrl.includes('unsplash.com'));
+              isPlaceholderArtworkUrl(node.matchedMedia.posterUrl));
 
           if (isMissingNfo || isMissingArtwork || isIncomplete) {
             flaggedMap.set(node.id, {

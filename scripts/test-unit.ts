@@ -34,9 +34,12 @@ import { generateId } from '../src/utils/idGenerator';
 import {
   buildLocalFanartDataUri,
   buildLocalPosterDataUri,
+  hasRealArtworkUrl,
+  isLegacyStockArtworkUrl,
   isPlaceholderArtworkUrl,
   resolvePosterUrl,
 } from '../src/utils/artworkFallback';
+import { computeDeterministicJitterMs } from '../src/utils/metadataCategorizer';
 import {
   countAllFiles,
   countTotalFilesInFolder,
@@ -816,6 +819,26 @@ async function main() {
       unsubscribe();
       clearOfflineCacheActive();
     }
+  });
+
+  await test('artworkFallback centralized helpers and computeDeterministicJitterMs work deterministically', () => {
+    assert.equal(isLegacyStockArtworkUrl('https://images.unsplash.com/photo-123'), true);
+    assert.equal(isLegacyStockArtworkUrl('https://image.tmdb.org/t/p/w500/abc.jpg'), false);
+    assert.equal(isLegacyStockArtworkUrl(null), false);
+
+    assert.equal(hasRealArtworkUrl('https://image.tmdb.org/t/p/w500/abc.jpg'), true);
+    assert.equal(hasRealArtworkUrl('https://images.unsplash.com/photo-123'), false);
+    assert.equal(hasRealArtworkUrl('data:image/svg+xml;utf8,<svg/>'), false);
+    assert.equal(hasRealArtworkUrl(''), false);
+    assert.equal(hasRealArtworkUrl(undefined), false);
+
+    const a = computeDeterministicJitterMs('movie:dune:2021', 1, 150);
+    const b = computeDeterministicJitterMs('movie:dune:2021', 1, 150);
+    const c = computeDeterministicJitterMs('movie:dune:2021', 2, 150);
+    assert.equal(a, b, 'jitter must be deterministic for identical seed and attempt');
+    assert.ok(a >= 0 && a < 150, 'jitter must stay within [0, maxMs)');
+    assert.ok(c >= 0 && c < 150, 'jitter must stay within [0, maxMs)');
+    assert.equal(computeDeterministicJitterMs('seed', 1, 0), 0);
   });
 
   console.log(`\nUnit tests summary: ${passed} passed, ${failed} failed\n`);

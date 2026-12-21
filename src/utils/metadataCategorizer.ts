@@ -27,6 +27,18 @@ export interface CategorizerDiagnosticLog {
   error?: string;
 }
 
+/**
+ * Computes deterministic, repeatable retry backoff jitter from a seed string and attempt number.
+ */
+export function computeDeterministicJitterMs(seed: string, attempt: number, maxMs = 150): number {
+  if (maxMs <= 0) return 0;
+  let hash = (attempt + 1) * 2654435761;
+  for (let i = 0; i < seed.length; i++) {
+    hash = Math.imul(hash ^ seed.charCodeAt(i), 16777619);
+  }
+  return Math.abs(hash) % maxMs;
+}
+
 export interface RetryOptions {
   maxRetries?: number;
   initialDelayMs?: number;
@@ -201,7 +213,7 @@ export async function categorizeMediaWithRetry(
       if (isRetry) {
         const delay =
           Math.min(6000, initialDelayMs * Math.pow(backoffFactor, attempt - 1)) +
-          Math.floor(Math.random() * 150);
+          computeDeterministicJitterMs(cacheKey, attempt, 150);
         try {
           await waitWithAbort(delay, externalSignal);
         } catch {

@@ -1,4 +1,5 @@
 import { MediaMetadata } from '../types';
+import { buildLocalFanartDataUri, buildLocalPosterDataUri } from '../utils/artworkFallback';
 
 export const CURATED_MEDIA_DATABASE: MediaMetadata[] = [
   // TV Shows
@@ -22,8 +23,8 @@ export const CURATED_MEDIA_DATABASE: MediaMetadata[] = [
     language: 'English',
     imdbId: 'tt0903747',
     tmdbId: '1396',
-    posterUrl: 'https://images.unsplash.com/photo-1534447677768-be436bb09401?w=800&auto=format&fit=crop&q=80',
-    fanartUrl: 'https://images.unsplash.com/photo-1518709268805-4e9042af9f23?w=1600&auto=format&fit=crop&q=80',
+    posterUrl: buildLocalPosterDataUri('Breaking Bad', 'series'),
+    fanartUrl: buildLocalFanartDataUri('Breaking Bad', 'series'),
     recommendedFolderStructure: 'series/Breaking Bad (2008)/',
     recommendedFilenames: [
       'Breaking Bad - S01E01 - Pilot.mkv',
@@ -79,8 +80,8 @@ export const CURATED_MEDIA_DATABASE: MediaMetadata[] = [
     language: 'English',
     imdbId: 'tt0187636',
     tmdbId: '4271',
-    posterUrl: 'https://images.unsplash.com/photo-1451187580459-43490279c0fa?w=800&auto=format&fit=crop&q=80',
-    fanartUrl: 'https://images.unsplash.com/photo-1506703719100-a0f3a48c0f86?w=1600&auto=format&fit=crop&q=80',
+    posterUrl: buildLocalPosterDataUri('Farscape', 'series'),
+    fanartUrl: buildLocalFanartDataUri('Farscape', 'series'),
     recommendedFolderStructure: 'Franchises/Farscape/Season 01/',
     recommendedFilenames: [
       'Farscape - S01E01 - Premiere.mkv',
@@ -124,8 +125,8 @@ export const CURATED_MEDIA_DATABASE: MediaMetadata[] = [
     language: 'English',
     imdbId: 'tt1520211',
     tmdbId: '1402',
-    posterUrl: 'https://images.unsplash.com/photo-1509198397868-475647b2a1e5?w=800&auto=format&fit=crop&q=80',
-    fanartUrl: 'https://images.unsplash.com/photo-1518709268805-4e9042af9f23?w=1600&auto=format&fit=crop&q=80',
+    posterUrl: buildLocalPosterDataUri('The Walking Dead', 'series'),
+    fanartUrl: buildLocalFanartDataUri('The Walking Dead', 'series'),
     recommendedFolderStructure: 'series/The Walking Dead (2010)/',
     recommendedFilenames: [
       'The Walking Dead - S01E01 - Days Gone Bye.mkv',
@@ -168,8 +169,8 @@ export const CURATED_MEDIA_DATABASE: MediaMetadata[] = [
     language: 'English',
     imdbId: 'tt3743822',
     tmdbId: '62286',
-    posterUrl: 'https://images.unsplash.com/photo-1518709268805-4e9042af9f23?w=800&auto=format&fit=crop&q=80',
-    fanartUrl: 'https://images.unsplash.com/photo-1509198397868-475647b2a1e5?w=1600&auto=format&fit=crop&q=80',
+    posterUrl: buildLocalPosterDataUri('Fear the Walking Dead', 'series'),
+    fanartUrl: buildLocalFanartDataUri('Fear the Walking Dead', 'series'),
     recommendedFolderStructure: 'series/Fear the Walking Dead (2015)/',
     recommendedFilenames: [
       'Fear the Walking Dead - S01E01 - Pilot.mkv',
@@ -210,8 +211,8 @@ export const CURATED_MEDIA_DATABASE: MediaMetadata[] = [
     language: 'English',
     imdbId: 'tt11280740',
     tmdbId: '95396',
-    posterUrl: 'https://images.unsplash.com/photo-1507679799987-c73779587ccf?w=800&auto=format&fit=crop&q=80',
-    fanartUrl: 'https://images.unsplash.com/photo-1486406146926-c627a92ad1ab?w=1600&auto=format&fit=crop&q=80',
+    posterUrl: buildLocalPosterDataUri('Severance', 'series'),
+    fanartUrl: buildLocalFanartDataUri('Severance', 'series'),
     recommendedFolderStructure: 'series/Severance (2022)/',
     recommendedFilenames: [
       'Severance - S01E01 - Good News About Hell.mkv',
@@ -255,7 +256,7 @@ export const CURATED_MEDIA_DATABASE: MediaMetadata[] = [
     imdbId: 'tt0285331',
     tmdbId: '1973',
     posterUrl: 'https://static.tvmaze.com/uploads/images/original_untouched/4/10492.jpg',
-    fanartUrl: 'https://images.unsplash.com/photo-1509198397868-475647b2a1e5?w=1600&auto=format&fit=crop&q=80',
+    fanartUrl: buildLocalFanartDataUri('24', 'series'),
     recommendedFolderStructure: 'series/24 (2001)/',
     recommendedFilenames: [
       '24 - S01E01 - 12-00 AM - 1-00 AM.mkv',
@@ -266,11 +267,11 @@ export const CURATED_MEDIA_DATABASE: MediaMetadata[] = [
       'fanart.jpg'
     ],
     actors: [
-      { name: 'Kiefer Sutherland', role: 'Jack Bauer', thumb: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=300' },
-      { name: 'Dennis Haysbert', role: 'Senator David Palmer', thumb: 'https://images.unsplash.com/photo-1500648767791-00dcc994a43e?w=300' },
-      { name: 'Elisha Cuthbert', role: 'Kim Bauer', thumb: 'https://images.unsplash.com/photo-1494790108377-be9c29b29330?w=300' },
-      { name: 'Carlos Bernard', role: 'Tony Almeida', thumb: 'https://images.unsplash.com/photo-1472099645785-5658abf4ff4e?w=300' },
-      { name: 'Mary Lynn Rajskub', role: 'Chloe O\'Brian', thumb: 'https://images.unsplash.com/photo-1438761681033-6461ffad8d80?w=300' }
+      { name: 'Kiefer Sutherland', role: 'Jack Bauer' },
+      { name: 'Dennis Haysbert', role: 'Senator David Palmer' },
+      { name: 'Elisha Cuthbert', role: 'Kim Bauer' },
+      { name: 'Carlos Bernard', role: 'Tony Almeida' },
+      { name: 'Mary Lynn Rajskub', role: 'Chloe O\'Brian' }
     ],
     seasons: [
       {
@@ -315,8 +316,8 @@ export const CURATED_MEDIA_DATABASE: MediaMetadata[] = [
     language: 'English',
     imdbId: 'tt0407362',
     tmdbId: '1972',
-    posterUrl: 'https://images.unsplash.com/photo-1518709268805-4e9042af9f23?w=800&auto=format&fit=crop&q=80',
-    fanartUrl: 'https://images.unsplash.com/photo-1451187580459-43490279c0fa?w=1600&auto=format&fit=crop&q=80',
+    posterUrl: buildLocalPosterDataUri('Battlestar Galactica', 'series'),
+    fanartUrl: buildLocalFanartDataUri('Battlestar Galactica', 'series'),
     recommendedFolderStructure: 'Franchises/Battlestar Galactica/',
     recommendedFilenames: [
       'Battlestar Galactica - S01E01 - 33.mkv',
@@ -326,12 +327,12 @@ export const CURATED_MEDIA_DATABASE: MediaMetadata[] = [
       'fanart.jpg'
     ],
     actors: [
-      { name: 'Edward James Olmos', role: 'Commander William Adama', thumb: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=300' },
-      { name: 'Mary McDonnell', role: 'President Laura Roslin', thumb: 'https://images.unsplash.com/photo-1544005313-94ddf0286df2?w=300' },
-      { name: 'Katee Sackhoff', role: 'Kara \'Starbuck\' Thrace', thumb: 'https://images.unsplash.com/photo-1494790108377-be9c29b29330?w=300' },
-      { name: 'Jamie Bamber', role: 'Lee \'Apollo\' Adama', thumb: 'https://images.unsplash.com/photo-1500648767791-00dcc994a43e?w=300' },
-      { name: 'James Callis', role: 'Dr. Gaius Baltar', thumb: 'https://images.unsplash.com/photo-1472099645785-5658abf4ff4e?w=300' },
-      { name: 'Tricia Helfer', role: 'Number Six', thumb: 'https://images.unsplash.com/photo-1438761681033-6461ffad8d80?w=300' }
+      { name: 'Edward James Olmos', role: 'Commander William Adama' },
+      { name: 'Mary McDonnell', role: 'President Laura Roslin' },
+      { name: 'Katee Sackhoff', role: 'Kara \'Starbuck\' Thrace' },
+      { name: 'Jamie Bamber', role: 'Lee \'Apollo\' Adama' },
+      { name: 'James Callis', role: 'Dr. Gaius Baltar' },
+      { name: 'Tricia Helfer', role: 'Number Six' }
     ],
     seasons: [
       {
@@ -389,8 +390,8 @@ export const CURATED_MEDIA_DATABASE: MediaMetadata[] = [
     certification: 'TV-14',
     country: 'United States',
     imdbId: 'tt4574334',
-    posterUrl: 'https://images.unsplash.com/photo-1518709268805-4e9042af9f23?w=800&auto=format&fit=crop&q=80',
-    fanartUrl: 'https://images.unsplash.com/photo-1509198397868-475647b2a1e5?w=1600&auto=format&fit=crop&q=80',
+    posterUrl: buildLocalPosterDataUri('Stranger Things', 'series'),
+    fanartUrl: buildLocalFanartDataUri('Stranger Things', 'series'),
     recommendedFolderStructure: 'series/Stranger Things (2016)/',
     recommendedFilenames: [
       'Stranger Things - S01E01 - Chapter One: The Vanishing of Will Byers.mkv',
@@ -431,8 +432,8 @@ export const CURATED_MEDIA_DATABASE: MediaMetadata[] = [
     language: 'English',
     imdbId: 'tt0816692',
     tmdbId: '157336',
-    posterUrl: 'https://images.unsplash.com/photo-1451187580459-43490279c0fa?w=800&auto=format&fit=crop&q=80',
-    fanartUrl: 'https://images.unsplash.com/photo-1446776811953-b23d57bd21aa?w=1600&auto=format&fit=crop&q=80',
+    posterUrl: buildLocalPosterDataUri('Interstellar', 'movie'),
+    fanartUrl: buildLocalFanartDataUri('Interstellar', 'movie'),
     recommendedFolderStructure: 'Movies/Interstellar (2014)/',
     recommendedFilenames: [
       'Interstellar (2014) [1080p].mp4',
@@ -462,8 +463,8 @@ export const CURATED_MEDIA_DATABASE: MediaMetadata[] = [
     language: 'English',
     imdbId: 'tt15239678',
     tmdbId: '693134',
-    posterUrl: 'https://images.unsplash.com/photo-1509316975850-ff9c5deb0cd9?w=800&auto=format&fit=crop&q=80',
-    fanartUrl: 'https://images.unsplash.com/photo-1542401886-65d6c61db217?w=1600&auto=format&fit=crop&q=80',
+    posterUrl: buildLocalPosterDataUri('Dune: Part Two', 'movie'),
+    fanartUrl: buildLocalFanartDataUri('Dune: Part Two', 'movie'),
     recommendedFolderStructure: 'Movies/Dune - Part Two (2024)/',
     recommendedFilenames: [
       'Dune - Part Two (2024) [2160p HDR].mkv',
@@ -490,8 +491,8 @@ export const CURATED_MEDIA_DATABASE: MediaMetadata[] = [
     studio: 'Universal Pictures / Syncopy',
     certification: 'R',
     imdbId: 'tt15398776',
-    posterUrl: 'https://images.unsplash.com/photo-1508739773434-c26b3d09e071?w=800&auto=format&fit=crop&q=80',
-    fanartUrl: 'https://images.unsplash.com/photo-1469854523086-cc02fe5d8800?w=1600&auto=format&fit=crop&q=80',
+    posterUrl: buildLocalPosterDataUri('Oppenheimer', 'movie'),
+    fanartUrl: buildLocalFanartDataUri('Oppenheimer', 'movie'),
     recommendedFolderStructure: 'Movies/Oppenheimer (2023)/',
     recommendedFilenames: [
       'Oppenheimer (2023) [1080p BluRay].mkv',
@@ -518,8 +519,8 @@ export const CURATED_MEDIA_DATABASE: MediaMetadata[] = [
     runtime: '74 min',
     recordLabel: 'Columbia / Daft Life',
     musicBrainzId: 'a12e3e58-f910-4bf6-96a9-d65fa3a5957b',
-    posterUrl: 'https://images.unsplash.com/photo-1514525253161-7a46d19cd819?w=800&auto=format&fit=crop&q=80',
-    fanartUrl: 'https://images.unsplash.com/photo-1470225620780-dba8ba36b745?w=1600&auto=format&fit=crop&q=80',
+    posterUrl: buildLocalPosterDataUri('Random Access Memories', 'album'),
+    fanartUrl: buildLocalFanartDataUri('Random Access Memories', 'album'),
     recommendedFolderStructure: 'Music/Daft Punk/Random Access Memories (2013)/',
     recommendedFilenames: [
       '01 - Give Life Back to Music.flac',
@@ -562,8 +563,8 @@ export const CURATED_MEDIA_DATABASE: MediaMetadata[] = [
     runtime: '43 min',
     recordLabel: 'Harvest / EMI',
     musicBrainzId: 'f5093c06-23e3-404f-aeaa-40f720264821',
-    posterUrl: 'https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=800&auto=format&fit=crop&q=80',
-    fanartUrl: 'https://images.unsplash.com/photo-1501386761578-eac5c94b800a?w=1600&auto=format&fit=crop&q=80',
+    posterUrl: buildLocalPosterDataUri('The Dark Side of the Moon', 'album'),
+    fanartUrl: buildLocalFanartDataUri('The Dark Side of the Moon', 'album'),
     recommendedFolderStructure: 'Music/Pink Floyd/The Dark Side of the Moon (1973)/',
     recommendedFilenames: [
       '01 - Speak to Me.flac',
@@ -602,8 +603,8 @@ export const CURATED_MEDIA_DATABASE: MediaMetadata[] = [
     votes: 280000,
     runtime: '47 min',
     recordLabel: 'Apple Records / EMI',
-    posterUrl: 'https://images.unsplash.com/photo-1465847899084-d164df4dedc6?w=800&auto=format&fit=crop&q=80',
-    fanartUrl: 'https://images.unsplash.com/photo-1514525253161-7a46d19cd819?w=1600&auto=format&fit=crop&q=80',
+    posterUrl: buildLocalPosterDataUri('Abbey Road', 'album'),
+    fanartUrl: buildLocalFanartDataUri('Abbey Road', 'album'),
     recommendedFolderStructure: 'Music/The Beatles/Abbey Road (1969)/',
     recommendedFilenames: [
       '01 - Come Together.flac',

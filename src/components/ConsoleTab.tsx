@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo, Suspense, lazy } from 'react';
+import { generateId } from '../utils/idGenerator';
 import {
   Terminal,
   Search,
@@ -389,7 +390,7 @@ export const ConsoleTab: React.FC<ConsoleTabProps> = ({
       const now = Date.now();
       fallbackItemNumber += 1;
       const newEntry: ScannerProgressLogItem = {
-        id: `scan-log-${now}-${Math.random().toString(36).substr(2, 6)}`,
+        id: generateId('scan-log'),
         timestamp: new Date(now).toLocaleTimeString(),
         createdAt: now,
         itemNumber: count || fallbackItemNumber,

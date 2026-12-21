@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
+import { buildLocalPosterDataUri } from '../utils/artworkFallback';
 import {
   Bookmark,
   Play,
@@ -17,6 +18,8 @@ import {
   Clock,
   Sparkles,
   CheckCircle2,
+  AlertCircle,
+  X,
 } from 'lucide-react';
 import { MediaMetadata, MediaType, WatchlistItem, SambaConfig } from '../types';
 
@@ -43,6 +46,7 @@ export const WatchlistTab: React.FC<WatchlistTabProps> = React.memo(({
 }) => {
   const [watchlist, setWatchlist] = useState<WatchlistItem[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedType, setSelectedType] = useState<'all' | MediaType>('all');
   const [pushedIds, setPushedIds] = useState<Record<string, boolean>>({});
@@ -50,17 +54,21 @@ export const WatchlistTab: React.FC<WatchlistTabProps> = React.memo(({
 
   const fetchWatchlist = async () => {
     setIsLoading(true);
+    setError(null);
     try {
       const res = await fetch('/api/db/watchlist');
-      const data = await res.json();
-      if (data.success && Array.isArray(data.watchlist)) {
-        setWatchlist(data.watchlist);
-        if (onWatchlistCountChange) {
-          onWatchlistCountChange(data.watchlist.length);
-        }
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.success || !Array.isArray(data.watchlist)) {
+        throw new Error(data?.error || data?.message || `Failed to load watchlist (HTTP ${res.status}).`);
       }
-    } catch (err) {
+      setWatchlist(data.watchlist);
+      if (onWatchlistCountChange) {
+        onWatchlistCountChange(data.watchlist.length);
+      }
+    } catch (err: any) {
+      const message = err?.message || 'Failed to load watchlist from SQLite.';
       console.error('Failed to load watchlist from SQLite:', err);
+      setError(message);
     } finally {
       setIsLoading(false);
     }
@@ -73,21 +81,26 @@ export const WatchlistTab: React.FC<WatchlistTabProps> = React.memo(({
   const handleRemove = async (mediaId: string, e: React.MouseEvent) => {
     e.stopPropagation();
     setRemovingId(mediaId);
+    setError(null);
     try {
       const res = await fetch(`/api/db/watchlist/${encodeURIComponent(mediaId)}`, {
         method: 'DELETE',
       });
-      if (res.ok) {
-        setWatchlist((prev) => {
-          const next = prev.filter((item) => item.media_id !== mediaId);
-          if (onWatchlistCountChange) {
-            onWatchlistCountChange(next.length);
-          }
-          return next;
-        });
+      if (!res.ok) {
+        const data = await res.json().catch(() => null);
+        throw new Error(data?.error || data?.message || `Failed to remove item (HTTP ${res.status}).`);
       }
-    } catch (err) {
+      setWatchlist((prev) => {
+        const next = prev.filter((item) => item.media_id !== mediaId);
+        if (onWatchlistCountChange) {
+          onWatchlistCountChange(next.length);
+        }
+        return next;
+      });
+    } catch (err: any) {
+      const message = err?.message || 'Failed to remove item from watchlist.';
       console.error('Failed to remove from watchlist:', err);
+      setError(message);
     } finally {
       setRemovingId(null);
     }
@@ -115,7 +128,7 @@ export const WatchlistTab: React.FC<WatchlistTabProps> = React.memo(({
       type: item.media_type,
       year: item.year || 2024,
       rating: item.rating || 8.5,
-      posterUrl: item.poster_url || 'https://images.unsplash.com/photo-1534447677768-be436bb09401?w=800&auto=format&fit=crop&q=80',
+      posterUrl: item.poster_url || buildLocalPosterDataUri(item.title, item.media_type),
       overview: item.synopsis || 'Saved to Watchlist',
       genres: parsedGenres.length > 0 ? parsedGenres : ['Drama'],
       recommendedFolderStructure: item.media_type === 'series'
@@ -216,6 +229,38 @@ export const WatchlistTab: React.FC<WatchlistTabProps> = React.memo(({
         </div>
       </div>
 
+      {/* Inline Error Banner */}
+      {error && (
+        <div
+          role="alert"
+          className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3 rounded-xl bg-rose-950/70 border border-rose-500/40 text-rose-200 text-xs shadow-lg"
+        >
+          <div className="flex items-start gap-2.5 min-w-0">
+            <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+            <span className="leading-relaxed break-words">{error}</span>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={fetchWatchlist}
+              disabled={isLoading}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-600/80 hover:bg-rose-500 text-white font-semibold transition cursor-pointer disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? 'animate-spin' : ''}`} />
+              <span>Retry</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setError(null)}
+              aria-label="Dismiss error"
+              className="p-1.5 rounded-lg hover:bg-rose-900/60 text-rose-300 hover:text-white transition cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Filter and Search Bar */}
       <div className="flex flex-col sm:flex-row gap-3 items-stretch sm:items-center justify-between">
         {/* Type Tabs */}
@@ -302,7 +347,7 @@ export const WatchlistTab: React.FC<WatchlistTabProps> = React.memo(({
                 {/* Poster & Quick Action Overlay */}
                 <div className="relative aspect-[2/3] w-full bg-slate-950 overflow-hidden">
                   <img
-                    src={item.poster_url || 'https://images.unsplash.com/photo-1534447677768-be436bb09401?w=800&auto=format&fit=crop&q=80'}
+                    src={item.poster_url || buildLocalPosterDataUri(item.title, item.media_type)}
                     alt={item.title}
                     referrerPolicy="no-referrer"
                     className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"

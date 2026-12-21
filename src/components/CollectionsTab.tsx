@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { generateId } from '../utils/idGenerator';
 import {
   ArrowLeft,
   Check,
@@ -340,7 +341,7 @@ export const CollectionsTab: React.FC<CollectionsTabProps> = React.memo(({
         setSelectedCollectionId(payload.id);
       } else {
         const payload: MediaCollection = {
-          id: `col-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          id: generateId('col'),
           name: trimmedName,
           description:
             formDescription.trim() || `Unified ${trimmedName} universe spanning movies, series, and music.`,

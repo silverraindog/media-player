@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useRef, useEffect, useCallback, Suspense, lazy } from 'react';
+import { buildLocalPosterDataUri } from '../utils/artworkFallback';
 import { useReducedMotion } from 'motion/react';
 import {
   AlertTriangle,
@@ -183,7 +184,7 @@ export const MediaSearch: React.FC<MediaSearchProps> = React.memo(({
         title: m.title || 'Untitled',
         type: m.type || 'series',
         year: m.year || 2024,
-        posterUrl: m.posterUrl || 'https://images.unsplash.com/photo-1534447677768-be436bb09401?w=800&auto=format&fit=crop&q=80',
+        posterUrl: m.posterUrl || buildLocalPosterDataUri(m.title, m.type),
         overview: m.overview || '',
         recommendedFolderStructure: m.recommendedFolderStructure || '',
       };
@@ -537,7 +538,7 @@ export const MediaSearch: React.FC<MediaSearchProps> = React.memo(({
             type: row.media_type as MediaType,
             year: row.year || 2024,
             rating: row.rating || 8.5,
-            posterUrl: row.poster_url || 'https://images.unsplash.com/photo-1534447677768-be436bb09401?w=800&auto=format&fit=crop&q=80',
+            posterUrl: row.poster_url || buildLocalPosterDataUri(row.title, row.media_type),
             fanartUrl: row.fanart_url,
             overview: row.synopsis || 'Recently added media title',
             genres: parsedGenres.length > 0 ? parsedGenres : ['Drama'],

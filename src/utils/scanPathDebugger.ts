@@ -1,4 +1,5 @@
 import { sanitizeSambaPath } from './pathSanitizer';
+import { generateId } from './idGenerator';
 
 export interface ScanDiscoveredPathRecord {
   id: string;
@@ -128,7 +129,7 @@ export function recordScanDiscoveredPath(item: {
   const sanitized = item.sanitizedRelativePath || sanitizeSambaPath(item.rawPath);
 
   const record: ScanDiscoveredPathRecord = {
-    id: `scan-dbg-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+    id: generateId('scan-dbg'),
     source: item.source,
     rawPath: item.rawPath,
     resolvedAbsolutePath: item.resolvedAbsolutePath,
@@ -170,7 +171,7 @@ export function recordScanBatchDiscovered(
     const sanitized = item.sanitizedRelativePath || sanitizeSambaPath(item.rawPath);
 
     return {
-      id: `scan-dbg-${nowTs}-${idx}-${Math.random().toString(36).substring(2, 6)}`,
+      id: generateId(`scan-dbg-${idx}`),
       source: item.source,
       rawPath: item.rawPath,
       resolvedAbsolutePath: item.resolvedAbsolutePath,

@@ -1,4 +1,5 @@
 import React, { Profiler, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import { generateId } from '../utils/idGenerator';
 import {
   Grid,
   List,
@@ -148,7 +149,7 @@ export const WebSearchCategorizerModal: React.FC<WebSearchCategorizerModalProps>
 
   const appendApiLog = useCallback((entry: CategorizerDiagnosticLog) => {
     const newEntry: ApiLogItemEntry = {
-      id: `${Date.now().toString(36)}-${Math.random().toString(36).substring(2, 8)}`,
+      id: generateId('cat'),
       timestamp: new Date().toISOString(),
       ...entry,
     };

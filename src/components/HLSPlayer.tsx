@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState, useMemo, useCallback } from 'react';
+import { buildLocalPosterDataUri } from '../utils/artworkFallback';
 import Hls from 'hls.js';
 import {
   Play,
@@ -1357,7 +1358,7 @@ export const HLSPlayer: React.FC<HLSPlayerProps> = ({
           <div className="flex flex-col items-center justify-center p-8 w-full max-w-md text-center z-10">
             <div className="relative w-48 h-48 sm:w-60 sm:h-60 rounded-2xl overflow-hidden shadow-2xl border border-slate-800 bg-slate-900 mb-6 group">
               <img
-                src={posterUrl || 'https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=500&auto=format&fit=crop&q=80'}
+                src={posterUrl || buildLocalPosterDataUri(title, 'album')}
                 alt={title}
                 className="w-full h-full object-cover"
               />

@@ -1,5 +1,6 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import type { DeepRefreshJobState, SambaShareNode, SyncLog } from '../../types';
+import { generateId } from '../../utils/idGenerator';
 import { thumbnailStorage } from '../../utils/thumbnailStorage';
 import { fetchMediaMetadataWithFallback } from '../../utils/mediaExtractor';
 import { sanitizeSambaPath, encodeSambaPathForUrl } from '../../utils/pathSanitizer';
@@ -443,7 +444,7 @@ export function useSambaDeepRefresh({
           if (setSyncLogs && stepUpdate.stage !== 'querying') {
             setSyncLogs((prev) => [
               {
-                id: `log-dr-step-${Date.now()}-${Math.random()}`,
+                id: generateId('log-dr-step'),
                 timestamp: new Date().toLocaleTimeString(),
                 type: 'deep_refresh',
                 title: `[Deep Refresh] ${stepUpdate.providerName}: ${stepUpdate.seriesTitle}`,

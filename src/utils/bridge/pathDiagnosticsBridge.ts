@@ -1,4 +1,5 @@
 import { logger } from '../loggerService';
+import { generateId } from '../idGenerator';
 import { isTauriEnvironment } from './coreBridge';
 
 export interface VerbosePathResolutionResult {
@@ -281,7 +282,7 @@ export const verifyPath = async (targetPath: string): Promise<PathExistsResult> 
   }
 
   const record: PathAnalysisRecord = {
-    id: `pa-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+    id: generateId('pa'),
     timestamp: new Date().toISOString(),
     rawInput,
     resolvedPath: result.resolvedPath || cleanPath,

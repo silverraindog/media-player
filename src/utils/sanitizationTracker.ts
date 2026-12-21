@@ -1,4 +1,5 @@
 import { SambaShareNode } from '../types';
+import { generateId } from './idGenerator';
 import { diagnoseSambaPath, sanitizeSambaPath } from './pathSanitizer';
 
 export interface SanitizationLogEntry {
@@ -76,7 +77,7 @@ export function analyzePathSanitization(
   const derivedName = options?.nodeName || segments[segments.length - 1] || input || 'root';
 
   return {
-    id: `san-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    id: generateId('san'),
     timestamp: Date.now(),
     nodeName: derivedName,
     nodeType: options?.nodeType || 'folder',

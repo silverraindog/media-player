@@ -1,3 +1,5 @@
+import { generateId } from './idGenerator';
+import { buildLocalPosterDataUri } from './artworkFallback';
 import {
   MediaMetadata,
   MediaType,
@@ -389,16 +391,8 @@ export function nodeToMediaMetadata(node: SambaShareNode, parentPath: string = '
 
   const actualPlaybackUrl = filePath;
 
-  let posterUrl = 'https://images.unsplash.com/photo-1489599849927-2ee91cede3ba?w=800&auto=format&fit=crop&q=80';
-  let defaultPlayback = actualPlaybackUrl;
-
-  if (mediaType === 'series') {
-    posterUrl = 'https://images.unsplash.com/photo-1522869635100-9f4c5e86aa37?w=800&auto=format&fit=crop&q=80';
-    defaultPlayback = actualPlaybackUrl;
-  } else if (mediaType === 'album') {
-    posterUrl = 'https://images.unsplash.com/photo-1514525253161-7a46d19cd819?w=800&auto=format&fit=crop&q=80';
-    defaultPlayback = actualPlaybackUrl;
-  }
+  const posterUrl = buildLocalPosterDataUri(title, mediaType);
+  const defaultPlayback = actualPlaybackUrl;
 
   const childMediaFiles = node.children ? node.children.filter((c) => c.type === 'file' && isMediaFile(c.name)) : [];
   let seasonsData = undefined;
@@ -473,7 +467,7 @@ export function nodeToMediaMetadata(node: SambaShareNode, parentPath: string = '
       : undefined;
 
   return {
-    id: `imported-${node.id || Math.random().toString(36).substring(2, 9)}`,
+    id: node.id ? `imported-${node.id}` : generateId('imported'),
     type: mediaType,
     title: title,
     year: year,

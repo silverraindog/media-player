@@ -1,5 +1,6 @@
 import type { ProfilerOnRenderCallback } from 'react';
 import { logger } from './loggerService';
+import { generateId } from './idGenerator';
 
 export const MAIN_THREAD_FRAME_BUDGET_MS = 16;
 const RAF_FRAME_BUDGET_MS = 16.7;
@@ -70,7 +71,7 @@ class MainThreadPerformanceProfiler {
   private recordSlowTask(entry: Omit<SlowTaskRecord, 'id' | 'timestamp'>): void {
     const record: SlowTaskRecord = {
       ...entry,
-      id: `perf-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      id: generateId('perf'),
       timestamp: new Date().toISOString(),
     };
 

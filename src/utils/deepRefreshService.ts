@@ -4,6 +4,7 @@ import { resolveMediaWithFallback } from './clientMediaResolver';
 import { generateTvShowNfo } from './nfoGenerator';
 import { sanitizeSambaPath } from './pathSanitizer';
 import { categorizeMediaWithRetry } from './metadataCategorizer';
+import { buildLocalFanartDataUri, buildLocalPosterDataUri } from './artworkFallback';
 
 export interface DeepRefreshStepUpdate {
   seriesTitle: string;
@@ -138,7 +139,7 @@ export async function queryFallbackProvidersSequentially(
         const showTitle = data.name;
         const premieredYear = data.premiered ? parseInt(data.premiered.substring(0, 4), 10) : year || 2001;
         const overview = cleanHtml(data.summary) || `Official TV series catalog record for ${showTitle}.`;
-        const posterUrl = data.image?.original || data.image?.medium || 'https://images.unsplash.com/photo-1509198397868-475647b2a1e5?w=800&auto=format&fit=crop&q=80';
+        const posterUrl = data.image?.original || data.image?.medium || buildLocalPosterDataUri(showTitle, 'series');
         const rating = data.rating?.average || 8.4;
         const genres = data.genres && data.genres.length > 0 ? data.genres : ['Action', 'Drama', 'Thriller'];
         const studio = data.network?.name || data.webChannel?.name || 'Television Network';
@@ -199,7 +200,7 @@ export async function queryFallbackProvidersSequentially(
             'fanart.jpg',
           ],
           posterUrl,
-          fanartUrl: 'https://images.unsplash.com/photo-1518709268805-4e9042af9f23?w=1600&auto=format&fit=crop&q=80',
+          fanartUrl: buildLocalFanartDataUri(showTitle, 'series'),
           seasons: seasons.length > 0 ? seasons : undefined,
           cast: cast.length > 0 ? cast : undefined,
           source: 'tvmaze-direct',
@@ -258,8 +259,8 @@ export async function queryFallbackProvidersSequentially(
           language: 'English',
           recommendedFolderStructure: `series/${cleanTitle} (${relYear})/`,
           recommendedFilenames: ['tvshow.nfo', 'poster.jpg', 'fanart.jpg'],
-          posterUrl: highRes || 'https://images.unsplash.com/photo-1509198397868-475647b2a1e5?w=800&auto=format&fit=crop&q=80',
-          fanartUrl: 'https://images.unsplash.com/photo-1518709268805-4e9042af9f23?w=1600&auto=format&fit=crop&q=80',
+          posterUrl: highRes || buildLocalPosterDataUri(item.collectionName || cleanTitle, 'series'),
+          fanartUrl: buildLocalFanartDataUri(item.collectionName || cleanTitle, 'series'),
           source: 'itunes-open-catalog',
         };
 

@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
+import { buildLocalPosterDataUri } from '../utils/artworkFallback';
 import {
   Music,
   Play,
@@ -15,6 +16,9 @@ import {
   Headphones,
   Mic2,
   Download,
+  AlertCircle,
+  RefreshCw,
+  X,
 } from 'lucide-react';
 import { MediaMetadata, TrackMetadata, SambaConfig, SmartPlaylist } from '../types';
 import { SmartPlaylistSidebar } from './SmartPlaylistSidebar';
@@ -38,20 +42,29 @@ export const MusicTab: React.FC<MusicTabProps> = React.memo(({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [playlists, setPlaylists] = useState<SmartPlaylist[]>([]);
   const [selectedPlaylistId, setSelectedPlaylistId] = useState<string | null>(null);
+  const [playlistError, setPlaylistError] = useState<string | null>(null);
+  const [isLoadingPlaylists, setIsLoadingPlaylists] = useState(false);
 
   useEffect(() => {
     fetchPlaylists();
   }, []);
 
   const fetchPlaylists = async () => {
+    setIsLoadingPlaylists(true);
+    setPlaylistError(null);
     try {
       const res = await fetch('/api/playlists');
-      const data = await res.json();
-      if (data.success && Array.isArray(data.playlists)) {
-        setPlaylists(data.playlists);
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.success || !Array.isArray(data.playlists)) {
+        throw new Error(data?.error || data?.message || `Failed to load smart playlists (HTTP ${res.status}).`);
       }
-    } catch (err) {
+      setPlaylists(data.playlists);
+    } catch (err: any) {
+      const message = err?.message || 'Failed to fetch playlists.';
       console.error('Failed to fetch playlists:', err);
+      setPlaylistError(message);
+    } finally {
+      setIsLoadingPlaylists(false);
     }
   };
 
@@ -61,6 +74,7 @@ export const MusicTab: React.FC<MusicTabProps> = React.memo(({
       id: crypto.randomUUID(),
       createdAt: new Date().toISOString(),
     };
+    setPlaylistError(null);
 
     try {
       const res = await fetch('/api/playlists', {
@@ -68,25 +82,32 @@ export const MusicTab: React.FC<MusicTabProps> = React.memo(({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(playlist),
       });
-      const data = await res.json();
-      if (data.success) {
-        setPlaylists([playlist, ...playlists]);
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.success) {
+        throw new Error(data?.error || data?.message || `Failed to create playlist (HTTP ${res.status}).`);
       }
-    } catch (err) {
+      setPlaylists([playlist, ...playlists]);
+    } catch (err: any) {
+      const message = err?.message || 'Failed to create playlist.';
       console.error('Failed to create playlist:', err);
+      setPlaylistError(message);
     }
   };
 
   const handleDeletePlaylist = async (id: string) => {
+    setPlaylistError(null);
     try {
       const res = await fetch(`/api/playlists/${id}`, { method: 'DELETE' });
-      const data = await res.json();
-      if (data.success) {
-        setPlaylists(playlists.filter((p) => p.id !== id));
-        if (selectedPlaylistId === id) setSelectedPlaylistId(null);
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.success) {
+        throw new Error(data?.error || data?.message || `Failed to delete playlist (HTTP ${res.status}).`);
       }
-    } catch (err) {
+      setPlaylists(playlists.filter((p) => p.id !== id));
+      if (selectedPlaylistId === id) setSelectedPlaylistId(null);
+    } catch (err: any) {
+      const message = err?.message || 'Failed to delete playlist.';
       console.error('Failed to delete playlist:', err);
+      setPlaylistError(message);
     }
   };
 
@@ -238,6 +259,38 @@ export const MusicTab: React.FC<MusicTabProps> = React.memo(({
         </div>
       </div>
 
+      {/* Inline Error Banner */}
+      {playlistError && (
+        <div
+          role="alert"
+          className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3 rounded-xl bg-rose-950/70 border border-rose-500/40 text-rose-200 text-xs shadow-lg"
+        >
+          <div className="flex items-start gap-2.5 min-w-0">
+            <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+            <span className="leading-relaxed break-words">{playlistError}</span>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={fetchPlaylists}
+              disabled={isLoadingPlaylists}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-600/80 hover:bg-rose-500 text-white font-semibold transition cursor-pointer disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isLoadingPlaylists ? 'animate-spin' : ''}`} />
+              <span>Retry</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setPlaylistError(null)}
+              aria-label="Dismiss error"
+              className="p-1.5 rounded-lg hover:bg-rose-900/60 text-rose-300 hover:text-white transition cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
       <div className="flex flex-col lg:flex-row gap-6">
         {/* Sidebar Component */}
         <SmartPlaylistSidebar
@@ -348,11 +401,11 @@ export const MusicTab: React.FC<MusicTabProps> = React.memo(({
                     {/* Album Art Cover Header */}
                     <div className="relative aspect-square overflow-hidden bg-slate-950">
                       <img
-                        src={album.posterUrl || 'https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=600&auto=format&fit=crop&q=80'}
+                        src={album.posterUrl || buildLocalPosterDataUri(album.title, 'album')}
                         alt={album.title || 'Music Album'}
                         className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
                         onError={(e) => {
-                          (e.target as HTMLImageElement).src = 'https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=600&auto=format&fit=crop&q=80';
+                          (e.target as HTMLImageElement).src = buildLocalPosterDataUri(album.title, 'album');
                         }}
                       />
                       <div className="absolute inset-0 bg-gradient-to-t from-slate-950 via-transparent to-transparent opacity-80" />

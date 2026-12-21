@@ -1,4 +1,5 @@
 import { Router, Request, Response } from 'express';
+import { generateId } from '../../utils/idGenerator';
 import {
   getAllMediaFromDb,
   getMoviesFromDb,
@@ -239,7 +240,7 @@ dbMediaRouter.post('/api/db/media/batch', async (req: Request, res: Response) =>
     }
 
     const dbItems = items.map((media: any) => ({
-      id: media.id || `media-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`,
+      id: media.id || generateId('media'),
       media_type: media.type || media.media_type || 'series',
       title: media.title,
       original_title: media.originalTitle || media.original_title || media.title,

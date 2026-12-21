@@ -1,4 +1,5 @@
 import { MediaMetadata, MediaType, SambaShareNode, SeasonMetadata } from '../types';
+import { buildLocalPosterDataUri, buildLocalFanartDataUri } from './artworkFallback';
 import { CURATED_MEDIA_DATABASE } from '../data/curatedMedia';
 import { resolveMediaWithFallback } from './clientMediaResolver';
 import { metadataSearchWorkerClient } from '../services/metadataSearchWorkerClient';
@@ -536,8 +537,8 @@ class GlobalSearchIndexerService {
                 genres: show.genres && show.genres.length > 0 ? show.genres : ['Drama'],
                 overview: show.summary ? show.summary.replace(/<[^>]*>?/gm, '').trim() : `Official TV series profile for ${show.name}`,
                 rating: show.rating?.average || 8.2,
-                posterUrl: show.image?.original || show.image?.medium || 'https://images.unsplash.com/photo-1522869635100-9f4c5e86aa37?w=800&auto=format&fit=crop&q=80',
-                fanartUrl: show.image?.original || 'https://images.unsplash.com/photo-1518709268805-4e9042af9f23?w=1600&auto=format&fit=crop&q=80',
+                posterUrl: show.image?.original || show.image?.medium || buildLocalPosterDataUri(show.name, 'series'),
+                fanartUrl: show.image?.original || buildLocalFanartDataUri(show.name, 'series'),
                 recommendedFolderStructure: `series/${show.name} (${year || 2024})/`,
                 recommendedFilenames: [`${show.name} - S01E01.mkv`, 'tvshow.nfo', 'poster.jpg'],
                 source: 'tvmaze-direct',

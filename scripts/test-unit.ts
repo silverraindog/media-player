@@ -30,7 +30,22 @@ import {
   triggerFileDownload,
   validateSambaPlaybackPath,
 } from '../src/utils/tauriBridge';
-import type { MediaMetadata, SambaShareNode } from '../src/types';
+import { generateId } from '../src/utils/idGenerator';
+import {
+  buildLocalFanartDataUri,
+  buildLocalPosterDataUri,
+  isPlaceholderArtworkUrl,
+  resolvePosterUrl,
+} from '../src/utils/artworkFallback';
+import {
+  countAllFiles,
+  countTotalFilesInFolder,
+  countTotalFoldersInFolder,
+  getFolderPreviewFiles,
+  getMountPathForConfig,
+} from '../src/components/samba/sambaTreeUtils';
+import { localDbFallback } from '../src/utils/localDatabaseFallback';
+import type { MediaMetadata, SambaConfig, SambaShareNode } from '../src/types';
 
 let passed = 0;
 let failed = 0;
@@ -396,6 +411,112 @@ async function main() {
     const elapsed = Date.now() - start;
     assert.equal(state, 'error');
     assert.ok(elapsed < 500, `Expected immediate honest error, took ${elapsed}ms`);
+  });
+
+  await test('generateId returns unique non-empty identifiers with optional prefix', () => {
+    const bare = generateId();
+    assert.ok(bare.length > 0);
+    const a = generateId('hist');
+    const b = generateId('hist');
+    assert.match(a, /^hist-.+/);
+    assert.match(b, /^hist-.+/);
+    assert.notEqual(a, b);
+  });
+
+  await test('artworkFallback generates local SVG data URIs and detects placeholder URLs', () => {
+    const poster = buildLocalPosterDataUri('Dune <2021> & Beyond', 'movie');
+    assert.ok(poster.startsWith('data:image/svg+xml;charset=utf-8,'));
+    assert.ok(decodeURIComponent(poster).includes('MOVIE'));
+    assert.ok(decodeURIComponent(poster).includes('Dune &lt;2021&gt; &amp; Beyond'));
+
+    const fanart = buildLocalFanartDataUri('Severance', 'series');
+    assert.ok(fanart.startsWith('data:image/svg+xml;charset=utf-8,'));
+    assert.ok(decodeURIComponent(fanart).includes('Severance'));
+
+    assert.equal(isPlaceholderArtworkUrl(''), true);
+    assert.equal(isPlaceholderArtworkUrl(null), true);
+    assert.equal(isPlaceholderArtworkUrl('https://images.unsplash.com/photo-123'), true);
+    assert.equal(isPlaceholderArtworkUrl(poster), true);
+    assert.equal(isPlaceholderArtworkUrl('https://cdn.example.com/poster.jpg'), false);
+
+    assert.equal(
+      resolvePosterUrl('https://cdn.example.com/poster.jpg', 'Dune', 'movie'),
+      'https://cdn.example.com/poster.jpg'
+    );
+    assert.ok(
+      resolvePosterUrl('https://images.unsplash.com/photo-123', 'Dune', 'movie').startsWith('data:image/svg+xml;charset=utf-8,')
+    );
+    assert.ok(
+      resolvePosterUrl(undefined, 'Album', 'album').startsWith('data:image/svg+xml;charset=utf-8,')
+    );
+  });
+
+  await test('sambaTreeUtils resolves mount paths, counts files/folders, and caps folder previews at 5', () => {
+    const config: SambaConfig = {
+      server: '192.168.1.10',
+      share: 'media',
+      username: 'guest',
+      mountPath: '/Volumes/nas_media/',
+    };
+    assert.equal(
+      getMountPathForConfig('smb://192.168.1.10/media/Movies/Dune.mkv', config),
+      '/Volumes/nas_media/Movies/Dune.mkv'
+    );
+    assert.equal(
+      getMountPathForConfig('/mnt/media/Series/Show/S01E01.mkv', config),
+      '/Volumes/nas_media/Series/Show/S01E01.mkv'
+    );
+
+    const rootNode: SambaShareNode = {
+      id: 'root',
+      name: 'Movies',
+      path: 'Movies',
+      type: 'folder',
+      children: [
+        { id: 'f1', name: 'A.mkv', path: 'Movies/A.mkv', type: 'file', size: '1 GB' },
+        {
+          id: 'sub1',
+          name: 'Trilogy',
+          path: 'Movies/Trilogy',
+          type: 'folder',
+          children: [
+            { id: 'f2', name: 'B.mp4', path: 'Movies/Trilogy/B.mp4', type: 'file' },
+            { id: 'f3', name: 'C.srt', path: 'Movies/Trilogy/C.srt', type: 'file' },
+            { id: 'f4', name: 'D.nfo', path: 'Movies/Trilogy/D.nfo', type: 'file' },
+            { id: 'f5', name: 'E.jpg', path: 'Movies/Trilogy/E.jpg', type: 'file' },
+            { id: 'f6', name: 'F.mkv', path: 'Movies/Trilogy/F.mkv', type: 'file' },
+          ],
+        },
+        { id: 'sub2', name: 'Empty', path: 'Movies/Empty', type: 'folder', children: [] },
+      ],
+    };
+
+    assert.equal(countAllFiles([rootNode]), 6);
+    assert.equal(countTotalFilesInFolder(rootNode), 6);
+    assert.equal(countTotalFoldersInFolder(rootNode), 2);
+    const previews = getFolderPreviewFiles(rootNode);
+    assert.equal(previews.length, 5);
+    assert.equal(previews[0].name, 'A.mkv');
+    assert.equal(previews[0].ext, 'mkv');
+  });
+
+  await test('localDbFallback returns honest HTTP 503 offline errors for sync, verify, and generic API routes', async () => {
+    for (const [url, method] of [
+      ['/api/samba/sync-scan', 'POST'],
+      ['/api/samba/batch-verify', 'POST'],
+      ['/api/unknown-route', 'GET'],
+    ] as const) {
+      const response = localDbFallback.handleDbRequestFallback(url, method);
+      assert.ok(response, `Expected fallback Response for ${method} ${url}`);
+      assert.equal(response.status, 503, `Expected 503 for ${method} ${url}`);
+      const payload = await response.json();
+      assert.equal(payload.success, false);
+      assert.equal(payload.offline, true);
+      assert.equal(typeof payload.error, 'string');
+      assert.ok(payload.error.length > 0);
+    }
+
+    assert.equal(localDbFallback.handleDbRequestFallback('/not-an-api-path', 'GET'), null);
   });
 
   console.log(`\nUnit tests summary: ${passed} passed, ${failed} failed\n`);

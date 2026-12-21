@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { buildLocalPosterDataUri, buildLocalFanartDataUri } from '../utils/artworkFallback';
 import {
   X,
   Search,
@@ -143,11 +144,7 @@ export const ManualMatchModal: React.FC<ManualMatchModalProps> = ({
       // Initialize default overview placeholder
       setCustomOverview(`${initialCandidate || 'Media Title'} synopsis and description.`);
       setCustomTagline('Original Media Vault Edition');
-      setCustomPosterUrl(
-        detectedType === 'series'
-          ? 'https://images.unsplash.com/photo-1522869635100-9f4c5e86aa37?w=800&auto=format&fit=crop&q=80'
-          : 'https://images.unsplash.com/photo-1489599849927-2ee91cede3ba?w=800&auto=format&fit=crop&q=80'
-      );
+      setCustomPosterUrl(buildLocalPosterDataUri(initialCandidate || 'Media Title', detectedType));
 
       // Try initial automated match
       handleAutoLookup(initialCandidate, detectedType, resolvedSeason, resolvedEpisode, epInfo.episodeTitle);
@@ -238,9 +235,7 @@ export const ManualMatchModal: React.FC<ManualMatchModalProps> = ({
           }
 
           if (!poster) {
-            poster = type === 'series'
-              ? 'https://images.unsplash.com/photo-1522869635100-9f4c5e86aa37?w=800&auto=format&fit=crop&q=80'
-              : 'https://images.unsplash.com/photo-1489599849927-2ee91cede3ba?w=800&auto=format&fit=crop&q=80';
+            poster = buildLocalPosterDataUri(d.title || titleQuery, type);
           }
           if (!fanart) {
             fanart = poster;
@@ -540,12 +535,8 @@ export const ManualMatchModal: React.FC<ManualMatchModalProps> = ({
         tagline: customTagline || 'Custom matched title',
         genres: parsedGenreArray.length > 0 ? parsedGenreArray : (mediaType === 'series' ? ['Drama', 'TV Series'] : ['Feature Film']),
         rating: customRating || 8.5,
-        posterUrl: customPosterUrl || (
-          mediaType === 'series'
-            ? 'https://images.unsplash.com/photo-1522869635100-9f4c5e86aa37?w=800&auto=format&fit=crop&q=80'
-            : 'https://images.unsplash.com/photo-1489599849927-2ee91cede3ba?w=800&auto=format&fit=crop&q=80'
-        ),
-        fanartUrl: 'https://images.unsplash.com/photo-1518709268805-4e9042af9f23?w=1600&auto=format&fit=crop&q=80',
+        posterUrl: customPosterUrl || buildLocalPosterDataUri(customTitle, mediaType),
+        fanartUrl: buildLocalFanartDataUri(customTitle, mediaType),
         recommendedFolderStructure:
           mediaType === 'series'
             ? `TV Shows/${customTitle}/Season ${String(customSeasonNumber).padStart(2, '0')}/`

@@ -288,8 +288,8 @@ Return a single JSON object with EXACT structure:
     "movie.nfo",
     "poster.jpg"
   ],
-  "posterUrl": "https://images.unsplash.com/photo-1534447677768-be436bb09401?w=800&auto=format&fit=crop&q=80",
-  "fanartUrl": "https://images.unsplash.com/photo-1518709268805-4e9042af9f23?w=1600&auto=format&fit=crop&q=80",
+  "posterUrl": "",
+  "fanartUrl": "",
   "seasons": [
     {
       "seasonNumber": 1,
@@ -757,7 +757,7 @@ Return a JSON array of objects with:
             posterUrl:
               omdbData.Poster !== 'N/A'
                 ? omdbData.Poster
-                : posterUrl || 'https://images.unsplash.com/photo-1534447677768-be436bb09401?w=800&auto=format&fit=crop&q=80',
+                : posterUrl || '',
             cast: omdbData.Actors ? omdbData.Actors.split(', ').map((a: string) => ({ name: a, role: 'Cast' })) : undefined,
             source: 'omdb-api',
           };

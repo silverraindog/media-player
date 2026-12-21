@@ -1,4 +1,5 @@
 import { ConsoleLogEntry, ConsoleLogLevel, ConsoleLogCategory, SyncIncident } from '../types';
+import { generateId } from './idGenerator';
 
 export const LOG_LEVEL_RANKS: Record<ConsoleLogLevel, number> = {
   error: 40,
@@ -171,7 +172,7 @@ class LoggerService {
     category?: SyncIncident['category'];
   }): SyncIncident {
     const incident: SyncIncident = {
-      id: `incident-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+      id: generateId('incident'),
       timestamp: new Date().toISOString(),
       title: incidentData.title,
       errorMessage: incidentData.errorMessage,
@@ -263,7 +264,7 @@ class LoggerService {
     }
 
     const entry: ConsoleLogEntry = {
-      id: `log-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+      id: generateId('log'),
       timestamp: new Date().toISOString(),
       level,
       category,

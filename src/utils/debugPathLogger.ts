@@ -1,3 +1,5 @@
+import { generateId } from './idGenerator';
+
 export interface PathDebugLogEntry {
   id: string;
   timestamp: string;
@@ -34,7 +36,7 @@ class PathDebugLogger {
   public log(entry: Omit<PathDebugLogEntry, 'id' | 'timestamp'>) {
     const fullEntry: PathDebugLogEntry = {
       ...entry,
-      id: Math.random().toString(36).substring(2, 9),
+      id: generateId('dbg'),
       timestamp: new Date().toISOString(),
     };
     this.logs.unshift(fullEntry);

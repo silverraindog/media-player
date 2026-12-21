@@ -653,7 +653,7 @@ Do NOT include any text, logos, or titles in the image. High-contrast, vibrant l
         });
       }
 
-      const fallbackBackdrop = 'https://images.unsplash.com/photo-1536440136628-849c177e76a1?w=1600&auto=format&fit=crop&q=80';
+      const fallbackBackdrop = '';
       return res.json({
         success: true,
         url: fallbackBackdrop,

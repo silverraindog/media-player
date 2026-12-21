@@ -1,3 +1,6 @@
+import { generateId } from './idGenerator';
+import { buildLocalPosterDataUri } from './artworkFallback';
+
 /**
  * Local Database Fallback & Offline Cache Service
  * 
@@ -67,7 +70,7 @@ class LocalDatabaseFallbackService {
 
   public saveWatchHistoryItem(item: any): any {
     const history = this.getWatchHistory(1000);
-    const id = item.id || `hist-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
+    const id = item.id || generateId('hist');
     const dur = Math.max(0, Number(item.duration_seconds || 0));
     const pos = Math.max(0, Number(item.playback_position_seconds || 0));
     const pct =
@@ -459,7 +462,7 @@ class LocalDatabaseFallbackService {
             primaryCategory: 'movie',
             mediaType: 'movie',
             year: 2024,
-            posterUrl: 'https://images.unsplash.com/photo-1534447677768-be436bb09401?w=600&auto=format&fit=crop&q=80',
+            posterUrl: buildLocalPosterDataUri(target, 'movie'),
             synopsis: `Fallback catalog entry for ${target}. Successfully categorized offline.`,
             source: 'local_offline_categorizer',
           }),
@@ -603,31 +606,44 @@ class LocalDatabaseFallbackService {
       }
 
       if (path === '/api/samba/sync-scan') {
-        const items = bodyObj?.items || [];
-        const results = items.map((p: string) => ({
-          path: p,
-          title: p.split('/').pop()?.replace(/\.[^/.]+$/, '') || 'Media File',
-          mediaType: p.toLowerCase().includes('series') || p.toLowerCase().includes('season') ? 'series' : 'movie',
-          posterUrl: 'https://images.unsplash.com/photo-1534447677768-be436bb09401?w=600&auto=format&fit=crop&q=80',
-        }));
         return new Response(
-          JSON.stringify({ success: true, results, count: results.length, source: 'local_storage_cache' }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } }
+          JSON.stringify({
+            success: false,
+            offline: true,
+            results: [],
+            count: 0,
+            error: 'Backend server unreachable: cannot scan Samba share while offline.',
+            source: 'offline',
+          }),
+          { status: 503, headers: { 'Content-Type': 'application/json' } }
         );
       }
 
       if (path === '/api/samba/batch-verify') {
         return new Response(
-          JSON.stringify({ success: true, results: {}, verifiedCount: 0, source: 'local_storage_cache' }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } }
+          JSON.stringify({
+            success: false,
+            offline: true,
+            results: {},
+            verifiedCount: 0,
+            error: 'Backend server unreachable: cannot verify Samba paths while offline.',
+            source: 'offline',
+          }),
+          { status: 503, headers: { 'Content-Type': 'application/json' } }
         );
       }
 
-      // Default fallback response for generic /api/db/ or /api/ query
+      // Honest offline error for unmatched /api/ routes when backend is unreachable
       if (path.startsWith('/api/')) {
         return new Response(
-          JSON.stringify({ success: true, fallback: true, results: [], data: [], source: 'local_storage_cache' }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } }
+          JSON.stringify({
+            success: false,
+            offline: true,
+            fallback: true,
+            error: `Backend server unreachable for ${method} ${path}.`,
+            source: 'offline',
+          }),
+          { status: 503, headers: { 'Content-Type': 'application/json' } }
         );
       }
     } catch (e) {

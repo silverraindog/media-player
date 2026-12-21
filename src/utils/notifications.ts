@@ -1,3 +1,5 @@
+import { buildLocalPosterDataUri } from './artworkFallback';
+
 export function requestNotificationPermission(): Promise<boolean> {
   if (!('Notification' in window)) {
     console.warn('This browser does not support desktop notifications');
@@ -26,7 +28,7 @@ export function sendDesktopNotification(title: string, options?: NotificationOpt
   if (Notification.permission === 'granted') {
     try {
       new Notification(title, {
-        icon: 'https://images.unsplash.com/photo-1534447677768-be436bb09401?w=200&auto=format&fit=crop&q=80',
+        icon: buildLocalPosterDataUri('SambaVault', 'movie'),
         ...options,
       });
     } catch (err) {
@@ -37,7 +39,7 @@ export function sendDesktopNotification(title: string, options?: NotificationOpt
       if (perm === 'granted') {
         try {
           new Notification(title, {
-            icon: 'https://images.unsplash.com/photo-1534447677768-be436bb09401?w=200&auto=format&fit=crop&q=80',
+            icon: buildLocalPosterDataUri('SambaVault', 'movie'),
             ...options,
           });
         } catch (err) {

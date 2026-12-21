@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useEffect } from 'react';
+import { generateId } from '../utils/idGenerator';
 import {
   Server,
   HardDrive,
@@ -433,7 +434,7 @@ export const SambaMountHub: React.FC<SambaMountHubProps> = ({
 
     const defaultAlias = newAliasInput.trim() || cleanPath.split(/[/\\]/).filter(Boolean).pop() || 'Custom Share';
     const newEntry: CustomMountPath = {
-      id: `mount-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+      id: generateId('mount'),
       path: cleanPath,
       alias: defaultAlias,
       enabled: true,

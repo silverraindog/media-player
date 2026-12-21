@@ -13,6 +13,7 @@ import { resolveMediaWithFallback } from './clientMediaResolver';
 import { normalizeFranchiseHierarchy } from './franchiseHierarchy';
 import { categorizeMediaWithRetry } from './metadataCategorizer';
 import { logger } from './loggerService';
+import { buildLocalPosterDataUri } from './artworkFallback';
 import {
   ALL_MEDIA_EXTENSIONS_LIST,
   DEFAULT_MEDIA_SCAN_CONFIG,
@@ -95,16 +96,8 @@ export async function extractAllMediaFromSambaTreeAsync(
 // Convert parsed cleaner files into MediaMetadata
 export function parsedFileToMediaMetadata(item: ParsedFileInfo): MediaMetadata {
   const type = item.detectedType || 'movie';
-  let posterUrl = 'https://images.unsplash.com/photo-1536440136628-849c177e76a1?w=800&auto=format&fit=crop&q=80';
-  let defaultPlayback = getDirectPlaybackUrl(item.cleanFolderPath || item.cleanFormattedFilename);
-
-  if (type === 'series') {
-    posterUrl = 'https://images.unsplash.com/photo-1522869635100-9f4c5e86aa37?w=800&auto=format&fit=crop&q=80';
-    defaultPlayback = getDirectPlaybackUrl(item.cleanFolderPath || item.cleanFormattedFilename);
-  } else if (type === 'album') {
-    posterUrl = 'https://images.unsplash.com/photo-1514525253161-7a46d19cd819?w=800&auto=format&fit=crop&q=80';
-    defaultPlayback = getDirectPlaybackUrl(item.cleanFolderPath || item.cleanFormattedFilename);
-  }
+  const posterUrl = buildLocalPosterDataUri(item.detectedTitle, type);
+  const defaultPlayback = getDirectPlaybackUrl(item.cleanFolderPath || item.cleanFormattedFilename);
 
   return {
     id: `batch-imported-${item.id}-${Date.now()}`,
@@ -207,7 +200,7 @@ export async function fetchSecondaryMetadata(
           const showTitle = data.name;
           const premieredYear = data.premiered ? parseInt(data.premiered.substring(0, 4), 10) : year || 2001;
           const overview = stripHtmlTags(data.summary) || `Catalog record for ${showTitle}.`;
-          const posterUrl = data.image?.original || data.image?.medium || 'https://images.unsplash.com/photo-1522869635100-9f4c5e86aa37?w=800&auto=format&fit=crop&q=80';
+          const posterUrl = data.image?.original || data.image?.medium || buildLocalPosterDataUri(showTitle, 'series');
           const rating = data.rating?.average || 8.4;
           const genres = data.genres && data.genres.length > 0 ? data.genres : ['Action', 'Drama', 'Thriller'];
           const studio = data.network?.name || data.webChannel?.name || 'Television Network';
@@ -308,7 +301,7 @@ export async function fetchSecondaryMetadata(
             genres: genre,
             overview: overview,
             rating: 8.5,
-            posterUrl: highResArt || 'https://images.unsplash.com/photo-1489599849927-2ee91cede3ba?w=800&auto=format&fit=crop&q=80',
+            posterUrl: highResArt || buildLocalPosterDataUri(itemTitle, type === 'album' ? 'album' : 'movie'),
             fanartUrl: highResArt,
             source: 'secondary-itunes-fallback',
             recommendedFolderStructure: `Movies/${itemTitle} (${itemYear})/`,

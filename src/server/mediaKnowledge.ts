@@ -36,8 +36,8 @@ export function resolveMediaKnowledge(cleanTitle: string, preferredType: string 
         'poster.jpg',
         'fanart.jpg',
       ],
-      posterUrl: 'https://images.unsplash.com/photo-1534447677768-be436bb09401?w=800&auto=format&fit=crop&q=80',
-      fanartUrl: 'https://images.unsplash.com/photo-1518709268805-4e9042af9f23?w=1600&auto=format&fit=crop&q=80',
+      posterUrl: '',
+      fanartUrl: '',
       seasons: [
         {
           seasonNumber: 1,
@@ -107,8 +107,8 @@ export function resolveMediaKnowledge(cleanTitle: string, preferredType: string 
         'poster.jpg',
         'fanart.jpg',
       ],
-      posterUrl: 'https://images.unsplash.com/photo-1509198397868-475647b2a1e5?w=800&auto=format&fit=crop&q=80',
-      fanartUrl: 'https://images.unsplash.com/photo-1518709268805-4e9042af9f23?w=1600&auto=format&fit=crop&q=80',
+      posterUrl: '',
+      fanartUrl: '',
       seasons: [
         {
           seasonNumber: 1,
@@ -171,8 +171,8 @@ export function resolveMediaKnowledge(cleanTitle: string, preferredType: string 
       tmdbId: '95396',
       recommendedFolderStructure: 'TV Shows/Severance (2022)/Season 01/',
       recommendedFilenames: ['Severance - S01E01 - Good News About Hell.mkv', 'tvshow.nfo', 'poster.jpg'],
-      posterUrl: 'https://images.unsplash.com/photo-1518709268805-4e9042af9f23?w=800&auto=format&fit=crop&q=80',
-      fanartUrl: 'https://images.unsplash.com/photo-1451187580459-43490279c0fa?w=1600&auto=format&fit=crop&q=80',
+      posterUrl: '',
+      fanartUrl: '',
       seasons: [
         {
           seasonNumber: 1,
@@ -219,8 +219,8 @@ export function resolveMediaKnowledge(cleanTitle: string, preferredType: string 
       tmdbId: '97546',
       recommendedFolderStructure: 'TV Shows/Ted Lasso (2020)/Season 01/',
       recommendedFilenames: ['Ted Lasso - S01E01 - Pilot.mkv', 'tvshow.nfo', 'poster.jpg'],
-      posterUrl: 'https://images.unsplash.com/photo-1574629810360-7efbbe195018?w=800&auto=format&fit=crop&q=80',
-      fanartUrl: 'https://images.unsplash.com/photo-1508098682722-e99c43a406b2?w=1600&auto=format&fit=crop&q=80',
+      posterUrl: '',
+      fanartUrl: '',
       seasons: [
         {
           seasonNumber: 1,
@@ -272,8 +272,8 @@ export function resolveMediaKnowledge(cleanTitle: string, preferredType: string 
         'poster.jpg',
         'fanart.jpg',
       ],
-      posterUrl: 'https://images.unsplash.com/photo-1509198397868-475647b2a1e5?w=800&auto=format&fit=crop&q=80',
-      fanartUrl: 'https://images.unsplash.com/photo-1518709268805-4e9042af9f23?w=1600&auto=format&fit=crop&q=80',
+      posterUrl: '',
+      fanartUrl: '',
       seasons: [
         {
           seasonNumber: 1,
@@ -365,8 +365,8 @@ export function resolveMediaKnowledge(cleanTitle: string, preferredType: string 
       'poster.jpg',
       'fanart.jpg',
     ],
-    posterUrl: 'https://images.unsplash.com/photo-1534447677768-be436bb09401?w=800&auto=format&fit=crop&q=80',
-    fanartUrl: 'https://images.unsplash.com/photo-1518709268805-4e9042af9f23?w=1600&auto=format&fit=crop&q=80',
+    posterUrl: '',
+    fanartUrl: '',
     seasons: [
       {
         seasonNumber: 1,

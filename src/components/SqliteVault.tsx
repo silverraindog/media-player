@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
+import { buildLocalPosterDataUri } from '../utils/artworkFallback';
 import { ConfirmDialog } from './ConfirmDialog';
 import {
   Database,
@@ -692,8 +693,7 @@ export const SqliteVault: React.FC<SqliteVaultProps> = ({ onOpenDetails, onRefre
                       <div className="w-20 h-28 rounded-xl overflow-hidden bg-slate-950 shrink-0 border border-slate-800 shadow">
                         <img
                           src={
-                            prog.poster_url ||
-                            'https://images.unsplash.com/photo-1534447677768-be436bb09401?w=800&auto=format&fit=crop&q=80'
+                            prog.poster_url || buildLocalPosterDataUri(prog.series_title, 'series')
                           }
                           alt={prog.series_title}
                           className="w-full h-full object-cover"

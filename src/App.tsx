@@ -1,10 +1,9 @@
-import React, { useState, useEffect, useCallback, useMemo, useReducer, useRef, Suspense, lazy, startTransition } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useReducer, useRef, Suspense, lazy } from 'react';
 import {
   AppTab,
   ClassifierSettings,
   EpisodeMetadata,
   FolderScanClassification,
-  LastScanSummary,
   MediaCollection,
   MediaMetadata,
   MediaScanExtensionConfig,
@@ -13,7 +12,6 @@ import {
   SambaConfig,
   SambaShareNode,
   SyncLog,
-  SyncProgressState,
   TrackMetadata,
   TranscodeConfig,
 } from './types';
@@ -62,45 +60,28 @@ import {
   parsedFileToMediaMetadata,
 } from './utils/mediaExtractor';
 import {
-  checkMacVolume,
-  detectFFmpegPath,
-  getState,
   isTauriEnvironment,
-  listMountedVolumes,
-  performFastScan,
-  saveState,
-  scanSambaVolume,
   VolumeMountInfo,
 } from './utils/tauriBridge';
-import { normalizeFranchiseHierarchy } from './utils/franchiseHierarchy';
-import { logger } from './utils/loggerService';
 import { apiCall } from './lib/api';
 import { sqliteBatchWriter } from './services/sqliteBatchWriter';
-import { loadAppPersistenceState, saveAppPersistenceState } from './utils/persistence';
 import { checkFullDiskAccess, FullDiskAccessStatus, openMacOSSecurityPrivacy } from './utils/permissionsManager';
 import { mediaLibraryReducer } from './reducers/mediaLibraryReducer';
 import { createMediaLibrarySelectors } from './selectors/mediaLibrarySelectors';
 import { backgroundSyncService } from './services/backgroundSyncService';
 import { metadataSearchWorkerClient } from './services/metadataSearchWorkerClient';
 import { mediaScannerWorkerPool } from './workers/mediaScannerWorkerPool';
-import { createRafLatest } from './utils/rafBatcher';
-import {
-  buildVaultStatePatch,
-  compactVaultMediaItem,
-  compactVaultSnapshot,
-  VaultStateSections,
-} from './utils/vaultStateDiff';
 import {
   DEFAULT_SAMBA_CONFIG,
   DEFAULT_TRANSCODE_CONFIG,
-  INITIAL_SYNC_PROGRESS,
   readStorageJson,
-  stripDeadBlobUrls,
   hydrateMediaRecord,
   buildImportedMediaItemsFromInputs,
-  mergeCollectionsFromSources,
-  countSambaTreeNodesCapped,
 } from './utils/appSyncHelpers';
+import { useVaultPersistence } from './hooks/useVaultPersistence';
+import { useSambaScan } from './hooks/useSambaScan';
+import { useCollectionsCrud } from './hooks/useCollectionsCrud';
+import { generateId } from './utils/idGenerator';
 import { APP_VERSION, APP_RELEASE_TAG } from './version';
 import { AlertTriangle, RotateCw } from 'lucide-react';
 
@@ -144,18 +125,9 @@ export default function App() {
     readStorageJson<TranscodeConfig>('sambavault_transcode_config', DEFAULT_TRANSCODE_CONFIG)
   );
 
-  const [isConnected, setIsConnected] = useState(false);
-  const [isTestingConnection, setIsTestingConnection] = useState(false);
-  const [connectionDetails, setConnectionDetails] = useState<any>(null);
   const [isMountedInFinder, setIsMountedInFinder] = useState(false);
   const [mountedVolumeInfo, setMountedVolumeInfo] = useState<VolumeMountInfo | null>(null);
   const [systemVolumes, setSystemVolumes] = useState<string[]>([]);
-  const [isSyncing, setIsSyncing] = useState(false);
-  const [isQuickSyncing, setIsQuickSyncing] = useState(false);
-  const [syncProgress, setSyncProgress] = useState<SyncProgressState>(INITIAL_SYNC_PROGRESS);
-  const [lastScanSummary, setLastScanSummary] = useState<LastScanSummary | null>(() =>
-    readStorageJson<LastScanSummary | null>('samba_vault_last_scan_summary', null)
-  );
 
   const [watchlistCount, setWatchlistCount] = useState<number>(0);
   const [initialWatchlistIds, setInitialWatchlistIds] = useState<string[] | null>(null);
@@ -218,8 +190,7 @@ export default function App() {
   mediaExtensionConfigRef.current = mediaExtensionConfig;
   const scanDepthLimitRef = useRef(scanDepthLimit);
   scanDepthLimitRef.current = scanDepthLimit;
-  const isSyncingRef = useRef(isSyncing);
-  isSyncingRef.current = isSyncing;
+  const isSyncingRef = useRef(false);
   const sambaTreeRef = useRef(sambaTree);
   sambaTreeRef.current = sambaTree;
   const mediaLibraryRef = useRef(mediaLibrary);
@@ -228,16 +199,6 @@ export default function App() {
 
   const localImportInputRef = useRef<HTMLInputElement>(null);
   const toastTimerRef = useRef<number | null>(null);
-  const hasHydratedRef = useRef<boolean>(false);
-  const skipNextVaultPersistRef = useRef<boolean>(false);
-  const didMountSettingsPersistRef = useRef<boolean>(false);
-  const latestVaultPayloadRef = useRef<any>(null);
-  const lastPersistedSectionsRef = useRef<Record<string, any> | null>(null);
-  const lastSavedLocalMediaRef = useRef<MediaMetadata[] | null>(null);
-  const lastSavedLocalTreeRef = useRef<SambaShareNode[] | null>(null);
-  const vaultPersistTimerRef = useRef<number | null>(null);
-  const inFlightVaultFlushRef = useRef<Promise<void> | null>(null);
-  const pendingVaultFlushPayloadRef = useRef<VaultStateSections | null>(null);
   const createdBlobUrlsRef = useRef<Set<string>>(new Set());
 
   const showToast = useCallback((msg: string) => {
@@ -252,7 +213,7 @@ export default function App() {
 
   const appendSyncLog = useCallback((entry: Omit<SyncLog, 'id' | 'timestamp'>) => {
     const logItem: SyncLog = {
-      id: `log-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      id: generateId('log'),
       timestamp: new Date().toLocaleTimeString(),
       ...entry,
     };
@@ -297,547 +258,8 @@ export default function App() {
     }
   }, []);
 
-  // Hydrate persistent state from disk (~/.media-player/vault_state.json + SQLite media_items) on mount
-  useEffect(() => {
-    let cancelled = false;
-
-    const hydrate = async () => {
-      const wasReset = localStorage.getItem('sambavault_db_reset') === 'true';
-
-      try {
-        const [vaultData, dbMediaData, colData, wlData, storageRes, versionRes] = await Promise.all([
-          apiCall<any>('/api/vault/state').catch((err) => {
-            console.warn('[App] Failed loading vault state:', err);
-            return null;
-          }),
-          apiCall<any>('/api/db/media?ensureIndexes=1').catch((err) => {
-            console.warn('[App] Failed loading SQLite media:', err);
-            return null;
-          }),
-          apiCall<any>('/api/collections').catch((err) => {
-            console.warn('[App] Failed loading collections:', err);
-            return null;
-          }),
-          apiCall<any>('/api/db/watchlist').catch((err) => {
-            console.warn('[App] Failed loading watchlist:', err);
-            return null;
-          }),
-          fetch('/api/vault/storage-info').then((r) => (r.ok ? r.json() : null)).catch((err) => {
-            console.warn('[App] Failed loading vault storage info:', err);
-            return null;
-          }),
-          fetch('/api/version').then((r) => (r.ok ? r.json() : null)).catch((err) => {
-            console.warn('[App] Failed loading app version:', err);
-            return null;
-          }),
-        ]);
-
-        if (dbMediaData && !Array.isArray(dbMediaData.indexes)) {
-          ensureSqliteMediaIndexes().catch((err) => {
-            console.warn('[App] Deferred ensureSqliteMediaIndexes error:', err);
-          });
-        }
-
-        if (cancelled) return;
-
-        let st = vaultData?.hasSavedState && vaultData.state ? vaultData.state : null;
-
-        // Secondary recovery for Tauri desktop upgrades (legacy state.json or AppData media_state.json)
-        if (!st && isTauriEnvironment()) {
-          try {
-            const legacyState = await getState().catch((err) => {
-              console.warn('[App] Tauri legacy getState failed:', err);
-              return null;
-            });
-            if (legacyState && (Array.isArray(legacyState.mediaLibrary) || Array.isArray(legacyState.sambaTree))) {
-              st = legacyState;
-            }
-          } catch (err) {
-            console.warn('[App] Tauri legacy state recovery failed:', err);
-          }
-          if (!st) {
-            try {
-              const appDataState = await loadAppPersistenceState().catch((err) => {
-                console.warn('[App] Tauri AppData persistence load failed:', err);
-                return null;
-              });
-              if (appDataState && (Array.isArray(appDataState.mediaLibrary) || Array.isArray(appDataState.sambaTree))) {
-                st = appDataState;
-              }
-            } catch (err) {
-              console.warn('[App] Tauri AppData persistence recovery failed:', err);
-            }
-          }
-        }
-
-        if (Array.isArray(st?.removedMediaIds)) {
-          const mergedRemoved = Array.from(new Set([...removedMediaIdsRef.current, ...st.removedMediaIds]));
-          removedMediaIdsRef.current = mergedRemoved;
-          setRemovedMediaIds(mergedRemoved);
-          try {
-            localStorage.setItem('sambavault_removed_media_ids', JSON.stringify(mergedRemoved));
-          } catch (err) {
-            console.warn('[App] Failed persisting removedMediaIds to localStorage:', err);
-          }
-        }
-        const removedSet = new Set(removedMediaIdsRef.current);
-
-        // Merge saved vault_state mediaLibrary + SQLite media_items + un-flushed cache + non-curated localStorage items
-        const diskLibraryRaw: MediaMetadata[] = Array.isArray(st?.mediaLibrary) ? st.mediaLibrary : [];
-        const dbItemsRaw: any[] = Array.isArray(dbMediaData?.items) ? dbMediaData.items : [];
-        const dbHydratedItems = dbItemsRaw
-          .map(hydrateMediaRecord)
-          .filter((item): item is MediaMetadata => Boolean(item && item.id));
-        const cachedWriterItems = sqliteBatchWriter.getCachedMedia();
-        const localStored = readStorageJson<MediaMetadata[]>('sambavault_media_library_v2', []);
-
-        const mergedMap = new Map<string, MediaMetadata>();
-        const addMerged = (item: MediaMetadata) => {
-          if (!item || !item.id || removedSet.has(item.id)) return;
-          if (!mergedMap.has(item.id)) {
-            mergedMap.set(item.id, stripDeadBlobUrls(item));
-          }
-        };
-
-        diskLibraryRaw.forEach(addMerged);
-        dbHydratedItems.forEach(addMerged);
-        cachedWriterItems.forEach(addMerged);
-        let curatedCatalog: MediaMetadata[] | null = null;
-        const getCuratedCatalog = async (): Promise<MediaMetadata[]> => {
-          if (!curatedCatalog) {
-            const mod = await import('./data/curatedMedia');
-            curatedCatalog = mod.CURATED_MEDIA_DATABASE;
-          }
-          return curatedCatalog;
-        };
-
-        if (localStored.length > 0) {
-          const curatedIds =
-            mergedMap.size > 0
-              ? new Set((await getCuratedCatalog()).map((m) => m.id))
-              : new Set<string>();
-          localStored.forEach((item) => {
-            if (!item || !item.id || removedSet.has(item.id)) return;
-            const isImportedOrCustom =
-              !curatedIds.has(item.id) ||
-              item.id.startsWith('imported-') ||
-              item.id.startsWith('batch-imported-') ||
-              item.id.startsWith('folder-');
-            if (isImportedOrCustom || mergedMap.size === 0) {
-              addMerged(item);
-            }
-          });
-        }
-
-        if (mergedMap.size > 0) {
-          const mergedList = Array.from(mergedMap.values());
-          dispatchMediaLibrary({ type: 'HYDRATE', items: mergedList });
-          if (wasReset) {
-            try {
-              localStorage.removeItem('sambavault_db_reset');
-            } catch (err) {
-              console.warn('[App] Failed clearing sambavault_db_reset flag:', err);
-            }
-          }
-        } else if (wasReset) {
-          dispatchMediaLibrary({ type: 'HYDRATE', items: [] });
-        } else {
-          dispatchMediaLibrary({ type: 'HYDRATE', items: await getCuratedCatalog() });
-        }
-
-        if (st) {
-          if (Array.isArray(st.sambaTree) && st.sambaTree.length > 0) setSambaTree(st.sambaTree);
-          if (Array.isArray(st.syncLogs) && st.syncLogs.length > 0) setSyncLogs(st.syncLogs);
-          if (st.sambaConfig) setSambaConfig((prev) => ({ ...prev, ...st.sambaConfig }));
-          if (st.classifierSettings) setClassifierSettings(st.classifierSettings);
-          if (st.mediaExtensionConfig) setMediaExtensionConfig(st.mediaExtensionConfig);
-          if (st.transcodeConfig) setTranscodeConfig(st.transcodeConfig);
-        }
-
-        const apiCols: MediaCollection[] =
-          colData?.success && Array.isArray(colData.collections) ? colData.collections : [];
-        const diskCols: MediaCollection[] = Array.isArray(st?.customCollections) ? st.customCollections : [];
-        if (apiCols.length > 0 || diskCols.length > 0) {
-          const mergedCols = mergeCollectionsFromSources(apiCols, diskCols);
-          setCustomCollections(mergedCols);
-          try {
-            localStorage.setItem('media_vault_collections_cache', JSON.stringify(mergedCols));
-          } catch (err) {
-            console.warn('[App] Failed caching merged collections in localStorage:', err);
-          }
-        }
-
-        if (wlData?.success && Array.isArray(wlData.watchlist)) {
-          setWatchlistCount(wlData.watchlist.length);
-          setInitialWatchlistIds(wlData.watchlist.map((w: any) => w.media_id).filter(Boolean));
-        } else {
-          setInitialWatchlistIds([]);
-        }
-
-        if (storageRes?.success) {
-          setStorageInfo(storageRes);
-        }
-
-        if (versionRes && (versionRes.version || versionRes.releaseTag)) {
-          setServerVersionInfo(versionRes);
-        }
-      } catch (err) {
-        console.warn('[App] Hydration warning:', err);
-        if (!cancelled) {
-          setInitialWatchlistIds((prev) => prev ?? []);
-        }
-      } finally {
-        if (!cancelled) {
-          skipNextVaultPersistRef.current = true;
-          hasHydratedRef.current = true;
-
-          backgroundSyncService.start(
-            {
-              sambaConfig: sambaConfigRef.current,
-              extensionConfig: mediaExtensionConfigRef.current,
-              maxDepth: scanDepthLimitRef.current,
-              intervalMs: 60_000,
-              paused: isSyncingRef.current,
-              sambaTree: sambaTreeRef.current,
-              mediaLibrary: mediaLibraryRef.current,
-            },
-            {
-              onNewMediaDiscovered: (discoveredItems, _rawEntries, resolvedPath) => {
-                if (discoveredItems.length === 0) return;
-                upsertMediaItemsRef.current(discoveredItems);
-                appendSyncLog({
-                  type: 'metadata_created',
-                  title: 'Background Sync',
-                  details: `Discovered ${discoveredItems.length} new media file(s) in ${resolvedPath}`,
-                  status: 'success',
-                });
-              },
-              onSyncError: (error) => {
-                logger.warn(`[BackgroundSync] ${error}`, 'Sync');
-              },
-            }
-          );
-        }
-      }
-
-      // Defer local volume mount & FFmpeg diagnostics until after first paint / idle time
-      const runDeferredDiagnostics = async () => {
-        if (cancelled) return;
-        try {
-          if (isTauriEnvironment()) {
-            const [vols, volInfo] = await Promise.all([
-              listMountedVolumes().catch(() => []),
-              checkMacVolume(sambaConfig.share || 'media').catch(() => null),
-            ]);
-            if (!cancelled) {
-              setSystemVolumes(vols);
-              if (volInfo) {
-                setMountedVolumeInfo(volInfo);
-                setIsMountedInFinder(Boolean(volInfo.isMounted));
-                if (volInfo.isMounted) setIsConnected(true);
-              }
-            }
-          }
-          detectFFmpegPath().catch((err) => {
-            console.warn('[App] FFmpeg deferred path detection error:', err);
-          });
-        } catch (err) {
-          console.warn('[App] Deferred startup diagnostics failed:', err);
-        }
-      };
-
-      if (typeof window !== 'undefined') {
-        if ('requestIdleCallback' in window) {
-          window.setTimeout(() => {
-            if (!cancelled) {
-              (window as any).requestIdleCallback(runDeferredDiagnostics, { timeout: 3000 });
-            }
-          }, 1200);
-        } else {
-          globalThis.setTimeout(runDeferredDiagnostics, 1800);
-        }
-      }
-    };
-
-    hydrate();
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  // Persist key settings and library snapshots to localStorage asynchronously in idle time
-  useEffect(() => {
-    if (!hasHydratedRef.current) return;
-    let idleHandle: number | null = null;
-    const timer = window.setTimeout(() => {
-      const writeLib = () => {
-        try {
-          if (lastSavedLocalMediaRef.current === mediaLibrary) return;
-          // Huge libraries are already persisted via /api/vault/state; avoid multi-MB synchronous localStorage stalls
-          if (mediaLibrary.length > 2000) {
-            lastSavedLocalMediaRef.current = mediaLibrary;
-            return;
-          }
-          localStorage.setItem(
-            'sambavault_media_library_v2',
-            JSON.stringify(mediaLibrary.map((item) => compactVaultMediaItem(item)))
-          );
-          lastSavedLocalMediaRef.current = mediaLibrary;
-        } catch (err) {
-          console.warn('[App] Failed persisting media library to localStorage:', err);
-        }
-      };
-      if (typeof window !== 'undefined' && 'requestIdleCallback' in window) {
-        idleHandle = (window as any).requestIdleCallback(writeLib, { timeout: 3000 });
-      } else {
-        writeLib();
-      }
-    }, 2500);
-    return () => {
-      window.clearTimeout(timer);
-      if (idleHandle !== null && typeof window !== 'undefined' && 'cancelIdleCallback' in window) {
-        (window as any).cancelIdleCallback(idleHandle);
-      }
-    };
-  }, [mediaLibrary]);
-
-  useEffect(() => {
-    if (!didMountSettingsPersistRef.current) return;
-    try {
-      localStorage.setItem('sambavault_samba_config', JSON.stringify(sambaConfig));
-    } catch (err) {
-      console.warn('[App] Failed persisting sambaConfig to localStorage:', err);
-    }
-  }, [sambaConfig]);
-
-  useEffect(() => {
-    if (!hasHydratedRef.current) return;
-    let idleHandle: number | null = null;
-    const timer = window.setTimeout(() => {
-      const writeTree = () => {
-        try {
-          if (lastSavedLocalTreeRef.current === sambaTree) return;
-          if (countSambaTreeNodesCapped(sambaTree, 2500) > 2500) {
-            lastSavedLocalTreeRef.current = sambaTree;
-            return;
-          }
-          localStorage.setItem('samba_vault_tree', JSON.stringify(sambaTree));
-          lastSavedLocalTreeRef.current = sambaTree;
-        } catch (err) {
-          console.warn('[App] Failed persisting sambaTree to localStorage:', err);
-        }
-      };
-      if (typeof window !== 'undefined' && 'requestIdleCallback' in window) {
-        idleHandle = (window as any).requestIdleCallback(writeTree, { timeout: 3000 });
-      } else {
-        writeTree();
-      }
-    }, 2500);
-    return () => {
-      window.clearTimeout(timer);
-      if (idleHandle !== null && typeof window !== 'undefined' && 'cancelIdleCallback' in window) {
-        (window as any).cancelIdleCallback(idleHandle);
-      }
-    };
-  }, [sambaTree]);
-
-  useEffect(() => {
-    if (!didMountSettingsPersistRef.current) return;
-    try {
-      localStorage.setItem('sambavault_classifier_settings', JSON.stringify(classifierSettings));
-    } catch (err) {
-      console.warn('[App] Failed persisting classifierSettings to localStorage:', err);
-    }
-  }, [classifierSettings]);
-
-  useEffect(() => {
-    if (!didMountSettingsPersistRef.current) return;
-    try {
-      localStorage.setItem('sambavault_extension_config', JSON.stringify(mediaExtensionConfig));
-    } catch (err) {
-      console.warn('[App] Failed persisting mediaExtensionConfig to localStorage:', err);
-    }
-  }, [mediaExtensionConfig]);
-
-  useEffect(() => {
-    if (!didMountSettingsPersistRef.current) {
-      didMountSettingsPersistRef.current = true;
-      return;
-    }
-    try {
-      localStorage.setItem('sambavault_transcode_config', JSON.stringify(transcodeConfig));
-    } catch (err) {
-      console.warn('[App] Failed persisting transcodeConfig to localStorage:', err);
-    }
-  }, [transcodeConfig]);
-
-  const buildChangedVaultDiff = useCallback((payload: VaultStateSections | null | undefined) => {
-    return buildVaultStatePatch(payload, lastPersistedSectionsRef.current);
-  }, []);
-
-  const recordPersistedVaultSnapshot = useCallback((payload: VaultStateSections | null | undefined) => {
-    if (!payload) return;
-    lastPersistedSectionsRef.current = {
-      ...payload,
-      removedMediaIds: Array.isArray(payload.removedMediaIds) ? [...payload.removedMediaIds] : [],
-    };
-  }, []);
-
-  const flushVaultPayloadToDisk = useCallback(
-    async (payload: VaultStateSections | null | undefined) => {
-      if (!payload) return;
-
-      if (inFlightVaultFlushRef.current) {
-        pendingVaultFlushPayloadRef.current = payload;
-        await inFlightVaultFlushRef.current;
-        return;
-      }
-
-      const runFlush = async (initialPayload: VaultStateSections) => {
-        let nextPayload: VaultStateSections | null = initialPayload;
-        while (nextPayload) {
-          const targetPayload = nextPayload;
-          pendingVaultFlushPayloadRef.current = null;
-
-          const patch = buildChangedVaultDiff(targetPayload);
-          if (patch) {
-            const ok = await apiCall('/api/vault/state', {
-              method: 'PATCH',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify(patch),
-            })
-              .then(() => true)
-              .catch((err) => {
-                console.warn('[App] Failed flushing vault state PATCH to disk:', err);
-                return false;
-              });
-
-            if (ok) {
-              recordPersistedVaultSnapshot(targetPayload);
-            }
-
-            if (isTauriEnvironment()) {
-              const compacted = compactVaultSnapshot(targetPayload);
-              saveState(compacted).catch((err) => {
-                console.warn('[App] Tauri saveState failed:', err);
-              });
-              saveAppPersistenceState(compacted).catch((err) => {
-                console.warn('[App] Tauri saveAppPersistenceState failed:', err);
-              });
-            }
-          }
-
-          nextPayload = pendingVaultFlushPayloadRef.current;
-        }
-      };
-
-      const flushPromise = runFlush(payload).finally(() => {
-        if (inFlightVaultFlushRef.current === flushPromise) {
-          inFlightVaultFlushRef.current = null;
-        }
-      });
-
-      inFlightVaultFlushRef.current = flushPromise;
-      await flushPromise;
-    },
-    [buildChangedVaultDiff, recordPersistedVaultSnapshot]
-  );
-
-  const vaultPayload = useMemo(
-    () => ({
-      mediaLibrary,
-      sambaTree,
-      syncLogs,
-      sambaConfig,
-      classifierSettings,
-      mediaExtensionConfig,
-      transcodeConfig,
-      customCollections,
-      removedMediaIds,
-    }),
-    [
-      mediaLibrary,
-      sambaTree,
-      syncLogs,
-      sambaConfig,
-      classifierSettings,
-      mediaExtensionConfig,
-      transcodeConfig,
-      customCollections,
-      removedMediaIds,
-    ]
-  );
-
-  // Auto-persist changed vault state sections to permanent disk storage
-  useEffect(() => {
-    latestVaultPayloadRef.current = vaultPayload;
-
-    if (!hasHydratedRef.current) return;
-    if (skipNextVaultPersistRef.current) {
-      skipNextVaultPersistRef.current = false;
-      recordPersistedVaultSnapshot(vaultPayload);
-      lastSavedLocalMediaRef.current = vaultPayload.mediaLibrary;
-      return;
-    }
-
-    if (vaultPersistTimerRef.current) {
-      window.clearTimeout(vaultPersistTimerRef.current);
-    }
-    vaultPersistTimerRef.current = window.setTimeout(() => {
-      flushVaultPayloadToDisk(latestVaultPayloadRef.current).catch((err) => {
-        console.warn('[App] Auto-persist vault state failed:', err);
-      });
-    }, 1000);
-
-    return () => {
-      if (vaultPersistTimerRef.current) {
-        window.clearTimeout(vaultPersistTimerRef.current);
-      }
-    };
-  }, [vaultPayload, flushVaultPayloadToDisk, recordPersistedVaultSnapshot]);
-
-  // Flush pending vault changes when closing or replacing the app
-  useEffect(() => {
-    const handleBeforeExitFlush = () => {
-      if (!hasHydratedRef.current || !latestVaultPayloadRef.current) return;
-      const payload = latestVaultPayloadRef.current;
-      if (lastSavedLocalMediaRef.current !== payload.mediaLibrary && (payload.mediaLibrary?.length || 0) <= 2000) {
-        try {
-          localStorage.setItem('sambavault_media_library_v2', JSON.stringify(payload.mediaLibrary || []));
-          lastSavedLocalMediaRef.current = payload.mediaLibrary;
-        } catch (err) {
-          console.warn('[App] Before-unload localStorage persist failed:', err);
-        }
-      }
-      if (vaultPersistTimerRef.current) {
-        window.clearTimeout(vaultPersistTimerRef.current);
-        vaultPersistTimerRef.current = null;
-      }
-      const patch = buildChangedVaultDiff(payload);
-      if (!patch) return;
-      if (isTauriEnvironment()) {
-        flushVaultPayloadToDisk(payload).catch((err) => {
-          console.warn('[App] Before-unload Tauri vault flush failed:', err);
-        });
-      } else if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
-        try {
-          const blob = new Blob([JSON.stringify(patch)], { type: 'application/json' });
-          if (navigator.sendBeacon('/api/vault/state', blob)) {
-            recordPersistedVaultSnapshot(payload);
-          }
-        } catch (err) {
-          console.warn('[App] Before-unload sendBeacon failed:', err);
-        }
-      }
-    };
-
-    window.addEventListener('beforeunload', handleBeforeExitFlush);
-    window.addEventListener('pagehide', handleBeforeExitFlush);
-    return () => {
-      window.removeEventListener('beforeunload', handleBeforeExitFlush);
-      window.removeEventListener('pagehide', handleBeforeExitFlush);
-    };
-  }, [buildChangedVaultDiff, flushVaultPayloadToDisk, recordPersistedVaultSnapshot]);
+  // Extracted hooks (vault persistence, collections CRUD, Samba scanning) are wired below
+  // once upsertMediaItems / removeMediaItemsByIds are declared.
 
   // Revoke any blob: URLs created during file imports once they are no longer referenced by mediaLibrary
   useEffect(() => {
@@ -877,21 +299,7 @@ export default function App() {
     }
   }, [mediaLibrary]);
 
-  // Keep periodic background sync worker updated with latest scan settings and known paths
-  useEffect(() => {
-    if (!hasHydratedRef.current) return;
-    backgroundSyncService.updateConfig({
-      sambaConfig,
-      extensionConfig: mediaExtensionConfig,
-      maxDepth: scanDepthLimit,
-      paused: isSyncing,
-    });
-  }, [sambaConfig, mediaExtensionConfig, scanDepthLimit, isSyncing]);
-
-  useEffect(() => {
-    if (!hasHydratedRef.current) return;
-    backgroundSyncService.seedKnownPaths(sambaTree, mediaLibrary);
-  }, [sambaTree, mediaLibrary]);
+  // Background sync effects are wired below after useVaultPersistence and useSambaScan initialize.
 
   useEffect(() => {
     return () => {
@@ -939,101 +347,11 @@ export default function App() {
     showToast('Re-initializing media player stream...');
   }, [showToast]);
 
-  const persistVaultSnapshot = useCallback(async () => {
-    try {
-      await flushVaultPayloadToDisk(latestVaultPayloadRef.current);
-      showToast('Vault state saved to disk.');
-    } catch (err) {
-      console.warn('[App] Failed persisting vault snapshot:', err);
-    }
-  }, [flushVaultPayloadToDisk, showToast]);
-
-  // Collections CRUD (SQLite + local fallback)
-  const handleCreateCollection = useCallback(
-    async (collection: MediaCollection) => {
-      setCustomCollections((prev) => {
-        const filtered = prev.filter((c) => c.id !== collection.id);
-        const next = [collection, ...filtered];
-        try {
-          localStorage.setItem('media_vault_collections_cache', JSON.stringify(next));
-        } catch (err) {
-          console.warn('[App] Failed caching collections in localStorage:', err);
-        }
-        return next;
-      });
-
-      try {
-        await apiCall('/api/collections', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(collection),
-        });
-      } catch (err) {
-        console.warn('[App] Falling back to localDbFallback on collection create:', err);
-        const { localDbFallback } = await import('./utils/localDatabaseFallback');
-        localDbFallback.saveCollection(collection);
-      }
-      showToast(`Collection "${collection.name}" saved.`);
-    },
-    [showToast]
-  );
-
-  const handleUpdateCollection = useCallback(
-    async (collection: MediaCollection) => {
-      setCustomCollections((prev) => {
-        const exists = prev.some((c) => c.id === collection.id);
-        const next = exists
-          ? prev.map((c) => (c.id === collection.id ? collection : c))
-          : [collection, ...prev];
-        try {
-          localStorage.setItem('media_vault_collections_cache', JSON.stringify(next));
-        } catch (err) {
-          console.warn('[App] Failed caching updated collections in localStorage:', err);
-        }
-        return next;
-      });
-
-      try {
-        await apiCall(`/api/collections/${encodeURIComponent(collection.id)}`, {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(collection),
-        });
-      } catch (err) {
-        console.warn('[App] Falling back to localDbFallback on collection update:', err);
-        const { localDbFallback } = await import('./utils/localDatabaseFallback');
-        localDbFallback.saveCollection(collection);
-      }
-      showToast(`Collection "${collection.name}" updated.`);
-    },
-    [showToast]
-  );
-
-  const handleDeleteCollection = useCallback(
-    async (id: string) => {
-      setCustomCollections((prev) => {
-        const next = prev.filter((c) => c.id !== id);
-        try {
-          localStorage.setItem('media_vault_collections_cache', JSON.stringify(next));
-        } catch (err) {
-          console.warn('[App] Failed caching remaining collections in localStorage:', err);
-        }
-        return next;
-      });
-
-      try {
-        await apiCall(`/api/collections/${encodeURIComponent(id)}`, {
-          method: 'DELETE',
-        });
-      } catch (err) {
-        console.warn('[App] Falling back to localDbFallback on collection delete:', err);
-        const { localDbFallback } = await import('./utils/localDatabaseFallback');
-        localDbFallback.deleteCollection(id);
-      }
-      showToast('Collection removed.');
-    },
-    [showToast]
-  );
+  const {
+    handleCreateCollection,
+    handleUpdateCollection,
+    handleDeleteCollection,
+  } = useCollectionsCrud(setCustomCollections, showToast);
 
   // Save/merge media into library, SQLite vault, and persistent disk snapshot
   const upsertMediaItems = useCallback(
@@ -1130,244 +448,90 @@ export default function App() {
     [upsertMediaItems, appendSyncLog, showToast]
   );
 
-  const handleTestSambaConnection = useCallback(
-    async (overrideConfig?: SambaConfig) => {
-      const cfg = overrideConfig || sambaConfig;
-      setIsTestingConnection(true);
-      try {
-        const res = await fetch('/api/samba/test-connection', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(cfg),
-        });
-        const data = await res.json().catch(() => ({ success: false }));
-        setConnectionDetails(data);
-        setIsConnected(Boolean(data.success));
-        showToast(data.success ? 'Samba / Host connection verified.' : 'Samba connection offline.');
-        return data;
-      } catch (err) {
-        setIsConnected(false);
-        return { success: false };
-      } finally {
-        setIsTestingConnection(false);
-      }
-    },
-    [sambaConfig, showToast]
-  );
+  const {
+    isConnected,
+    setIsConnected,
+    isTestingConnection,
+    connectionDetails,
+    isSyncing,
+    isQuickSyncing,
+    syncProgress,
+    lastScanSummary,
+    setLastScanSummary,
+    handleTestSambaConnection,
+    handleScanSambaVolume,
+    handleQuickSync,
+  } = useSambaScan({
+    sambaConfig,
+    sambaConfigRef,
+    mediaExtensionConfigRef,
+    scanDepthLimitRef,
+    isSyncingRef,
+    setSambaTree,
+    upsertMediaItems,
+    appendSyncLog,
+    showToast,
+  });
+  isSyncingRef.current = isSyncing;
 
-  const handleScanSambaVolume = useCallback(
-    async (customPath?: string, customDepthLimit?: number) => {
-      if (isSyncingRef.current) return;
-      const currentSambaConfig = sambaConfigRef.current;
-      const currentMediaExtensionConfig = mediaExtensionConfigRef.current;
-      const currentScanDepthLimit = scanDepthLimitRef.current;
-      setIsSyncing(true);
-      const effectiveDepth =
-        typeof customDepthLimit === 'number' && customDepthLimit > 0
-          ? customDepthLimit
-          : currentScanDepthLimit || currentSambaConfig.depthLimit || 30;
-      const rootTarget =
-        customPath ||
-        currentSambaConfig.hostPath ||
-        currentSambaConfig.mountPath ||
-        currentSambaConfig.baseMountPath ||
-        '/Volumes/media';
+  const {
+    hasHydratedRef,
+    latestVaultPayloadRef,
+    persistVaultSnapshot,
+  } = useVaultPersistence({
+    mediaLibrary,
+    dispatchMediaLibrary,
+    sambaTree,
+    setSambaTree,
+    syncLogs,
+    setSyncLogs,
+    sambaConfig,
+    setSambaConfig,
+    classifierSettings,
+    setClassifierSettings,
+    mediaExtensionConfig,
+    setMediaExtensionConfig,
+    transcodeConfig,
+    setTranscodeConfig,
+    customCollections,
+    setCustomCollections,
+    removedMediaIds,
+    setRemovedMediaIds,
+    removedMediaIdsRef,
+    sambaConfigRef,
+    mediaExtensionConfigRef,
+    scanDepthLimitRef,
+    isSyncingRef,
+    sambaTreeRef,
+    mediaLibraryRef,
+    upsertMediaItemsRef,
+    setWatchlistCount,
+    setInitialWatchlistIds,
+    setStorageInfo,
+    setServerVersionInfo,
+    setSystemVolumes,
+    setMountedVolumeInfo,
+    setIsMountedInFinder,
+    setIsConnected,
+    ensureSqliteMediaIndexes,
+    appendSyncLog,
+    showToast,
+  });
 
-      setSyncProgress({
-        isActive: true,
-        phase: 'scanning',
-        currentStep: 1,
-        totalSteps: 3,
-        currentPath: rootTarget,
-        processedCount: 0,
-        totalCount: 100,
-        phaseDescription: `Scanning ${rootTarget} (max depth ${effectiveDepth})...`,
-      });
+  useEffect(() => {
+    if (!hasHydratedRef.current) return;
+    backgroundSyncService.updateConfig({
+      sambaConfig,
+      extensionConfig: mediaExtensionConfig,
+      maxDepth: scanDepthLimit,
+      paused: isSyncing,
+    });
+  }, [hasHydratedRef, sambaConfig, mediaExtensionConfig, scanDepthLimit, isSyncing]);
 
-      const scanProgressRaf = createRafLatest<{ scannedCount: number; currentFile: string }>(
-        ({ scannedCount, currentFile }) => {
-          setSyncProgress((prev) => ({
-            ...prev,
-            phase: 'scanning',
-            currentPath: currentFile || rootTarget,
-            processedCount: Math.min(55, Math.max(5, scannedCount)),
-            totalCount: Math.max(100, scannedCount),
-            phaseDescription: currentFile
-              ? `OSWalk scanning (${scannedCount} items): ${currentFile}`
-              : `OSWalk scanning (${scannedCount} items)...`,
-          }));
-        },
-        100
-      );
-
-      const workerProgressRaf = createRafLatest<{
-        activeWorkers: number;
-        processedNodes: number;
-        totalNodes: number;
-        discoveredCount: number;
-        completedChunks: number;
-        totalChunks: number;
-      }>((poolProgress) => {
-        const pct =
-          poolProgress.totalChunks > 0
-            ? 70 + Math.round((poolProgress.completedChunks / poolProgress.totalChunks) * 28)
-            : 95;
-        setSyncProgress((prev) => ({
-          ...prev,
-          phase: 'indexing',
-          currentStep: 2,
-          processedCount: pct,
-          totalCount: 100,
-          phaseDescription: `Worker pool (${poolProgress.activeWorkers} threads): ${poolProgress.processedNodes}/${poolProgress.totalNodes} nodes · ${poolProgress.discoveredCount} items`,
-        }));
-      }, 100);
-
-      try {
-        const startedAt = Date.now();
-        let scanResult = await performFastScan(
-          rootTarget,
-          (scannedCount, currentFile) => {
-            scanProgressRaf.schedule({ scannedCount, currentFile: currentFile || '' });
-          },
-          180000,
-          false,
-          effectiveDepth
-        );
-        scanProgressRaf.flushNow();
-
-        // Fallback to direct scanSambaVolume if performFastScan did not return success
-        if (!scanResult?.success) {
-          scanResult = await scanSambaVolume(
-            currentSambaConfig.share || 'media',
-            rootTarget,
-            180000,
-            false,
-            effectiveDepth
-          );
-        }
-
-        const rawItems = Array.isArray(scanResult?.items) ? scanResult.items : [];
-        const scanErrors = Array.isArray(scanResult?.errors)
-          ? scanResult.errors
-          : scanResult?.error
-          ? [scanResult.error]
-          : [];
-        try {
-          localStorage.setItem('samba_vault_last_scan_errors', JSON.stringify(scanErrors));
-        } catch (err) {
-          console.warn('[App] Failed storing last scan errors in localStorage:', err);
-        }
-
-        const baseMount = (
-          currentSambaConfig.hostPath ||
-          currentSambaConfig.mountPath ||
-          currentSambaConfig.baseMountPath ||
-          `/Volumes/${currentSambaConfig.share || 'media'}`
-        ).replace(/\/+$/, '');
-        let effectivePrefix = customPath ? baseMount : (scanResult.mountPath || rootTarget).replace(/\/+$/, '');
-        if (rawItems.length > 0) {
-          const sampleRel = (rawItems[0].rel_path || '').replace(/\\/g, '/').replace(/^\/+/, '');
-          const firstSeg = sampleRel.split('/')[0];
-          if (firstSeg && effectivePrefix.toLowerCase().endsWith(`/${firstSeg.toLowerCase()}`)) {
-            effectivePrefix = effectivePrefix.slice(0, effectivePrefix.length - firstSeg.length - 1);
-          }
-        }
-
-        const { roots, fileCount, folderCount } = await mediaScannerWorkerPool.buildTreeFromItemsWithWorker(
-          rawItems,
-          effectivePrefix
-        );
-
-        const normalizedTree = normalizeFranchiseHierarchy(roots);
-        if (!customPath || normalizedTree.length > 0) {
-          startTransition(() => {
-            setSambaTree(normalizedTree);
-          });
-        }
-
-        setSyncProgress((prev) => ({
-          ...prev,
-          phase: 'indexing',
-          currentStep: 2,
-          processedCount: 70,
-          totalCount: 100,
-          phaseDescription: 'Indexing discovered media & collections...',
-        }));
-
-        // Let the browser paint before starting extraction over large trees
-        await new Promise<void>((resolve) => setTimeout(resolve, 0));
-
-        const extracted = await extractAllMediaFromSambaTreeAsync(
-          normalizedTree,
-          currentMediaExtensionConfig,
-          30,
-          (poolProgress) => {
-            workerProgressRaf.schedule(poolProgress);
-          }
-        );
-        workerProgressRaf.flushNow();
-
-        if (extracted.length > 0) {
-          await new Promise<void>((resolve) => setTimeout(resolve, 0));
-          startTransition(() => {
-            upsertMediaItems(extracted);
-          });
-        }
-
-        const durationSec = Math.max(0.1, Number(((Date.now() - startedAt) / 1000).toFixed(2)));
-        const maxDepthReached = scanResult.diagnostics?.maxDepthReached ?? 0;
-
-        setLastScanSummary({
-          timestamp: new Date().toISOString(),
-          totalFilesScanned: fileCount,
-          totalFoldersScanned: folderCount,
-          processingTimeSeconds: durationSec,
-          scanPath: scanResult.mountPath || rootTarget,
-          scanMode: customPath ? 'Folder Sync' : 'Full Deep Sync',
-          depthLimit: effectiveDepth,
-          maxDepthReached,
-          itemsPerSecond: durationSec > 0 ? Math.round(rawItems.length / durationSec) : rawItems.length,
-          bottlenecks: scanErrors,
-          status: scanErrors.length > 0 && rawItems.length === 0 ? 'error' : scanErrors.length > 0 ? 'warning' : 'optimal',
-          mediaExtractedCount: extracted.length,
-        });
-
-        appendSyncLog({
-          type: scanErrors.length > 0 && rawItems.length === 0 ? 'error' : 'connected',
-          title: 'Samba Volume Scan Completed',
-          details:
-            rawItems.length > 0
-              ? `Scanned ${rootTarget} (${fileCount} files, ${folderCount} folders, max depth ${maxDepthReached}) and extracted ${extracted.length} media item(s).`
-              : scanErrors[0] || `No items found at ${rootTarget}.`,
-          status: scanErrors.length > 0 && rawItems.length === 0 ? 'warning' : 'success',
-        });
-        showToast(
-          rawItems.length > 0
-            ? `Scan complete: ${fileCount} files scanned, ${extracted.length} media indexed.`
-            : scanErrors[0] || 'Scan finished with 0 items found.'
-        );
-      } catch (err: any) {
-        logger.error(`Scan failed: ${err?.message || err}`, 'Scanner');
-        showToast(`Samba volume scan failed: ${err?.message || 'Unknown error'}`);
-      } finally {
-        scanProgressRaf.cancel();
-        workerProgressRaf.cancel();
-        setIsSyncing(false);
-        setSyncProgress(INITIAL_SYNC_PROGRESS);
-      }
-    },
-    [upsertMediaItems, appendSyncLog, showToast]
-  );
-
-  const handleQuickSync = useCallback(async () => {
-    if (isQuickSyncing) return;
-    setIsQuickSyncing(true);
-    try {
-      await handleScanSambaVolume();
-    } finally {
-      setIsQuickSyncing(false);
-    }
-  }, [isQuickSyncing, handleScanSambaVolume]);
+  useEffect(() => {
+    if (!hasHydratedRef.current) return;
+    backgroundSyncService.seedKnownPaths(sambaTree, mediaLibrary);
+  }, [hasHydratedRef, sambaTree, mediaLibrary]);
 
   const handlePushToSamba = useCallback(
     async (media: MediaMetadata, customXml?: string) => {
@@ -2053,7 +1217,7 @@ export default function App() {
                 const items = chosen.map((c) => {
                   const parsed = parseTitleAndYear(c.folderName);
                   return parsedFileToMediaMetadata({
-                    id: `folder-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                    id: generateId('folder'),
                     originalFilename: c.sampleFiles[0] || c.folderName,
                     detectedType: c.targetType as MediaType,
                     detectedTitle: parsed.title,

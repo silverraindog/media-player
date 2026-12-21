@@ -1,4 +1,5 @@
 import { SambaShareNode, MediaMetadata, SeasonMetadata, EpisodeMetadata } from '../types';
+import { buildLocalPosterDataUri } from './artworkFallback';
 import { isSeasonDirectory, getFileExtension, isMediaFile } from './mediaExtractor';
 import { CURATED_MEDIA_DATABASE } from '../data/curatedMedia';
 
@@ -341,7 +342,7 @@ export function normalizeFranchiseHierarchy(nodes: SambaShareNode[]): SambaShare
         genres: ['Sci-Fi', 'Action', 'Drama'],
         overview: knownInfo.overview,
         rating: 8.7,
-        posterUrl: 'https://images.unsplash.com/photo-1451187580459-43490279c0fa?w=800&auto=format&fit=crop&q=80',
+        posterUrl: buildLocalPosterDataUri(primarySeriesTitle, 'series'),
         recommendedFolderStructure: primarySeriesPath,
         recommendedFilenames: ['tvshow.nfo', 'poster.jpg', 'fanart.jpg'],
         source: 'curated-database',

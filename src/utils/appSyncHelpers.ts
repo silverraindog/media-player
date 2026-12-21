@@ -1,3 +1,4 @@
+import { generateId } from './idGenerator';
 import {
   MediaCollection,
   MediaMetadata,
@@ -185,7 +186,7 @@ export async function buildImportedMediaItemsFromInputs(
 
     if (typeof entry === 'string') {
       const blobMedia = parsedFileToMediaMetadata({
-        id: `imported-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        id: generateId('imported'),
         originalFilename: cleanName,
         detectedType: parsedEntry.mediaType,
         detectedTitle: parsedEntry.title,
@@ -208,7 +209,7 @@ export async function buildImportedMediaItemsFromInputs(
       onTrackBlobUrl(objectUrl);
 
       const meta = parsedFileToMediaMetadata({
-        id: `imported-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        id: generateId('imported'),
         originalFilename: entry.name,
         detectedType: parsedEntry.mediaType,
         detectedTitle: parsedEntry.title,

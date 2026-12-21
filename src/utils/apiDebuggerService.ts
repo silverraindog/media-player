@@ -1,3 +1,5 @@
+import { generateId } from './idGenerator';
+
 /**
  * API Debugger & Network Interceptor Service
  * 
@@ -127,7 +129,7 @@ class ApiDebuggerStore {
       ): Promise<Response> {
         const recordActive = self.shouldRecordLogs();
         const startTime = recordActive ? performance.now() : 0;
-        const id = recordActive ? Math.random().toString(36).substring(2, 9) : '';
+        const id = recordActive ? generateId('req') : '';
         const timestamp = recordActive ? new Date().toISOString() : '';
 
         let modifiedInput = input;
@@ -734,7 +736,7 @@ class ApiDebuggerStore {
 
   public recordCustomLog(entry: Partial<ApiLogEntry>): ApiLogEntry {
     const fullEntry: ApiLogEntry = {
-      id: Math.random().toString(36).substring(2, 9),
+      id: generateId('req'),
       timestamp: new Date().toISOString(),
       startTime: performance.now(),
       durationMs: 0,

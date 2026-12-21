@@ -1743,7 +1743,7 @@ Return a valid JSON array of objects with the structure:
     "episode": 1,
     "cleanFormattedFilename": "Canonical - S01E01 - Title.mkv or Title (Year).mkv",
     "cleanFolderPath": "Relative clean folder structure",
-    "posterUrl": "https://images.unsplash.com/photo-1534447677768-be436bb09401?w=800&auto=format&fit=crop&q=80"
+    "posterUrl": ""
   }
 ]`;
 

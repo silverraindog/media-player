@@ -1,4 +1,5 @@
 import type { DbContext } from './thumbnailRepo';
+import { generateId } from '../../utils/idGenerator';
 
 export interface WatchProgressDb {
   id: string;
@@ -157,7 +158,7 @@ export function createHistoryRepo(ctx: DbContext) {
     is_completed?: number | boolean;
   }): Promise<WatchHistoryDbRecord> {
     const db = await getDatabase();
-    const historyId = item.id || `hist-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
+    const historyId = item.id || generateId('hist');
     const mediaType = item.media_type || (item.series_id || item.season_number ? 'series' : 'movie');
     const pos = Math.max(0, Math.floor(item.playback_position_seconds || 0));
     const dur = Math.max(0, Math.floor(item.duration_seconds || 0));
@@ -183,8 +184,17 @@ export function createHistoryRepo(ctx: DbContext) {
         ? [item.media_id]
         : [item.title];
 
-    const checkRes = db.exec(checkSql, checkParams);
-    const existingId = checkRes.length > 0 && checkRes[0].values.length > 0 ? (checkRes[0].values[0][0] as string) : null;
+    const checkStmt = db.prepare(checkSql);
+    let existingId: string | null = null;
+    try {
+      checkStmt.bind(checkParams);
+      if (checkStmt.step()) {
+        const row = checkStmt.get();
+        existingId = row && row.length > 0 ? (row[0] as string) : null;
+      }
+    } finally {
+      checkStmt.free();
+    }
 
     if (existingId) {
       db.run(

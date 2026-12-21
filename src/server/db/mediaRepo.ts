@@ -1,5 +1,6 @@
 import path from 'path';
 import type { DbContext } from './thumbnailRepo';
+import { generateId } from '../../utils/idGenerator';
 import { calculateMediaSizeBytes } from './mediaSize';
 
 export interface MediaItemDb {
@@ -278,7 +279,7 @@ export function createMediaRepo(ctx: MediaRepoContext) {
       return { inWatchlist: false };
     }
 
-    const id = `wl-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
+    const id = generateId('wl');
     const genresStr = Array.isArray(item.genres) ? JSON.stringify(item.genres) : item.genres || '[]';
     db.run(
       `INSERT INTO user_watchlist (id, media_id, title, media_type, year, rating, poster_url, genres, synopsis, added_at)

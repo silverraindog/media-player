@@ -1,4 +1,5 @@
 import { MediaMetadata, MediaType, SeasonMetadata } from '../types';
+import { buildLocalFanartDataUri, buildLocalPosterDataUri } from './artworkFallback';
 
 /**
  * Built-in encyclopedic profiles for high-demand series and movies.
@@ -35,7 +36,7 @@ const ENCYCLOPEDIC_CATALOG: Record<string, Partial<MediaMetadata>> = {
       'fanart.jpg',
     ],
     posterUrl: 'https://static.tvmaze.com/uploads/images/original_untouched/0/2330.jpg',
-    fanartUrl: 'https://images.unsplash.com/photo-1518709268805-4e9042af9f23?w=1600&auto=format&fit=crop&q=80',
+    fanartUrl: buildLocalFanartDataUri('24', 'series'),
     cast: [
       { name: 'Kiefer Sutherland', role: 'Jack Bauer' },
       { name: 'Mary Lynn Rajskub', role: 'Chloe O\'Brian' },
@@ -86,8 +87,8 @@ const ENCYCLOPEDIC_CATALOG: Record<string, Partial<MediaMetadata>> = {
     tmdbId: '1396',
     recommendedFolderStructure: 'series/Breaking Bad (2008)/',
     recommendedFilenames: ['Breaking Bad - S01E01 - Pilot.mkv', 'tvshow.nfo', 'poster.jpg', 'fanart.jpg'],
-    posterUrl: 'https://images.unsplash.com/photo-1534447677768-be436bb09401?w=800&auto=format&fit=crop&q=80',
-    fanartUrl: 'https://images.unsplash.com/photo-1518709268805-4e9042af9f23?w=1600&auto=format&fit=crop&q=80',
+    posterUrl: buildLocalPosterDataUri('Breaking Bad', 'series'),
+    fanartUrl: buildLocalFanartDataUri('Breaking Bad', 'series'),
   },
   'severance': {
     title: 'Severance',
@@ -107,8 +108,8 @@ const ENCYCLOPEDIC_CATALOG: Record<string, Partial<MediaMetadata>> = {
     certification: 'TV-MA',
     recommendedFolderStructure: 'series/Severance (2022)/',
     recommendedFilenames: ['Severance - S01E01 - Good News About Hell.mkv', 'tvshow.nfo', 'poster.jpg'],
-    posterUrl: 'https://images.unsplash.com/photo-1518709268805-4e9042af9f23?w=800&auto=format&fit=crop&q=80',
-    fanartUrl: 'https://images.unsplash.com/photo-1451187580459-43490279c0fa?w=1600&auto=format&fit=crop&q=80',
+    posterUrl: buildLocalPosterDataUri('Severance', 'series'),
+    fanartUrl: buildLocalFanartDataUri('Severance', 'series'),
   },
   'ted lasso': {
     title: 'Ted Lasso',
@@ -124,7 +125,7 @@ const ENCYCLOPEDIC_CATALOG: Record<string, Partial<MediaMetadata>> = {
     studio: 'Apple TV+ / Warner Bros Television',
     recommendedFolderStructure: 'series/Ted Lasso (2020)/',
     recommendedFilenames: ['Ted Lasso - S01E01 - Pilot.mkv', 'tvshow.nfo', 'poster.jpg'],
-    posterUrl: 'https://images.unsplash.com/photo-1574629810360-7efbbe195018?w=800&auto=format&fit=crop&q=80',
+    posterUrl: buildLocalPosterDataUri('Ted Lasso', 'series'),
   },
 };
 
@@ -321,8 +322,8 @@ export async function resolveMediaWithFallback(
           language: tvmazeResult.language || 'English',
           recommendedFolderStructure: tvmazeResult.recommendedFolderStructure || `series/${tvmazeResult.title} (${tvmazeResult.year})/`,
           recommendedFilenames: tvmazeResult.recommendedFilenames || ['tvshow.nfo', 'poster.jpg'],
-          posterUrl: tvmazeResult.posterUrl || 'https://images.unsplash.com/photo-1509198397868-475647b2a1e5?w=800&auto=format&fit=crop&q=80',
-          fanartUrl: tvmazeResult.fanartUrl || 'https://images.unsplash.com/photo-1518709268805-4e9042af9f23?w=1600&auto=format&fit=crop&q=80',
+          posterUrl: tvmazeResult.posterUrl || buildLocalPosterDataUri(tvmazeResult.title, 'series'),
+          fanartUrl: tvmazeResult.fanartUrl || buildLocalFanartDataUri(tvmazeResult.title, 'series'),
           seasons: tvmazeResult.seasons,
           source: 'tvmaze-direct',
         };
@@ -340,17 +341,14 @@ export async function resolveMediaWithFallback(
 
   const effectiveYear = inputYear || 2024;
   let genres = ['Drama'];
-  let posterUrl = 'https://images.unsplash.com/photo-1489599849927-2ee91cede3ba?w=800&auto=format&fit=crop&q=80';
+  const posterUrl = buildLocalPosterDataUri(cleanTitle, detectedType);
 
   if (/star|alien|space|matrix|cyber|dune|blade|interstellar|trek|wars|robot|sci-?fi/i.test(lower)) {
     genres = ['Sci-Fi', 'Adventure', 'Action'];
-    posterUrl = 'https://images.unsplash.com/photo-1451187580459-43490279c0fa?w=800&auto=format&fit=crop&q=80';
   } else if (/crime|heist|godfather|sopranos|detective|wire|sherlock|dexter|fargo|cartel|24/i.test(lower)) {
     genres = ['Action', 'Crime', 'Thriller'];
-    posterUrl = 'https://images.unsplash.com/photo-1509198397868-475647b2a1e5?w=800&auto=format&fit=crop&q=80';
   } else if (/comedy|funny|office|ted|friends|brooklyn/i.test(lower)) {
     genres = ['Comedy'];
-    posterUrl = 'https://images.unsplash.com/photo-1514306191717-452ec28c7814?w=800&auto=format&fit=crop&q=80';
   }
 
   const folder =
@@ -383,7 +381,7 @@ export async function resolveMediaWithFallback(
       'fanart.jpg',
     ],
     posterUrl,
-    fanartUrl: 'https://images.unsplash.com/photo-1518709268805-4e9042af9f23?w=1600&auto=format&fit=crop&q=80',
+    fanartUrl: buildLocalFanartDataUri(cleanTitle, detectedType),
     source: 'client-offline-engine',
   };
 }

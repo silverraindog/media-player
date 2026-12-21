@@ -370,7 +370,9 @@ class MetadataSearchWorkerClient {
     if (this.worker) {
       try {
         this.worker.terminate();
-      } catch {}
+      } catch (err) {
+        console.warn('[MetadataSearchWorkerClient] Failed terminating worker:', err);
+      }
       this.worker = null;
     }
   }

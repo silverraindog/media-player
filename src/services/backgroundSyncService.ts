@@ -255,7 +255,9 @@ class BackgroundSyncService {
       try {
         this.post({ type: 'STOP' });
         this.worker.terminate();
-      } catch {}
+      } catch (err) {
+        console.warn('[BackgroundSyncService] Failed stopping/terminating worker:', err);
+      }
       this.worker = null;
     }
     this.lastSeedSignature = '';

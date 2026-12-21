@@ -7,6 +7,7 @@ import {
   isMediaFile,
   parseTitleAndYear,
 } from '../utils/mediaParserCore';
+import { generateId } from '../utils/idGenerator';
 
 export interface BackgroundSyncWorkerConfig {
   enabled: boolean;
@@ -235,7 +236,7 @@ async function runSyncCheck(force: boolean): Promise<void> {
       const parentFolder = lastSlash > 0 ? fullPath.slice(0, lastSlash) : resolvedPath;
 
       newlyDiscoveredChunk.push({
-        id: `bgsync-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 6)}`,
+        id: generateId('bgsync'),
         name: fileName,
         relPath: cleanRel,
         fullPath,

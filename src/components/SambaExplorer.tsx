@@ -1,19 +1,5 @@
 import React, { useState, useMemo, useEffect, useRef, Suspense, lazy } from 'react';
 import {
-  HardDrive,
-  Sparkles,
-  CheckCircle2,
-  FolderTree,
-  Terminal,
-  FolderSearch,
-  PieChart,
-  Eye,
-  EyeOff,
-  Captions,
-  Check,
-  X,
-} from 'lucide-react';
-import {
   SambaConfig,
   SambaShareNode,
   SyncLog,
@@ -32,12 +18,6 @@ import { DiscoveredFilesInspector } from './DiscoveredFilesInspector';
 import { ConsoleLogSection } from './ConsoleLogSection';
 import { MediaExtensionManager } from './MediaExtensionManager';
 import { ThumbnailCacheBar } from './ThumbnailCacheBar';
-const BatchRenamerModal = lazy(() =>
-  import('./BatchRenamerModal').then((m) => ({ default: m.BatchRenamerModal }))
-);
-const ScanResultsOverlay = lazy(() =>
-  import('./ScanResultsOverlay').then((m) => ({ default: m.ScanResultsOverlay }))
-);
 import { LastScanSummaryCard } from './LastScanSummaryCard';
 import { thumbnailStorage } from '../utils/thumbnailStorage';
 import { normalizeFranchiseHierarchy } from '../utils/franchiseHierarchy';
@@ -49,39 +29,27 @@ import {
   sanitizeSambaPath,
   sanitizeFilename,
 } from '../utils/pathSanitizer';
-import { ConfirmDialog } from './ConfirmDialog';
 import { PathHealthScoreIndicator, PathHealthScoreIndicatorProps } from './samba/PathHealthScoreIndicator';
-import { SambaQuickRenameModal } from './samba/SambaQuickRenameModal';
-import { SambaBulkMoveModal } from './samba/SambaBulkMoveModal';
 import { SambaSyncProgressBanner } from './samba/SambaSyncProgressBanner';
 import { SambaPerformanceBanner } from './samba/SambaPerformanceBanner';
-import { SambaFolderPreviewCard } from './samba/SambaFolderPreviewCard';
-import { SambaNodeContextMenu } from './samba/SambaNodeContextMenu';
 import { SambaExplorerToolbar } from './samba/SambaExplorerToolbar';
 import { SambaNodeDetailsCard } from './samba/SambaNodeDetailsCard';
-import { SambaTreeNodeRow } from './samba/SambaTreeNodeRow';
-import { SambaBreadcrumbAndBulkToolbar } from './samba/SambaBreadcrumbAndBulkToolbar';
-import { SambaTreeSearchAndSortBar } from './samba/SambaTreeSearchAndSortBar';
+import { SambaSubTabBar, type SambaExplorerSubTab } from './samba/SambaSubTabBar';
+import { SambaDirectoryTreePanel } from './samba/SambaDirectoryTreePanel';
+import { SambaExplorerModals } from './samba/SambaExplorerModals';
+import { useSambaScanProgress } from './samba/useSambaScanProgress';
 import {
   getMountPathForConfig,
   countAllFiles,
-  getFolderPreviewFiles,
   countTotalFilesInFolder,
   countTotalFoldersInFolder,
 } from './samba/sambaTreeUtils';
 import { useSambaBulkActions } from './samba/useSambaBulkActions';
 import { useSambaDeepRefresh } from './samba/useSambaDeepRefresh';
 import type { PathDiagnosticsTab } from './PathDiagnosticsHubModal';
-const PathDiagnosticsHubModal = lazy(() =>
-  import('./PathDiagnosticsHubModal').then((m) => ({ default: m.PathDiagnosticsHubModal }))
-);
-const SanitizationHistoryPanel = lazy(() =>
-  import('./SanitizationHistoryPanel').then((m) => ({ default: m.SanitizationHistoryPanel }))
-);
 import { sanitizationTracker } from '../utils/sanitizationTracker';
 import { pathDebugLogger } from '../utils/debugPathLogger';
 import { logger } from '../utils/loggerService';
-import { ErrorBoundary } from './ErrorBoundary';
 import {
   probeLocalNetwork,
   checkLocalFileAvailability,
@@ -482,16 +450,9 @@ export const SambaExplorer: React.FC<SambaExplorerProps> = ({
   const [newFolderName, setNewFolderName] = useState('');
   const [isCreatingFolder, setIsCreatingFolder] = useState(false);
   const [customScanPath, setCustomScanPath] = useState('');
-  const [activeSubTab, setActiveSubTab] = useState<'explorer' | 'files' | 'logs' | 'storage'>('explorer');
+  const [activeSubTab, setActiveSubTab] = useState<SambaExplorerSubTab>('explorer');
   const [isBatchRenamerOpen, setIsBatchRenamerOpen] = useState(false);
-  const [scanProgress, setScanProgress] = useState<{
-    percentage: number;
-    currentItem: string;
-    count: number;
-    speed?: number;
-    phase?: string;
-    phaseDescription?: string;
-  } | null>(null);
+  const scanProgress = useSambaScanProgress(isSyncing, isQuickSyncing, isImporting);
 
   // Scan Statistics Overlay states
   const [showStatsOverlay, setShowStatsOverlay] = useState(false);
@@ -1202,120 +1163,7 @@ export const SambaExplorer: React.FC<SambaExplorerProps> = ({
 
   // Pure folder preview/counting helpers imported from ./samba/sambaTreeUtils
 
-  // Listen for progress events from Tauri IPC, custom DOM events, and live stream updates
-  useEffect(() => {
-    let isDisposed = false;
-    let unlistenTauri: any;
-    let scanStartTime = Date.now();
-
-    const handleProgressPayload = (payload: any) => {
-      if (isDisposed || !payload) return;
-      const count = payload.items_count ?? payload.scannedCount ?? payload.scanned_count ?? payload.total_discovered ?? (payload.items ? payload.items.length : 0);
-      const currentItem = payload.current_item || payload.currentFile || payload.current_file || payload.currentPath || payload.current_path || '';
-      
-      const elapsedSec = Math.max(0.1, (Date.now() - scanStartTime) / 1000);
-      const speed = count > 0 ? Math.round(count / elapsedSec) : 0;
-      
-      let percentage = typeof payload.percentage === 'number' 
-        ? payload.percentage 
-        : payload.currentStep !== undefined && payload.totalSteps 
-        ? (payload.currentStep / payload.totalSteps) * 100
-        : count > 0 
-        ? Math.min(96, Math.round(Math.log10(count + 1) * 28)) 
-        : 10;
-
-      setScanProgress((prev) => ({
-        percentage: Math.min(100, Math.max(prev?.percentage || 0, percentage)),
-        currentItem: currentItem || prev?.currentItem || 'Indexing discovered media...',
-        count: Math.max(prev?.count || 0, count || 0),
-        speed: speed > 0 ? speed : prev?.speed,
-        phase: payload.phase || (percentage >= 90 ? 'indexing' : 'discovering'),
-        phaseDescription: payload.phaseDescription || payload.message || `Discovered ${count.toLocaleString()} media items on share`,
-      }));
-    };
-
-    // 1. Tauri desktop app listener
-    if (typeof window !== 'undefined' && (window as any).__TAURI__) {
-      try {
-        const { listen } = (window as any).__TAURI__.event;
-        listen('scan-progress', (event: any) => {
-          handleProgressPayload(event?.payload);
-        }).then((unlisten: any) => {
-          if (isDisposed) {
-            if (typeof unlisten === 'function') unlisten();
-          } else {
-            unlistenTauri = unlisten;
-          }
-        }).catch((err: any) => {
-          console.warn('[SambaExplorer] Tauri scan-progress listen registration failed:', err);
-        });
-      } catch (err) {
-        console.warn('[SambaExplorer] Tauri event bridge unavailable for scan-progress:', err);
-      }
-    }
-
-    // 2. Custom DOM event listeners for browser preview / server stream forwarding
-    const customListener = (e: any) => {
-      handleProgressPayload(e.detail);
-    };
-    window.addEventListener('samba-scan-progress', customListener);
-    window.addEventListener('scan-progress-stream', customListener);
-
-    return () => {
-      isDisposed = true;
-      if (unlistenTauri) {
-        if (typeof unlistenTauri === 'function') unlistenTauri();
-      }
-      window.removeEventListener('samba-scan-progress', customListener);
-      window.removeEventListener('scan-progress-stream', customListener);
-    };
-  }, [isSyncing, isQuickSyncing, isImporting]);
-
-  // Smooth live progress interpolator when scanning or importing
-  useEffect(() => {
-    let interval: any;
-    if (isSyncing || isQuickSyncing || isImporting) {
-      setScanProgress((prev) => prev || {
-        percentage: 8,
-        currentItem: 'Connecting to Samba share & initiating rapid traversal...',
-        count: 0,
-        speed: 120,
-        phase: 'connecting',
-        phaseDescription: 'Traversing root directory structure...',
-      });
-
-      interval = setInterval(() => {
-        if (typeof document !== 'undefined' && document.hidden) return;
-        setScanProgress((prev) => {
-          if (!prev) return null;
-          // Smoothly advance percentage if waiting between I/O batches
-          if (prev.percentage < 92) {
-            const increment = prev.percentage < 30 ? 3.5 : prev.percentage < 60 ? 2 : prev.percentage < 85 ? 0.8 : 0.3;
-            return {
-              ...prev,
-              percentage: Math.min(94, prev.percentage + increment),
-            };
-          }
-          return prev;
-        });
-      }, 350);
-    } else {
-      // Completed - transition cleanly to 100% then fade out smoothly
-      setScanProgress((prev) => prev ? {
-        ...prev,
-        percentage: 100,
-        phase: 'completed',
-        phaseDescription: `Synchronized ${prev.count.toLocaleString()} media items successfully!`
-      } : null);
-      const timer = setTimeout(() => setScanProgress(null), 1800);
-      return () => {
-        clearInterval(interval);
-        clearTimeout(timer);
-      };
-    }
-
-    return () => clearInterval(interval);
-  }, [isSyncing, isQuickSyncing, isImporting]);
+  // Scan progress listeners & smooth interpolator extracted to ./samba/useSambaScanProgress
 
   // Extension scan configuration & active filter state
   const [localExtConfig, setLocalExtConfig] = useState<MediaScanExtensionConfig>(DEFAULT_MEDIA_SCAN_CONFIG);
@@ -1505,56 +1353,7 @@ export const SambaExplorer: React.FC<SambaExplorerProps> = ({
         />
       )}
 
-      {/* Sub-navigation for Discovered Files, Directory Explorer, Console Logs, and Storage */}
-      <div className="flex flex-wrap items-center gap-2 border-b border-slate-800 pb-3">
-        <button
-          onClick={() => setActiveSubTab('files')}
-          className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-semibold transition cursor-pointer ${
-            activeSubTab === 'files'
-              ? 'bg-emerald-600 text-white shadow'
-              : 'bg-slate-900 text-slate-300 hover:bg-slate-800 border border-slate-800'
-          }`}
-        >
-          <FolderTree className="w-4 h-4 text-emerald-300" />
-          <span>1. Discovered Files Inspector (What it's picking up)</span>
-        </button>
-
-        <button
-          onClick={() => setActiveSubTab('explorer')}
-          className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-semibold transition cursor-pointer ${
-            activeSubTab === 'explorer'
-              ? 'bg-indigo-600 text-white shadow'
-              : 'bg-slate-900 text-slate-300 hover:bg-slate-800 border border-slate-800'
-          }`}
-        >
-          <HardDrive className="w-4 h-4 text-indigo-300" />
-          <span>2. Directory Tree Browser</span>
-        </button>
-
-        <button
-          onClick={() => setActiveSubTab('logs')}
-          className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-semibold transition cursor-pointer ${
-            activeSubTab === 'logs'
-              ? 'bg-purple-600 text-white shadow'
-              : 'bg-slate-900 text-slate-300 hover:bg-slate-800 border border-slate-800'
-          }`}
-        >
-          <Terminal className="w-4 h-4 text-purple-300" />
-          <span>3. Application Console Logs</span>
-        </button>
-
-        <button
-          onClick={() => setActiveSubTab('storage')}
-          className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-semibold transition cursor-pointer ${
-            activeSubTab === 'storage'
-              ? 'bg-amber-600 text-white shadow'
-              : 'bg-slate-900 text-slate-300 hover:bg-slate-800 border border-slate-800'
-          }`}
-        >
-          <PieChart className="w-4 h-4 text-amber-300" />
-          <span>4. Storage Hierarchy Details</span>
-        </button>
-      </div>
+      <SambaSubTabBar activeSubTab={activeSubTab} onChangeSubTab={setActiveSubTab} />
 
       {activeSubTab === 'files' && (
         <DiscoveredFilesInspector
@@ -1639,152 +1438,66 @@ export const SambaExplorer: React.FC<SambaExplorerProps> = ({
 
           {/* Explorer Grid */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-            {/* Left: Directory Tree */}
-            <div className="lg:col-span-7 bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-lg flex flex-col justify-between">
-              <div>
-                <div className="flex items-center justify-between pb-3 mb-3 border-b border-slate-800 gap-2 flex-wrap">
-                  <div className="flex items-center gap-2">
-                    <FolderTree className="w-4 h-4 text-emerald-400 shrink-0" />
-                    <h3 className="text-sm font-bold text-white">
-                      {sambaConfig.enabled === false ? 'Host Path Directory Tree' : 'Samba Directory Tree'}
-                    </h3>
-                    {totalSubtitlesFoundCount > 0 && (
-                      <span
-                        className="flex items-center gap-1 px-2 py-0.5 rounded-lg bg-teal-950/70 border border-teal-500/30 text-[10px] text-teal-300 font-mono shadow-xs"
-                        title={`${totalSubtitlesFoundCount} files with detected .srt/.sub/.vtt subtitle tracks`}
-                      >
-                        <Captions className="w-3 h-3 text-teal-400 shrink-0" />
-                        <span>{totalSubtitlesFoundCount} Subtitles</span>
-                      </span>
-                    )}
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <button
-                      id="samba-tree-preview-mode-toggle"
-                      onClick={() => setIsPreviewMode(!isPreviewMode)}
-                      className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold border transition cursor-pointer ${
-                        isPreviewMode
-                          ? 'bg-cyan-950/70 text-cyan-300 border-cyan-500/50 hover:bg-cyan-900/60 shadow-xs'
-                          : 'bg-slate-800 text-slate-400 border-slate-700 hover:bg-slate-700'
-                      }`}
-                      title="Toggle folder hover filename preview"
-                    >
-                      {isPreviewMode ? <Eye className="w-3 h-3 text-cyan-400" /> : <EyeOff className="w-3 h-3 text-slate-500" />}
-                      <span>Preview Mode: {isPreviewMode ? 'ON' : 'OFF'}</span>
-                    </button>
-                    <span className="text-xs text-slate-500 font-mono hidden sm:inline">
-                      {sambaConfig.enabled === false ? 'HOST DIRECT' : 'SMB 3.1.1'}
-                    </span>
-                  </div>
-                </div>
-
-                <SambaBreadcrumbAndBulkToolbar
-                  breadcrumbSegments={breadcrumbSegments}
-                  activeBreadcrumbSegment={activeBreadcrumbSegment}
-                  activeBreadcrumbFolderLabel={activeBreadcrumbFolderLabel}
-                  currentFolderConfiguredDepth={currentFolderConfiguredDepth}
-                  currentDepthLimit={currentDepthLimit}
-                  isSyncing={isSyncing}
-                  isQuickSyncing={isQuickSyncing}
-                  onBreadcrumbClick={handleBreadcrumbClick}
-                  onUpdateFolderDepth={handleUpdateFolderDepth}
-                  onSyncActiveBreadcrumbFolder={handleSyncActiveBreadcrumbFolder}
-                  selectedCount={selectedNodeIds.size}
-                  isBulkEnriching={isBulkEnriching}
-                  isBulkDownloading={isBulkDownloading}
-                  onSelectAllNodes={handleSelectAllNodes}
-                  onClearSelection={handleClearSelection}
-                  onBulkMetadataEnrichment={handleBulkMetadataEnrichment}
-                  onBulkDownloadArtifacts={handleBulkDownloadArtifacts}
-                  onBulkAddToLibrary={handleBulkAddToLibrary}
-                  onOpenMoveModal={() => setIsMoveModalOpen(true)}
-                  onBulkDelete={handleBulkDelete}
-                />
-
-                <SambaTreeSearchAndSortBar
-                  treeSearchQuery={treeSearchQuery}
-                  onChangeTreeSearchQuery={setTreeSearchQuery}
-                  sortField={sortField}
-                  sortOrder={sortOrder}
-                  onChangeSort={(f, o) => {
-                    setSortField(f);
-                    setSortOrder(o);
-                  }}
-                  foldersFirst={foldersFirst}
-                  onToggleFoldersFirst={() => setFoldersFirst(!foldersFirst)}
-                  treeMatchCount={treeMatchCount}
-                  rootItemsCount={filteredSambaTree.length}
-                />
-
-                {/* Tree Viewer */}
-                <div
-                  onScroll={() => {
-                    if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current);
-                    setHoveredFolder(null);
-                  }}
-                  className="bg-slate-950 p-3 rounded-xl border border-slate-800 max-h-[460px] overflow-y-auto space-y-1"
-                >
-                  {filteredSambaTree.length > 0 ? (
-                    filteredSambaTree.map((rootNode) => (
-                      <SambaTreeNodeRow
-                        key={rootNode.id}
-                        node={rootNode}
-                        depth={0}
-                        expandedFolderIds={expandedFolderIds}
-                        selectedNodeId={selectedNode?.id ?? null}
-                        selectedNodeIds={selectedNodeIds}
-                        activeFilterExtension={activeFilterExtension}
-                        treeSearchQuery={treeSearchQuery}
-                        matchingNodeIds={matchingNodeIds}
-                        subtitleAvailabilityMap={subtitleAvailabilityMap}
-                        downloadStates={downloadStates}
-                        isPreviewMode={isPreviewMode}
-                        onSelectNode={setSelectedNode}
-                        onToggleFolder={toggleFolder}
-                        onContextMenu={handleContextMenu}
-                        onFolderMouseEnter={handleFolderMouseEnter}
-                        onFolderMouseMove={handleFolderMouseMove}
-                        onFolderMouseLeave={handleFolderMouseLeave}
-                        onToggleNodeSelection={handleToggleNodeSelection}
-                        onCleanNodePath={handleCleanNodePath}
-                        onTriggerFileDownload={handleTriggerFileDownload}
-                        onOpenSanitizationHistory={() => setIsSanitizationHistoryOpen(true)}
-                        countTotalFilesInFolder={countTotalFilesInFolder}
-                        countTotalFoldersInFolder={countTotalFoldersInFolder}
-                      />
-                    ))
-                  ) : (
-                    <div className="py-8 text-center space-y-2">
-                      <FolderSearch className="w-8 h-8 text-slate-600 mx-auto animate-pulse" />
-                      <p className="text-xs text-slate-400 font-mono font-semibold">
-                        No files or folders matching "{treeSearchQuery}"
-                      </p>
-                      <p className="text-[11px] text-slate-500 max-w-xs mx-auto">
-                        Verify filename spelling or search for extension types (e.g., <code className="text-indigo-300">.mkv</code>, <code className="text-indigo-300">.mp4</code>, <code className="text-indigo-300">Series</code>).
-                      </p>
-                      <button
-                        onClick={() => setTreeSearchQuery('')}
-                        className="px-3 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-mono text-xs font-semibold transition cursor-pointer mt-2 inline-flex items-center gap-1"
-                      >
-                        <X className="w-3.5 h-3.5" />
-                        <span>Clear Filter</span>
-                      </button>
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              {/* Quick Helper / Status Footer */}
-              <div className="mt-4 pt-3 border-t border-slate-800 flex items-center justify-between text-xs text-slate-400">
-                <span className="flex items-center gap-1.5">
-                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
-                  <span>Full read/write permissions active</span>
-                </span>
-                <span className="font-mono text-indigo-400">
-                  {sambaConfig.baseMountPath}
-                </span>
-              </div>
-            </div>
+            <SambaDirectoryTreePanel
+              sambaConfig={sambaConfig}
+              totalSubtitlesFoundCount={totalSubtitlesFoundCount}
+              isPreviewMode={isPreviewMode}
+              onTogglePreviewMode={() => setIsPreviewMode(!isPreviewMode)}
+              breadcrumbSegments={breadcrumbSegments}
+              activeBreadcrumbSegment={activeBreadcrumbSegment}
+              activeBreadcrumbFolderLabel={activeBreadcrumbFolderLabel}
+              currentFolderConfiguredDepth={currentFolderConfiguredDepth}
+              currentDepthLimit={currentDepthLimit}
+              isSyncing={isSyncing}
+              isQuickSyncing={isQuickSyncing}
+              onBreadcrumbClick={handleBreadcrumbClick}
+              onUpdateFolderDepth={handleUpdateFolderDepth}
+              onSyncActiveBreadcrumbFolder={handleSyncActiveBreadcrumbFolder}
+              selectedNodeIds={selectedNodeIds}
+              isBulkEnriching={isBulkEnriching}
+              isBulkDownloading={isBulkDownloading}
+              onSelectAllNodes={handleSelectAllNodes}
+              onClearSelection={handleClearSelection}
+              onBulkMetadataEnrichment={handleBulkMetadataEnrichment}
+              onBulkDownloadArtifacts={handleBulkDownloadArtifacts}
+              onBulkAddToLibrary={handleBulkAddToLibrary}
+              onOpenMoveModal={() => setIsMoveModalOpen(true)}
+              onBulkDelete={handleBulkDelete}
+              treeSearchQuery={treeSearchQuery}
+              onChangeTreeSearchQuery={setTreeSearchQuery}
+              sortField={sortField}
+              sortOrder={sortOrder}
+              onChangeSort={(f, o) => {
+                setSortField(f);
+                setSortOrder(o);
+              }}
+              foldersFirst={foldersFirst}
+              onToggleFoldersFirst={() => setFoldersFirst(!foldersFirst)}
+              treeMatchCount={treeMatchCount}
+              filteredSambaTree={filteredSambaTree}
+              expandedFolderIds={expandedFolderIds}
+              selectedNodeId={selectedNode?.id ?? null}
+              activeFilterExtension={activeFilterExtension}
+              matchingNodeIds={matchingNodeIds}
+              subtitleAvailabilityMap={subtitleAvailabilityMap}
+              downloadStates={downloadStates}
+              onSelectNode={setSelectedNode}
+              onToggleFolder={toggleFolder}
+              onContextMenu={handleContextMenu}
+              onFolderMouseEnter={handleFolderMouseEnter}
+              onFolderMouseMove={handleFolderMouseMove}
+              onFolderMouseLeave={handleFolderMouseLeave}
+              onTreeScroll={() => {
+                if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current);
+                setHoveredFolder(null);
+              }}
+              onToggleNodeSelection={handleToggleNodeSelection}
+              onCleanNodePath={handleCleanNodePath}
+              onTriggerFileDownload={handleTriggerFileDownload}
+              onOpenSanitizationHistory={() => setIsSanitizationHistoryOpen(true)}
+              countTotalFilesInFolder={countTotalFilesInFolder}
+              countTotalFoldersInFolder={countTotalFoldersInFolder}
+            />
 
             {/* Right: Selected Node Details & Console Logs */}
             <div className="lg:col-span-5 space-y-6">
@@ -1811,187 +1524,73 @@ export const SambaExplorer: React.FC<SambaExplorerProps> = ({
         </>
       )}
 
-      {/* Batch Renamer Modal (lazy-mounted only when open) */}
-      {isBatchRenamerOpen && (
-        <ErrorBoundary tabName="Batch Renamer">
-          <Suspense fallback={null}>
-            <BatchRenamerModal
-              isOpen={isBatchRenamerOpen}
-              onClose={() => setIsBatchRenamerOpen(false)}
-              nodes={sambaTree}
-              onApplyRename={(renamedMap) => {
-                const updateTreeNames = (nodes: SambaShareNode[]): SambaShareNode[] => {
-                  return nodes.map((n) => {
-                    const newName = renamedMap[n.id];
-                    return {
-                      ...n,
-                      name: newName || n.name,
-                      children: n.children ? updateTreeNames(n.children) : undefined,
-                    };
-                  });
-                };
-                setSambaTree(updateTreeNames(sambaTree));
-              }}
-            />
-          </Suspense>
-        </ErrorBoundary>
-      )}
-
-      {isPreviewMode && hoveredFolder && (
-        <SambaFolderPreviewCard
-          node={hoveredFolder.node}
-          x={hoveredFolder.x}
-          y={hoveredFolder.y}
-          previewFiles={getFolderPreviewFiles(hoveredFolder.node)}
-          totalFiles={countTotalFilesInFolder(hoveredFolder.node)}
-        />
-      )}
-
-      {contextMenu.visible && contextMenu.node && (
-        <SambaNodeContextMenu
-          node={contextMenu.node}
-          x={contextMenu.x}
-          y={contextMenu.y}
-          subtitleCount={
-            (subtitleAvailabilityMap.get(contextMenu.node.id) ||
-              subtitleAvailabilityMap.get(contextMenu.node.path))?.count || 0
-          }
-          onDeepRefresh={(node) => handleDeepRefreshSingleSeries(node)}
-          onToggleFlagMissing={(node) => handleToggleFlagMetadataMissing(node)}
-          onQuickRename={(node) => handleOpenQuickRename(node)}
-          onCopyPath={(node) => handleCopyPath(node)}
-          onInspect={(node) => {
-            setSelectedNode(node);
-            if (node.matchedMedia) {
-              onOpenDetails(node.matchedMedia);
-            }
-            setContextMenu({ visible: false, x: 0, y: 0, node: null });
-          }}
-        />
-      )}
-
-      <SambaQuickRenameModal
-        isOpen={Boolean(isRenameModalOpen && renamingNode)}
-        currentLocation={renamingNode ? getMountPath(renamingNode.path) : ''}
-        inputValue={renameInputVal}
-        onChangeInput={setRenameInputVal}
-        isSubmitting={isRenameSubmitting}
-        feedback={renameFeedback}
-        onClose={() => setIsRenameModalOpen(false)}
-        onConfirm={handleExecuteQuickRename}
-      />
-
-      {/* Floating Toast Notification */}
-      {copyToast && (
-        <div className="fixed bottom-6 right-6 z-50 bg-slate-900/95 border border-indigo-500/50 text-indigo-200 px-4 py-2.5 rounded-xl shadow-2xl text-xs font-mono flex items-center gap-2 animate-in fade-in slide-in-from-bottom-2">
-          <Check className="w-4 h-4 text-emerald-400" />
-          <span>{copyToast}</span>
-        </div>
-      )}
-
-      {deepRefreshToast && (
-        <div className="fixed bottom-6 right-6 z-50 bg-purple-950/95 border border-purple-500/60 text-purple-100 px-4 py-3 rounded-xl shadow-2xl text-xs font-mono flex items-center gap-2.5 animate-in fade-in slide-in-from-bottom-2">
-          <Sparkles className="w-4 h-4 text-purple-300" />
-          <span>{deepRefreshToast}</span>
-        </div>
-      )}
-
-      {/* Scan Statistics Overlay */}
-      {showStatsOverlay && statsData && (
-        <ErrorBoundary tabName="Scan Statistics">
-          <Suspense fallback={null}>
-            <ScanResultsOverlay
-              isOpen={showStatsOverlay}
-              onClose={() => setShowStatsOverlay(false)}
-              stats={statsData}
-            />
-          </Suspense>
-        </ErrorBoundary>
-      )}
-
-      <SambaBulkMoveModal
-        isOpen={isMoveModalOpen}
-        selectedCount={selectedNodeIds.size}
+      <SambaExplorerModals
+        sambaConfig={sambaConfig}
+        sambaTree={sambaTree}
+        normalizedSambaTree={normalizedSambaTree}
+        setSambaTree={setSambaTree}
+        isBatchRenamerOpen={isBatchRenamerOpen}
+        onCloseBatchRenamer={() => setIsBatchRenamerOpen(false)}
+        isPreviewMode={isPreviewMode}
+        hoveredFolder={hoveredFolder}
+        contextMenu={contextMenu}
+        onCloseContextMenu={() => setContextMenu({ visible: false, x: 0, y: 0, node: null })}
+        subtitleAvailabilityMap={subtitleAvailabilityMap}
+        onDeepRefreshSingleSeries={handleDeepRefreshSingleSeries}
+        onToggleFlagMetadataMissing={handleToggleFlagMetadataMissing}
+        onOpenQuickRename={handleOpenQuickRename}
+        onCopyPath={handleCopyPath}
+        onSelectNode={setSelectedNode}
+        onOpenDetails={onOpenDetails}
+        isRenameModalOpen={isRenameModalOpen}
+        renamingNode={renamingNode}
+        getMountPath={getMountPath}
+        renameInputVal={renameInputVal}
+        onChangeRenameInput={setRenameInputVal}
+        isRenameSubmitting={isRenameSubmitting}
+        renameFeedback={renameFeedback}
+        onCloseRenameModal={() => setIsRenameModalOpen(false)}
+        onExecuteQuickRename={handleExecuteQuickRename}
+        copyToast={copyToast}
+        deepRefreshToast={deepRefreshToast}
+        showStatsOverlay={showStatsOverlay}
+        statsData={statsData}
+        onCloseStatsOverlay={() => setShowStatsOverlay(false)}
+        isMoveModalOpen={isMoveModalOpen}
         selectedNodeIds={selectedNodeIds}
-        tree={normalizedSambaTree}
-        targetFolder={targetMoveFolder}
-        onSelectTarget={setTargetMoveFolder}
-        onClose={() => setIsMoveModalOpen(false)}
-        onConfirm={handleConfirmBulkMove}
-      />
-
-      {/* Sanitization History Panel */}
-      {isSanitizationHistoryOpen && (
-        <ErrorBoundary tabName="Sanitization History">
-          <Suspense fallback={null}>
-            <SanitizationHistoryPanel
-              isOpen={isSanitizationHistoryOpen}
-              onClose={() => setIsSanitizationHistoryOpen(false)}
-              sambaTree={sambaTree}
-            />
-          </Suspense>
-        </ErrorBoundary>
-      )}
-
-      {/* Unified Path Diagnostics Hub Modal */}
-      {(() => {
-        const activePathDiagTab: PathDiagnosticsTab | null = isDebugResolutionOpen
-          ? 'debug'
-          : isVerboseResolutionOpen
-          ? 'verbose'
-          : isIntegrityModalOpen
-          ? 'integrity'
-          : isPathInspectorOpen
-          ? 'json'
-          : null;
-        if (!activePathDiagTab) return null;
-        const shareFallback = `/Volumes/${sambaConfig.share || 'media'}`;
-        return (
-          <ErrorBoundary tabName="Path Diagnostics">
-            <Suspense fallback={null}>
-              <PathDiagnosticsHubModal
-                isOpen
-                initialTab={activePathDiagTab}
-                onClose={() => {
-                  setIsPathInspectorOpen(false);
-                  setIsIntegrityModalOpen(false);
-                  setIsVerboseResolutionOpen(false);
-                  setIsDebugResolutionOpen(false);
-                }}
-                initialPath={
-                  activePathDiagTab === 'debug'
-                    ? debugSelectedPath || customScanPath || shareFallback
-                    : verboseSelectedPath || customScanPath || shareFallback
-                }
-                defaultShare={sambaConfig.share || 'media'}
-                sambaTree={sambaTree}
-                sambaConfig={sambaConfig}
-                setSambaTree={setSambaTree}
-              />
-            </Suspense>
-          </ErrorBoundary>
-        );
-      })()}
-
-      <ConfirmDialog
-        isOpen={isBulkDeleteConfirmOpen}
-        title="Remove Selected Items"
-        message={`Are you sure you want to remove ${selectedNodeIds.size} selected item(s) from the Samba share view?`}
-        confirmLabel="Remove Items"
-        variant="danger"
-        onConfirm={handleConfirmBulkDelete}
-        onCancel={() => setIsBulkDeleteConfirmOpen(false)}
-      />
-
-      <ConfirmDialog
-        isOpen={isGenerateLibraryConfirmOpen}
-        title="Populate Sample Media Files"
-        message="This will create more than 2,500 placeholder folders and sample files inside your configured share folder. Continue only if you want test files written there."
-        confirmLabel="Write Sample Files"
-        variant="danger"
-        isBusy={isGeneratingLibrary}
-        onConfirm={handleGenerateLargeSampleLibrary}
-        onCancel={() => setIsGenerateLibraryConfirmOpen(false)}
+        targetMoveFolder={targetMoveFolder}
+        onSelectTargetMoveFolder={setTargetMoveFolder}
+        onCloseMoveModal={() => setIsMoveModalOpen(false)}
+        onConfirmBulkMove={handleConfirmBulkMove}
+        isSanitizationHistoryOpen={isSanitizationHistoryOpen}
+        onCloseSanitizationHistory={() => setIsSanitizationHistoryOpen(false)}
+        activePathDiagTab={
+          (isDebugResolutionOpen
+            ? 'debug'
+            : isVerboseResolutionOpen
+            ? 'verbose'
+            : isIntegrityModalOpen
+            ? 'integrity'
+            : isPathInspectorOpen
+            ? 'json'
+            : null) as PathDiagnosticsTab | null
+        }
+        onClosePathDiagnostics={() => {
+          setIsPathInspectorOpen(false);
+          setIsIntegrityModalOpen(false);
+          setIsVerboseResolutionOpen(false);
+          setIsDebugResolutionOpen(false);
+        }}
+        debugSelectedPath={debugSelectedPath}
+        verboseSelectedPath={verboseSelectedPath}
+        customScanPath={customScanPath}
+        isBulkDeleteConfirmOpen={isBulkDeleteConfirmOpen}
+        onConfirmBulkDelete={handleConfirmBulkDelete}
+        onCancelBulkDelete={() => setIsBulkDeleteConfirmOpen(false)}
+        isGenerateLibraryConfirmOpen={isGenerateLibraryConfirmOpen}
+        isGeneratingLibrary={isGeneratingLibrary}
+        onConfirmGenerateLibrary={handleGenerateLargeSampleLibrary}
+        onCancelGenerateLibrary={() => setIsGenerateLibraryConfirmOpen(false)}
       />
     </div>
   );

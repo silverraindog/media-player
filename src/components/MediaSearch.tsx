@@ -1,20 +1,11 @@
-import React, { useState, useMemo, useRef, useEffect, useCallback, Suspense, lazy } from 'react';
+import React, { useState, useMemo, useRef, useEffect, useCallback } from 'react';
 import { buildLocalPosterDataUri } from '../utils/artworkFallback';
 import { useReducedMotion } from 'motion/react';
-import {
-  AlertTriangle,
-  RefreshCw,
-  X,
-} from 'lucide-react';
 import { MediaMetadata, MediaType, MediaCollection, SambaConfig, EpisodeMetadata, TrackMetadata, MediaSortOption, SambaShareNode } from '../types';
 import { logger } from '../utils/loggerService';
 import { listMountedVolumes } from '../utils/tauriBridge';
 import { globalSearchIndexer, SmartSearchSuggestion, IndexerTelemetry } from '../utils/globalSearchIndexer';
-import { resolveMediaWithFallback } from '../utils/clientMediaResolver';
-import { categorizeMediaWithRetry } from '../utils/metadataCategorizer';
 import { isMediaUncategorized } from '../utils/mediaExtractor';
-import { createRafBatcher } from '../utils/rafBatcher';
-import { metadataSearchWorkerClient } from '../services/metadataSearchWorkerClient';
 import { buildUnifiedCollections } from '../utils/collections';
 import { VirtualizedMediaGrid } from './VirtualizedMediaGrid';
 import { RecentlyAddedShelf } from './media/RecentlyAddedShelf';
@@ -26,26 +17,16 @@ import { MediaSearchEmptyState } from './media/MediaSearchEmptyState';
 import { MediaSearchHeroBanner } from './media/MediaSearchHeroBanner';
 import { MediaTypeFilterToolbar } from './media/MediaTypeFilterToolbar';
 import { MediaCollectionsGridPanel } from './media/MediaCollectionsGridPanel';
+import { MediaSearchRetryBanner } from './media/MediaSearchRetryBanner';
+import { MediaSearchModals } from './media/MediaSearchModals';
+import { useMediaBatchCategorize, type MediaRetryBannerState } from './media/useMediaBatchCategorize';
 import {
   getGenreIcon,
   computeGenreAffinitySummary,
   buildMediaAffinityMap,
 } from '../utils/mediaAffinity';
 import { logFullFileDiagnostics } from '../utils/fileImportDiagnostics';
-const GenreAffinityModal = lazy(() =>
-  import('./media/GenreAffinityModal').then((m) => ({ default: m.GenreAffinityModal }))
-);
-const FranchiseCollectionModal = lazy(() =>
-  import('./media/FranchiseCollectionModal').then((m) => ({ default: m.FranchiseCollectionModal }))
-);
 import { mainThreadProfiler } from '../utils/performanceProfiler';
-
-const WebSearchCategorizerModal = lazy(() =>
-  import('./WebSearchCategorizerModal').then((m) => ({ default: m.WebSearchCategorizerModal }))
-);
-const BulkSubtitlesModal = lazy(() =>
-  import('./BulkSubtitlesModal').then((m) => ({ default: m.BulkSubtitlesModal }))
-);
 
 interface MediaSearchProps {
   mediaLibrary: MediaMetadata[];
@@ -255,13 +236,7 @@ export const MediaSearch: React.FC<MediaSearchProps> = React.memo(({
   const [isBulkSubtitlesModalOpen, setIsBulkSubtitlesModalOpen] = useState(false);
   const [categorizerInitialQuery, setCategorizerInitialQuery] = useState('');
   const [categorizerInitialType, setCategorizerInitialType] = useState<MediaType | 'all'>('all');
-  const [isBatchCategorizing, setIsBatchCategorizing] = useState(false);
-  const [batchCategorizeSuccess, setBatchCategorizeSuccess] = useState<string | null>(null);
-  const [retryBanner, setRetryBanner] = useState<{
-    message: string;
-    source: 'recent' | 'watchlist' | 'history' | 'batch' | 'uncategorized';
-    retryAction: () => void;
-  } | null>(null);
+  const [retryBanner, setRetryBanner] = useState<MediaRetryBannerState | null>(null);
 
   // Watched / Unwatched persistent history check & Genre Affinity
   const [watchedItemsMap, setWatchedItemsMap] = useState<Record<string, { isCompleted: boolean; progress: number }>>({});
@@ -1210,245 +1185,18 @@ export const MediaSearch: React.FC<MediaSearchProps> = React.memo(({
     [onOpenManualMatch]
   );
 
-  const handleBatchCategorizeAll = async () => {
-    if (isBatchCategorizing) return;
-    setIsBatchCategorizing(true);
-    setBatchCategorizeSuccess(null);
-
-    const batchFlusher = createRafBatcher<MediaMetadata>(
-      (chunk) => {
-        React.startTransition(() => {
-          if (onImportMediaBatch) {
-            onImportMediaBatch(chunk);
-          } else if (onSaveCategorizedMedia) {
-            chunk.forEach((item) => onSaveCategorizedMedia(item));
-          }
-        });
-      },
-      { maxPerFrame: 40, minIntervalMs: 120 }
-    );
-
-    try {
-      const libraryToCategorize = mediaLibrary;
-      if (libraryToCategorize.length === 0) {
-        setIsBatchCategorizing(false);
-        return;
-      }
-
-      const titles = libraryToCategorize.map((m) => ({ title: m.title, type: m.type }));
-
-      // Attempt Batch API
-      const res = await fetch('/api/metadata/batch-categorize', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ items: titles }),
-      });
-
-      const contentType = res.headers.get('content-type') || '';
-
-      // If we got HTML (SPA fallback), we must engage individual sequential resolution fallback
-      if (contentType.includes('text/html') || !res.ok) {
-        console.warn('[MediaSearch] Batch API failed or returned HTML. Engaging individual resolution fallback.');
-        let successCount = 0;
-
-        // Loop through and resolve one by one with the resilient knowledge engine
-        for (const item of mediaLibrary) {
-          try {
-            const resolved = await resolveMediaWithFallback(item.title, item.type, item.year);
-            if (resolved) {
-              batchFlusher.push({
-                ...item,
-                ...resolved,
-                id: item.id,
-                title: item.title,
-                status: 'categorized',
-              });
-              successCount++;
-            }
-          } catch (itemErr) {
-            console.warn(`Failed to resolve ${item.title} during fallback:`, itemErr);
-          }
-          await new Promise((r) => setTimeout(r, 20));
-        }
-        batchFlusher.flushNow();
-
-        setBatchCategorizeSuccess(`Resilient Fallback: Categorized ${successCount} items!`);
-        setTimeout(() => setBatchCategorizeSuccess(null), 4000);
-        return;
-      }
-
-      const data = await res.json();
-      if (data.success && Array.isArray(data.results)) {
-        // Offload title matching to Web Worker when available, falling back to O(1) Map lookup
-        const mediaById = new Map<string, MediaMetadata>();
-        for (let i = 0; i < mediaLibrary.length; i++) {
-          mediaById.set(mediaLibrary[i].id, mediaLibrary[i]);
-        }
-
-        const workerMatched = await metadataSearchWorkerClient.matchBatchResults(mediaLibrary, data.results);
-        if (workerMatched !== null) {
-          for (let i = 0; i < workerMatched.length; i++) {
-            const { id, resultIndex } = workerMatched[i];
-            const match = mediaById.get(id);
-            const resItem = data.results[resultIndex];
-            if (match && resItem) {
-              batchFlusher.push({
-                ...match,
-                genres: Array.from(new Set([...(match.genres || []), ...(resItem.genres || [])])),
-                year: resItem.year || match.year,
-                rating: resItem.rating || match.rating,
-                overview: resItem.overview || match.overview,
-                posterUrl: resItem.posterUrl || match.posterUrl,
-                status: 'categorized',
-              });
-            }
-          }
-        } else {
-          const mediaByTitleLower = new Map<string, MediaMetadata>();
-          for (let i = 0; i < mediaLibrary.length; i++) {
-            const m = mediaLibrary[i];
-            const key = (m.title || '').toLowerCase();
-            if (key && !mediaByTitleLower.has(key)) {
-              mediaByTitleLower.set(key, m);
-            }
-          }
-
-          for (let i = 0; i < data.results.length; i++) {
-            const resItem = data.results[i];
-            const matchKey = (resItem.originalInput || resItem.title || '').toLowerCase();
-            const match = mediaByTitleLower.get(matchKey);
-            if (match) {
-              batchFlusher.push({
-                ...match,
-                genres: Array.from(new Set([...(match.genres || []), ...(resItem.genres || [])])),
-                year: resItem.year || match.year,
-                rating: resItem.rating || match.rating,
-                overview: resItem.overview || match.overview,
-                posterUrl: resItem.posterUrl || match.posterUrl,
-                status: 'categorized',
-              });
-            }
-          }
-        }
-
-        batchFlusher.flushNow();
-        setBatchCategorizeSuccess(`Auto-categorized ${data.results.length} titles via web database!`);
-        setTimeout(() => setBatchCategorizeSuccess(null), 4000);
-      }
-    } catch (err) {
-      console.error('Batch categorize error:', err);
-      // Final attempt: fallback to local resolver if everything else fails
-      let successCount = 0;
-
-      for (const item of mediaLibrary) {
-        try {
-          const resolved = await resolveMediaWithFallback(item.title, item.type, item.year);
-          if (resolved) {
-            batchFlusher.push({
-              ...item,
-              ...resolved,
-              id: item.id,
-              title: item.title,
-              status: 'categorized',
-            });
-            successCount++;
-          }
-        } catch (itemErr) {
-          console.warn(`Failed to resolve ${item.title} during hard catch fallback:`, itemErr);
-        }
-        await new Promise((r) => setTimeout(r, 20));
-      }
-      batchFlusher.flushNow();
-      setBatchCategorizeSuccess(`Local Fallback: Categorized ${successCount} items!`);
-      setTimeout(() => setBatchCategorizeSuccess(null), 4000);
-      if (successCount === 0 && mediaLibrary.length > 0) {
-        setRetryBanner({
-          source: 'batch',
-          message: 'Batch metadata categorization could not reach web providers.',
-          retryAction: () => {
-            void handleBatchCategorizeAll();
-          },
-        });
-      }
-    } finally {
-      batchFlusher.cancel();
-      setIsBatchCategorizing(false);
-    }
-  };
-
-  const [isCategorizingUncategorized, setIsCategorizingUncategorized] = useState(false);
-
-  const handleCategorizeUncategorized = async () => {
-    if (isCategorizingUncategorized) return;
-    const uncategorizedItems = mediaLibrary.filter(isMediaUncategorized);
-
-    if (uncategorizedItems.length === 0) {
-      setBatchCategorizeSuccess('All library items are already categorized!');
-      setTimeout(() => setBatchCategorizeSuccess(null), 3000);
-      return;
-    }
-
-    setIsCategorizingUncategorized(true);
-    setBatchCategorizeSuccess(null);
-    let successCount = 0;
-    const batchFlusher = createRafBatcher<MediaMetadata>(
-      (chunk) => {
-        React.startTransition(() => {
-          if (onImportMediaBatch) {
-            onImportMediaBatch(chunk);
-          } else if (onSaveCategorizedMedia) {
-            chunk.forEach((m) => onSaveCategorizedMedia(m));
-          }
-        });
-      },
-      { maxPerFrame: 40, minIntervalMs: 120 }
-    );
-
-    try {
-      for (const item of uncategorizedItems) {
-        try {
-          const result = await categorizeMediaWithRetry(
-            item.title,
-            item.type,
-            item.year,
-            { maxRetries: 1, initialDelayMs: 200, timeoutMs: 4000 }
-          );
-          if (result) {
-            batchFlusher.push({
-              ...item,
-              ...result,
-              id: item.id,
-              title: item.title,
-              status: 'categorized',
-            });
-            successCount++;
-          }
-        } catch (itemErr) {
-          console.warn(`[MediaSearch] Failed to categorize "${item.title}":`, itemErr);
-        }
-        // Yield to the event loop between items so the browser repaints and stays responsive
-        await new Promise((r) => setTimeout(r, 20));
-      }
-      batchFlusher.flushNow();
-      setBatchCategorizeSuccess(`Categorized ${successCount} uncategorized items successfully!`);
-      setTimeout(() => setBatchCategorizeSuccess(null), 4000);
-      setRetryBanner((prev) => (prev?.source === 'uncategorized' ? null : prev));
-    } catch (err) {
-      console.error('[MediaSearch] Categorize uncategorized error:', err);
-      setBatchCategorizeSuccess('Categorization finished with some warnings.');
-      setTimeout(() => setBatchCategorizeSuccess(null), 4000);
-      setRetryBanner({
-        source: 'uncategorized',
-        message: 'Categorizing uncategorized items ran into network or provider errors.',
-        retryAction: () => {
-          void handleCategorizeUncategorized();
-        },
-      });
-    } finally {
-      batchFlusher.cancel();
-      setIsCategorizingUncategorized(false);
-    }
-  };
+  const {
+    isBatchCategorizing,
+    isCategorizingUncategorized,
+    batchCategorizeSuccess,
+    handleBatchCategorizeAll,
+    handleCategorizeUncategorized,
+  } = useMediaBatchCategorize({
+    mediaLibrary,
+    onImportMediaBatch,
+    onSaveCategorizedMedia,
+    setRetryBanner,
+  });
 
   const handlePresetClick = (presetQuery: string, type: MediaType) => {
     setSearchQuery(presetQuery);
@@ -1566,26 +1314,31 @@ export const MediaSearch: React.FC<MediaSearchProps> = React.memo(({
         onChange={handleDiagnosticFileInputChange}
       />
 
-      {/* Web Search & Categorizer Modal (lazy-mounted when opened) */}
-      {isCategorizerModalOpen && (
-        <Suspense fallback={null}>
-          <WebSearchCategorizerModal
-            isOpen={isCategorizerModalOpen}
-            onClose={handleCloseCategorizerModal}
-            initialQuery={categorizerInitialQuery}
-            initialType={categorizerInitialType}
-            mediaLibrary={mediaLibrary}
-            sambaTree={sambaTree}
-            onOpenApiDebugger={onOpenApiDebugger}
-            onOpenClassifierModal={onOpenClassifierModal}
-            onImportMediaBatch={onImportMediaBatch}
-            onSaveCategorizedMedia={handleSaveFromCategorizer}
-            onPlayMedia={onPlayMedia}
-            onOpenInNfoStudio={onOpenInNfoStudio}
-            onOpenManualMatch={handleManualMatchFromCategorizer}
-          />
-        </Suspense>
-      )}
+      <MediaSearchModals
+        isCategorizerModalOpen={isCategorizerModalOpen}
+        onCloseCategorizerModal={handleCloseCategorizerModal}
+        categorizerInitialQuery={categorizerInitialQuery}
+        categorizerInitialType={categorizerInitialType}
+        mediaLibrary={mediaLibrary}
+        sambaTree={sambaTree}
+        onOpenApiDebugger={onOpenApiDebugger}
+        onOpenClassifierModal={onOpenClassifierModal}
+        onImportMediaBatch={onImportMediaBatch}
+        onSaveFromCategorizer={handleSaveFromCategorizer}
+        onPlayMedia={onPlayMedia}
+        onOpenInNfoStudio={onOpenInNfoStudio}
+        onManualMatchFromCategorizer={handleManualMatchFromCategorizer}
+        showAffinityBreakdownModal={showAffinityBreakdownModal}
+        onCloseAffinityBreakdownModal={() => setShowAffinityBreakdownModal(false)}
+        topAffinityGenres={topAffinityGenres}
+        totalWatchEventsCount={totalWatchEventsCount}
+        isBulkSubtitlesModalOpen={isBulkSubtitlesModalOpen}
+        onCloseBulkSubtitlesModal={() => setIsBulkSubtitlesModalOpen(false)}
+        watchedItemsMap={watchedItemsMap}
+        selectedUniverseModal={selectedUniverseModal}
+        onCloseUniverseModal={() => setSelectedUniverseModal(null)}
+        onOpenDetails={onOpenDetails}
+      />
 
       <MediaSearchHeroBanner
         isDragging={isDragging}
@@ -1644,35 +1397,11 @@ export const MediaSearch: React.FC<MediaSearchProps> = React.memo(({
       />
 
       {retryBanner && (
-        <div
-          id="media-search-retry-banner"
-          role="alert"
-          className="bg-rose-950/80 border border-rose-500/40 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-rose-100 shadow-lg"
-        >
-          <div className="flex items-center gap-2.5 min-w-0">
-            <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
-            <span className="font-medium truncate">{retryBanner.message}</span>
-          </div>
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => retryBanner.retryAction()}
-              className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-semibold flex items-center gap-1.5 transition cursor-pointer shadow-sm"
-            >
-              <RefreshCw className="w-3.5 h-3.5" />
-              <span>Retry</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setRetryBanner(null)}
-              className="p-1.5 rounded-lg text-rose-300 hover:text-white hover:bg-rose-900/60 transition cursor-pointer"
-              title="Dismiss error"
-              aria-label="Dismiss error"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        </div>
+        <MediaSearchRetryBanner
+          message={retryBanner.message}
+          onRetry={() => retryBanner.retryAction()}
+          onDismiss={() => setRetryBanner(null)}
+        />
       )}
 
       <RecentlyAddedShelf
@@ -1865,40 +1594,7 @@ export const MediaSearch: React.FC<MediaSearchProps> = React.memo(({
         </main>
       </div>
 
-      {showAffinityBreakdownModal && (
-        <Suspense fallback={null}>
-          <GenreAffinityModal
-            isOpen={showAffinityBreakdownModal}
-            topAffinityGenres={topAffinityGenres}
-            totalWatchEventsCount={totalWatchEventsCount}
-            onClose={() => setShowAffinityBreakdownModal(false)}
-          />
-        </Suspense>
-      )}
 
-      {/* Bulk Subtitles Scanner Modal (lazy-mounted when opened) */}
-      {isBulkSubtitlesModalOpen && (
-        <Suspense fallback={null}>
-          <BulkSubtitlesModal
-            isOpen={isBulkSubtitlesModalOpen}
-            onClose={() => setIsBulkSubtitlesModalOpen(false)}
-            mediaLibrary={mediaLibrary}
-            sambaTree={sambaTree}
-            watchedItemsMap={watchedItemsMap}
-          />
-        </Suspense>
-      )}
-
-      {selectedUniverseModal && (
-        <Suspense fallback={null}>
-          <FranchiseCollectionModal
-            collection={selectedUniverseModal}
-            onClose={() => setSelectedUniverseModal(null)}
-            onOpenDetails={onOpenDetails}
-            onPlayMedia={onPlayMedia}
-          />
-        </Suspense>
-      )}
     </div>
   );
 });

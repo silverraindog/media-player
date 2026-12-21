@@ -152,7 +152,9 @@ class MediaScannerWorkerPool {
           this.workers = this.workers.filter((w) => w !== slot);
           try {
             worker.terminate();
-          } catch {}
+          } catch (termErr) {
+            console.warn('[MediaScannerWorkerPool] Failed terminating errored worker:', termErr);
+          }
           this.pumpQueue();
         };
 
@@ -212,7 +214,9 @@ class MediaScannerWorkerPool {
     for (const slot of this.workers) {
       try {
         slot.worker.terminate();
-      } catch {}
+      } catch (termErr) {
+        console.warn('[MediaScannerWorkerPool] Failed terminating worker during shutdown:', termErr);
+      }
     }
     this.workers = [];
     for (const pending of this.pendingResolvers.values()) {

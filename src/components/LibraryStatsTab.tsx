@@ -18,6 +18,8 @@ import {
   Layers,
   Sparkles,
   ExternalLink,
+  AlertTriangle,
+  X,
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -502,14 +504,34 @@ export const LibraryStatsTab: React.FC<LibraryStatsTabProps> = React.memo(({
 
       {/* Error state */}
       {error && (
-        <div className="p-4 bg-rose-950/40 border border-rose-800/80 rounded-xl text-rose-300 text-xs flex items-center justify-between">
-          <span>{error}</span>
-          <button
-            onClick={fetchStats}
-            className="px-3 py-1 bg-rose-800/80 hover:bg-rose-700 text-white rounded text-xs"
-          >
-            Retry
-          </button>
+        <div
+          id="library-stats-retry-banner"
+          role="alert"
+          className="bg-rose-950/80 border border-rose-500/40 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-rose-100 shadow-lg"
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+            <span className="font-medium truncate">{error}</span>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={fetchStats}
+              className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-semibold flex items-center gap-1.5 transition cursor-pointer shadow-sm"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>Retry</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setError(null)}
+              className="p-1.5 rounded-lg text-rose-300 hover:text-white hover:bg-rose-900/60 transition cursor-pointer"
+              title="Dismiss error"
+              aria-label="Dismiss error"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
         </div>
       )}
 

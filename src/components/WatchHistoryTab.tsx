@@ -40,6 +40,7 @@ export const WatchHistoryTab: React.FC<WatchHistoryTabProps> = ({ onOpenDetails 
 
   const [isClearConfirmOpen, setIsClearConfirmOpen] = useState(false);
   const [importNotice, setImportNotice] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+  const [historyError, setHistoryError] = useState<string | null>(null);
 
   const handleExportProgress = () => {
     const payload = {
@@ -106,31 +107,42 @@ export const WatchHistoryTab: React.FC<WatchHistoryTabProps> = ({ onOpenDetails 
 
   const fetchHistory = async () => {
     setLoading(true);
+    setHistoryError(null);
     try {
       const [histRes, statsRes] = await Promise.all([
         fetch('/api/db/history?limit=200'),
         fetch('/api/db/history/stats'),
       ]);
-      
+
+      if (!histRes.ok || !statsRes.ok) {
+        setHistoryError('Failed to load watch history from the local database.');
+        return;
+      }
+
       const histContentType = histRes.headers.get('content-type') || '';
       const statsContentType = statsRes.headers.get('content-type') || '';
-      
+
       if (histContentType.includes('application/json') && statsContentType.includes('application/json')) {
         const histData = await histRes.json();
         const statsData = await statsRes.json();
         if (histData.success) {
           setHistoryItems(histData.history || []);
+        } else {
+          setHistoryError(histData.error || histData.message || 'Watch history query failed.');
         }
         if (statsData.success) {
           setHistoryStats(statsData.stats || null);
+        } else if (histData.success) {
+          setHistoryError(statsData.error || statsData.message || 'Watch history stats query failed.');
         }
       } else {
         console.warn('[WatchHistoryTab] API returned non-JSON response. This usually happens in Desktop/Tauri environments when backend routes are unreachable.');
-        // If we got HTML, it means the backend is failing. We stay with empty items but log it.
         setHistoryItems([]);
+        setHistoryError('Watch history backend is unreachable or returned an invalid response.');
       }
-    } catch (err) {
+    } catch (err: any) {
       console.error('Failed to load watch history:', err);
+      setHistoryError(err?.message || 'Failed to load watch history from the local database.');
     } finally {
       setLoading(false);
     }
@@ -144,13 +156,16 @@ export const WatchHistoryTab: React.FC<WatchHistoryTabProps> = ({ onOpenDetails 
     e.stopPropagation();
     try {
       const res = await fetch(`/api/db/history/${encodeURIComponent(id)}`, { method: 'DELETE' });
-      const data = await res.json();
-      if (data.success) {
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.success) {
         setHistoryItems((prev) => prev.filter((item) => item.id !== id));
         fetchHistory();
+      } else {
+        setHistoryError(data?.error || 'Failed to remove item from watch history.');
       }
-    } catch (err) {
+    } catch (err: any) {
       console.error('Failed to delete history item:', err);
+      setHistoryError(err?.message || 'Failed to remove item from watch history.');
     }
   };
 
@@ -162,8 +177,8 @@ export const WatchHistoryTab: React.FC<WatchHistoryTabProps> = ({ onOpenDetails 
     setIsClearing(true);
     try {
       const res = await fetch('/api/db/history', { method: 'DELETE' });
-      const data = await res.json();
-      if (data.success) {
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.success) {
         setHistoryItems([]);
         setHistoryStats({
           totalWatched: 0,
@@ -174,10 +189,14 @@ export const WatchHistoryTab: React.FC<WatchHistoryTabProps> = ({ onOpenDetails 
           totalSecondsWatched: 0,
           totalHoursWatched: 0,
         });
+        setHistoryError(null);
+      } else {
+        setHistoryError(data?.error || 'Failed to clear watch history.');
       }
       setIsClearConfirmOpen(false);
-    } catch (err) {
+    } catch (err: any) {
       console.error('Failed to clear watch history:', err);
+      setHistoryError(err?.message || 'Failed to clear watch history.');
     } finally {
       setIsClearing(false);
     }
@@ -197,6 +216,39 @@ export const WatchHistoryTab: React.FC<WatchHistoryTabProps> = ({ onOpenDetails 
 
   return (
     <div className="flex-1 bg-slate-950 p-6 md:p-8 space-y-8 overflow-y-auto">
+      {historyError && (
+        <div
+          id="watch-history-retry-banner"
+          role="alert"
+          className="bg-rose-950/80 border border-rose-500/40 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-rose-100 shadow-lg"
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+            <span className="font-medium truncate">{historyError}</span>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                void fetchHistory();
+              }}
+              className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-semibold flex items-center gap-1.5 transition cursor-pointer shadow-sm"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>Retry</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setHistoryError(null)}
+              className="p-1.5 rounded-lg text-rose-300 hover:text-white hover:bg-rose-900/60 transition cursor-pointer"
+              title="Dismiss error"
+              aria-label="Dismiss error"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
       {importNotice && (
         <div
           role={importNotice.type === 'error' ? 'alert' : 'status'}

@@ -44,7 +44,9 @@ export async function apiCall<T>(endpoint: string, options: any = {}): Promise<T
       if (endpoint.includes('?')) {
         try {
           typeParam = new URL(endpoint, 'http://localhost').searchParams.get('type') || '';
-        } catch {}
+        } catch (err) {
+          console.warn('[apiCall] Failed parsing query params for endpoint:', endpoint, err);
+        }
       }
       if (endpoint.includes('/movies') || typeParam.toLowerCase() === 'movie' || typeParam.toLowerCase() === 'movies') {
         const items = await invoke<any[]>('get_movies').catch(() => []);
@@ -95,7 +97,9 @@ export async function apiCall<T>(endpoint: string, options: any = {}): Promise<T
       if (stateJson) {
         try {
           return { success: true, hasSavedState: true, state: JSON.parse(stateJson) } as any;
-        } catch {}
+        } catch (err) {
+          console.warn('[apiCall] Failed parsing Tauri vault state JSON:', err);
+        }
       }
       // Check localStorage fallback
       try {
@@ -103,7 +107,9 @@ export async function apiCall<T>(endpoint: string, options: any = {}): Promise<T
         if (local) {
           return { success: true, hasSavedState: true, state: JSON.parse(local) } as any;
         }
-      } catch {}
+      } catch (err) {
+        console.warn('[apiCall] Failed reading localStorage vault state fallback:', err);
+      }
       return { success: false, hasSavedState: false, state: null } as any;
     }
     if (endpoint === '/api/vault/state' && (options.method === 'POST' || options.method === 'PATCH')) {
@@ -124,13 +130,17 @@ export async function apiCall<T>(endpoint: string, options: any = {}): Promise<T
         try {
           const local = localStorage.getItem('sambavault_persistent_vault_state');
           if (local) existingState = JSON.parse(local);
-        } catch {}
+        } catch (err) {
+          console.warn('[apiCall] Failed reading existing localStorage vault state for patch:', err);
+        }
         if (!existingState) {
           const diskJson = await invoke<string | null>('get_vault_state').catch(() => null);
           if (diskJson) {
             try {
               existingState = JSON.parse(diskJson);
-            } catch {}
+            } catch (err) {
+              console.warn('[apiCall] Failed parsing existing Tauri vault state for patch:', err);
+            }
           }
         }
         stateToPersist = applyVaultStatePatch(existingState, incomingObj);
@@ -143,7 +153,9 @@ export async function apiCall<T>(endpoint: string, options: any = {}): Promise<T
           : JSON.stringify(options.body);
       try {
         localStorage.setItem('sambavault_persistent_vault_state', bodyStr);
-      } catch {}
+      } catch (err) {
+        console.warn('[apiCall] Failed writing vault state to localStorage:', err);
+      }
       await invoke('save_vault_state', { stateJson: bodyStr }).catch((err) => {
         console.warn('[apiCall] save_vault_state Tauri IPC error:', err);
       });
@@ -159,7 +171,9 @@ export async function apiCall<T>(endpoint: string, options: any = {}): Promise<T
       await invoke('save_vault_state', { stateJson: JSON.stringify({ mediaLibrary: [], sambaTree: [] }) }).catch(() => {});
       try {
         localStorage.removeItem('sambavault_persistent_vault_state');
-      } catch {}
+      } catch (err) {
+        console.warn('[apiCall] Failed clearing localStorage vault state on reset:', err);
+      }
       return { success: true } as any;
     }
     if (endpoint === '/api/metadata/generate-synopsis') {
@@ -186,7 +200,11 @@ export async function apiCall<T>(endpoint: string, options: any = {}): Promise<T
     // If backend fetch failed, use localDbFallback
     let bodyObj: any = null;
     if (options.body && typeof options.body === 'string') {
-      try { bodyObj = JSON.parse(options.body); } catch {}
+      try {
+        bodyObj = JSON.parse(options.body);
+      } catch (parseErr) {
+        console.warn('[apiCall] Failed parsing request body JSON for fallback:', parseErr);
+      }
     }
     const { localDbFallback } = await import('../utils/localDatabaseFallback');
     const fallbackResponse = localDbFallback.handleDbRequestFallback(
@@ -195,8 +213,14 @@ export async function apiCall<T>(endpoint: string, options: any = {}): Promise<T
       bodyObj
     );
     if (fallbackResponse) {
-      return fallbackResponse.json();
+      const payload = await fallbackResponse.json();
+      if (!fallbackResponse.ok) {
+        console.warn(`[apiCall] Offline fallback returned HTTP ${fallbackResponse.status} for ${endpoint}:`, payload?.error || err);
+        throw new Error(payload?.error || `Backend server unreachable (HTTP ${fallbackResponse.status})`);
+      }
+      return payload;
     }
+    console.warn(`[apiCall] Request failed with no offline fallback for ${endpoint}:`, err);
     throw err;
   }
 }

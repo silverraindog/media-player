@@ -1,33 +1,7 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback, Suspense, lazy } from 'react';
-import {
-  X,
-  Play,
-  Pause,
-  Volume2,
-  VolumeX,
-  Maximize2,
-  RotateCcw,
-  RotateCw,
-  Film,
-  Music,
-  Tv,
-  List,
-  AlertTriangle,
-  RefreshCw,
-  ExternalLink,
-  Sliders,
-  CheckCircle,
-  Radio,
-  Cpu,
-  Zap,
-  Activity,
-  Network,
-  Check,
-  Eye,
-} from 'lucide-react';
+import { RefreshCw } from 'lucide-react';
 import {
   MediaMetadata,
-  MediaType,
   EpisodeMetadata,
   TrackMetadata,
   SambaConfig,
@@ -41,6 +15,10 @@ import { transcodeService, TranscodeStatusInfo, MediaInfo } from '../services/Tr
 import { resolveBackendUrl } from '../lib/api';
 import { cleanupTranscodedFile } from '../utils/tauriBridge';
 import { ErrorBoundary } from './ErrorBoundary';
+import { MediaPlayerHeader } from './player/MediaPlayerHeader';
+import { MediaPlayerErrorBanner } from './player/MediaPlayerErrorBanner';
+import { MediaPlayerPlaylistSidebar } from './player/MediaPlayerPlaylistSidebar';
+import { MediaPlayerFooter } from './player/MediaPlayerFooter';
 const MediaPlayerDiagnosticOverlay = lazy(() =>
   import('./player/MediaPlayerDiagnosticOverlay').then((m) => ({ default: m.MediaPlayerDiagnosticOverlay }))
 );
@@ -1257,166 +1235,49 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
         className="relative w-full max-w-6xl max-h-[92vh] flex flex-col bg-slate-950 border border-slate-800 rounded-2xl shadow-2xl overflow-hidden text-slate-100"
       >
         {/* Top Header Bar */}
-        <div className="flex items-center justify-between px-4 py-3 bg-slate-900/90 border-b border-slate-800 backdrop-blur-sm z-10">
-          <div className="flex items-center gap-3 overflow-hidden">
-            <div className="p-2 bg-indigo-600/20 text-indigo-400 rounded-lg shrink-0">
-              {media.type === 'movie' ? <Film className="w-5 h-5" /> : media.type === 'album' ? <Music className="w-5 h-5" /> : <Tv className="w-5 h-5" />}
-            </div>
-            <div className="truncate">
-              <h2 className="text-base font-semibold text-white truncate flex items-center gap-2">
-                {media.title}
-                {media.year ? <span className="text-xs text-slate-400 font-normal">({media.year})</span> : null}
-                {currentEpisode && (
-                  <span className="text-xs px-2 py-0.5 rounded bg-indigo-900/60 text-indigo-300 font-medium">
-                    S{String(currentEpisode.seasonNumber).padStart(2, '0')}E{String(currentEpisode.episodeNumber).padStart(2, '0')}: {currentEpisode.title}
-                  </span>
-                )}
-                {currentTrack && (
-                  <span className="text-xs px-2 py-0.5 rounded bg-emerald-900/60 text-emerald-300 font-medium">
-                    Track {currentTrack.trackNumber}: {currentTrack.title}
-                  </span>
-                )}
-                <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 font-semibold border border-emerald-500/30 flex items-center gap-1">
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                  Direct Play
-                </span>
-              </h2>
-              <div className="text-xs text-slate-400 truncate flex items-center gap-2 font-mono">
-                <span className="text-emerald-400 font-medium">Direct Path:</span>
-                <span className="text-slate-300 truncate">{activeFilePath || media.matchedFilename || 'Media file'}</span>
-              </div>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2 shrink-0">
-            {/* Playlist/Episodes toggle button */}
-            {(media.seasons?.length || media.tracks?.length) ? (
-              <button
-                onClick={() => setShowPlaylistSidebar(!showPlaylistSidebar)}
-                className={`p-2 rounded-lg text-sm flex items-center gap-1.5 transition-colors ${showPlaylistSidebar ? 'bg-indigo-600 text-white' : 'bg-slate-800 hover:bg-slate-700 text-slate-300'}`}
-                title="Toggle episode/track list"
-              >
-                <List className="w-4 h-4" />
-                <span className="hidden sm:inline text-xs font-medium">
-                  {media.type === 'album' ? 'Tracks' : 'Episodes'}
-                </span>
-              </button>
-            ) : null}
-
-            {/* Playback Engine Switcher */}
-            <div className="flex items-center bg-slate-900 border border-slate-700 rounded-lg p-0.5 text-xs">
-              <button
-                onClick={() => {
-                  setPlayerEngine('hls');
-                  setUseMatroskaEngine(false);
-                }}
-                className={`px-2 py-1 rounded font-medium transition-colors ${playerEngine === 'hls' && !useMatroskaEngine ? 'bg-indigo-600 text-white shadow' : 'text-slate-400 hover:text-slate-200'}`}
-                title="HLS On-The-Fly FFmpeg Transcode Engine"
-              >
-                HLS
-              </button>
-              <button
-                onClick={() => {
-                  setPlayerEngine('direct');
-                  setUseMatroskaEngine(false);
-                }}
-                className={`px-2 py-1 rounded font-medium transition-colors ${playerEngine === 'direct' && !useMatroskaEngine ? 'bg-emerald-600 text-white shadow' : 'text-slate-400 hover:text-slate-200'}`}
-                title="Direct / Express Chunk Stream Engine (Zero-stall)"
-              >
-                Direct
-              </button>
-              {isMkv && (
-                <button
-                  onClick={() => {
-                    setUseMatroskaEngine(true);
-                    setPlayerEngine('matroska');
-                  }}
-                  className={`px-2 py-1 rounded font-medium transition-colors ${useMatroskaEngine || playerEngine === 'matroska' ? 'bg-amber-600 text-white shadow' : 'text-slate-400 hover:text-slate-200'}`}
-                  title="Matroska (.MKV) Analyzer Engine"
-                >
-                  MKV
-                </button>
-              )}
-            </div>
-
-            <button
-              onClick={() => setHardwareAccel(!hardwareAccel)}
-              className={`p-2 rounded-lg text-xs font-medium flex items-center gap-1.5 transition-colors ${hardwareAccel ? 'bg-cyan-600/30 text-cyan-300 border border-cyan-500/40' : 'bg-slate-800 text-slate-400 hover:bg-slate-700'}`}
-              title="Toggle Hardware-Accelerated Decoding (GPU / HEVC)"
-            >
-              <Cpu className="w-4 h-4" />
-              <span className="hidden md:inline">HW Accel: {hardwareAccel ? 'ON' : 'OFF'}</span>
-            </button>
-
-            {/* Encoder / Codec Selector Dropdown */}
-            <select
-              value={selectedCodec}
-              onChange={(e) => setSelectedCodec(e.target.value as any)}
-              className="bg-slate-900 border border-cyan-500/40 text-cyan-300 rounded-lg px-2 py-1.5 text-xs font-medium cursor-pointer"
-              title="Select Hardware Acceleration Encoder (H.264, HEVC, AV1)"
-            >
-              <option value="h264">Encoder: H.264</option>
-              <option value="hevc">Encoder: HEVC</option>
-              <option value="av1">Encoder: AV1</option>
-            </select>
-
-            <button
-              onClick={() => {
-                if (showDiagnosticOverlay && diagView === 'network') {
-                  setShowDiagnosticOverlay(false);
-                } else {
-                  setShowDiagnosticOverlay(true);
-                  setDiagView('network');
-                  runNetworkProbe();
-                }
-              }}
-              className={`p-2 rounded-lg text-xs font-medium flex items-center gap-1.5 transition-colors ${showDiagnosticOverlay && diagView === 'network' ? 'bg-cyan-600/30 text-cyan-300 border border-cyan-500/40' : 'bg-slate-800 text-slate-400 hover:bg-slate-700'}`}
-              title="Toggle Network Range Request Monitor (HTTP 206 Content-Range)"
-            >
-              <Network className="w-4 h-4" />
-              <span className="hidden md:inline">Net Monitor</span>
-            </button>
-
-            <button
-              onClick={() => {
-                setShowDiagnosticOverlay(true);
-                setDiagView('videosrc');
-                inspectVideoSrc();
-              }}
-              className={`p-2 rounded-lg text-xs font-medium flex items-center gap-1.5 transition-colors ${showDiagnosticOverlay && diagView === 'videosrc' ? 'bg-amber-600/30 text-amber-300 border border-amber-500/40' : 'bg-slate-800 text-slate-400 hover:bg-slate-700'}`}
-              title="Video Source Monitor: Inspect resolved video tag src scheme (blob vs asset vs http)"
-            >
-              <Eye className="w-4 h-4 text-amber-400" />
-              <span className="hidden md:inline">Video Src Monitor</span>
-            </button>
-
-            <button
-              onClick={() => setShowDiagnosticOverlay(!showDiagnosticOverlay)}
-              className={`p-2 rounded-lg text-xs font-medium flex items-center gap-1.5 transition-colors ${showDiagnosticOverlay ? 'bg-amber-600/30 text-amber-300 border border-amber-500/40' : 'bg-slate-800 text-slate-400 hover:bg-slate-700'}`}
-              title="Toggle Diagnostic Overlay"
-            >
-              <Activity className="w-4 h-4" />
-              <span className="hidden md:inline">Diagnostics</span>
-            </button>
-
-            <button
-              onClick={handleStartTranscode}
-              className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg text-xs font-medium flex items-center gap-1.5 transition-colors shadow"
-              title="Force transcode file to H.264 / AAC"
-            >
-              <Sliders className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Force Transcode</span>
-            </button>
-
-            <button
-              onClick={onClose}
-              className="p-2 text-slate-400 hover:text-white hover:bg-slate-800 rounded-lg transition-colors"
-              title="Close Player (Esc)"
-            >
-              <X className="w-5 h-5" />
-            </button>
-          </div>
-        </div>
+        <MediaPlayerHeader
+          media={media}
+          currentEpisode={currentEpisode}
+          currentTrack={currentTrack}
+          activeFilePath={activeFilePath}
+          showPlaylistSidebar={showPlaylistSidebar}
+          onTogglePlaylistSidebar={() => setShowPlaylistSidebar((prev) => !prev)}
+          playerEngine={playerEngine}
+          useMatroskaEngine={useMatroskaEngine}
+          isMkv={isMkv}
+          onSelectEngine={(engine) => {
+            if (engine === 'matroska') {
+              setUseMatroskaEngine(true);
+              setPlayerEngine('matroska');
+            } else {
+              setUseMatroskaEngine(false);
+              setPlayerEngine(engine);
+            }
+          }}
+          hardwareAccel={hardwareAccel}
+          onToggleHardwareAccel={() => setHardwareAccel((prev) => !prev)}
+          selectedCodec={selectedCodec}
+          onChangeCodec={setSelectedCodec}
+          showDiagnosticOverlay={showDiagnosticOverlay}
+          diagView={diagView}
+          onToggleNetMonitor={() => {
+            if (showDiagnosticOverlay && diagView === 'network') {
+              setShowDiagnosticOverlay(false);
+            } else {
+              setShowDiagnosticOverlay(true);
+              setDiagView('network');
+              runNetworkProbe();
+            }
+          }}
+          onOpenVideoSrcMonitor={() => {
+            setShowDiagnosticOverlay(true);
+            setDiagView('videosrc');
+            inspectVideoSrc();
+          }}
+          onToggleDiagnostics={() => setShowDiagnosticOverlay((prev) => !prev)}
+          onForceTranscode={handleStartTranscode}
+          onClose={onClose}
+        />
 
         {/* Main Player + Sidebar Layout */}
         <div className="relative flex-1 flex flex-col md:flex-row min-h-[380px] sm:min-h-[480px] bg-black overflow-hidden">
@@ -1529,72 +1390,24 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
             )}
 
             {playbackError && (
-              <div className="absolute top-4 inset-x-4 z-20 bg-rose-950/90 border border-rose-800 text-rose-200 px-4 py-3 rounded-xl flex items-start gap-3 backdrop-blur-md shadow-lg">
-                <AlertTriangle className="w-5 h-5 text-rose-400 shrink-0 mt-0.5" />
-                <div className="flex-1 text-sm">
-                  <p className="font-semibold">Playback Notice</p>
-                  <p className="text-xs text-rose-300 mt-0.5">{playbackError}</p>
-                  
-                  {/* Automated Diagnostic Validator */}
-                  {(activeFilePath.includes('asset:') || activeFilePath.includes('tauri:') || activeFilePath.includes('localhost') || activeFilePath.includes('%2F')) && (
-                    <div className="mt-2 p-2 bg-amber-950/50 border border-amber-800 rounded">
-                      <p className="text-xs text-amber-200 font-semibold">Diagnostic: Path contains URI or scheme wrappers ({activeFilePath.substring(0, 45)}...)</p>
-                      <button
-                        onClick={() => {
-                          const sanitized = extractCleanLocalPath(activeFilePath, sambaConfig?.share || 'media');
-                          if (import.meta.env.DEV) {
-                            console.log('[Diagnostic Validator] Re-sanitized path:', sanitized);
-                          }
-                          handleNativeFallback(sanitized);
-                        }}
-                        className="mt-1 px-2.5 py-1 bg-amber-700 hover:bg-amber-600 text-white rounded text-xs font-medium transition-colors"
-                      >
-                        Click to Re-Sanitize & Fallback
-                      </button>
-                    </div>
-                  )}
-
-                  <div className="flex items-center gap-3 mt-2">
-                    <button
-                      onClick={() => handleNativeFallback()}
-                      className="px-2.5 py-1 bg-cyan-700 hover:bg-cyan-600 text-white rounded text-xs font-medium transition-colors"
-                    >
-                      Native Fallback (Direct Stream)
-                    </button>
-                    <button
-                      onClick={() => {
-                        setIsForceStreamViaPipe(true);
-                        setPlayerEngine('direct');
-                        setPlaybackError(null);
-                      }}
-                      className="px-2.5 py-1 bg-amber-700 hover:bg-amber-600 text-white rounded text-xs font-medium transition-colors"
-                    >
-                      Force Pipe Streaming (Emergency)
-                    </button>
-                    <button
-                      onClick={() => {
-                        setUseTranscode(true);
-                        setPlayerEngine('hls');
-                        setPlaybackError(null);
-                      }}
-                      className="px-2.5 py-1 bg-rose-700 hover:bg-rose-600 text-white rounded text-xs font-medium transition-colors"
-                    >
-                      Attempt Transcode (H.264 / AAC)
-                    </button>
-                    {onNavigateToMountHub && (
-                      <button
-                        onClick={onNavigateToMountHub}
-                        className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded text-xs font-medium transition-colors flex items-center gap-1"
-                      >
-                        Samba Mount Settings <ExternalLink className="w-3 h-3" />
-                      </button>
-                    )}
-                  </div>
-                </div>
-                <button onClick={() => setPlaybackError(null)} className="text-rose-400 hover:text-rose-200">
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
+              <MediaPlayerErrorBanner
+                playbackError={playbackError}
+                activeFilePath={activeFilePath}
+                sambaShare={sambaConfig?.share}
+                onNativeFallback={(pathOverride) => handleNativeFallback(pathOverride)}
+                onForcePipeStreaming={() => {
+                  setIsForceStreamViaPipe(true);
+                  setPlayerEngine('direct');
+                  setPlaybackError(null);
+                }}
+                onAttemptTranscode={() => {
+                  setUseTranscode(true);
+                  setPlayerEngine('hls');
+                  setPlaybackError(null);
+                }}
+                onNavigateToMountHub={onNavigateToMountHub}
+                onDismiss={() => setPlaybackError(null)}
+              />
             )}
 
             {useMatroskaEngine || playerEngine === 'matroska' ? (
@@ -1677,232 +1490,45 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
               />
             )}
 
-            {/* Bottom Controls Bar (when not in HLS or Matroska mode) */}
-            {false && !useMatroskaEngine && (
-              <div className="w-full bg-slate-950/95 border-t border-slate-800 px-4 py-3 flex flex-col gap-2">
-                {/* Timeline scrubber */}
-                <div className="flex items-center gap-3 text-xs text-slate-400 font-mono">
-                  <span>{formatTime(currentTime)}</span>
-                  <input
-                    type="range"
-                    min={0}
-                    max={duration || 100}
-                    value={currentTime}
-                    onChange={(e) => handleSeek(parseFloat(e.target.value))}
-                    className="flex-1 h-1.5 bg-slate-800 rounded-lg appearance-none cursor-pointer accent-indigo-500"
-                  />
-                  <span>{formatTime(duration)}</span>
-                </div>
-
-                {/* Control buttons */}
-                <div className="flex items-center justify-between pt-1">
-                  <div className="flex items-center gap-2 sm:gap-3">
-                    <button
-                      onClick={() => handleSeek(Math.max(0, currentTime - 10))}
-                      className="p-1.5 text-slate-300 hover:text-white hover:bg-slate-800 rounded transition-colors"
-                      title="Rewind 10 seconds"
-                    >
-                      <RotateCcw className="w-4 h-4" />
-                    </button>
-                    <button
-                      onClick={togglePlay}
-                      className="p-2.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-full transition-transform active:scale-95 shadow-md"
-                      title={isPlaying ? 'Pause (Space)' : 'Play (Space)'}
-                    >
-                      {isPlaying ? <Pause className="w-5 h-5" /> : <Play className="w-5 h-5 ml-0.5" />}
-                    </button>
-                    <button
-                      onClick={() => handleSeek(Math.min(duration || 0, currentTime + 10))}
-                      className="p-1.5 text-slate-300 hover:text-white hover:bg-slate-800 rounded transition-colors"
-                      title="Fast-forward 10 seconds"
-                    >
-                      <RotateCw className="w-4 h-4" />
-                    </button>
-
-                    {/* Volume Slider */}
-                    <div className="flex items-center gap-1.5 ml-2">
-                      <button
-                        onClick={toggleMute}
-                        className="p-1.5 text-slate-300 hover:text-white hover:bg-slate-800 rounded transition-colors"
-                        title={isMuted ? 'Unmute' : 'Mute'}
-                      >
-                        {isMuted || volume === 0 ? <VolumeX className="w-4 h-4 text-rose-400" /> : <Volume2 className="w-4 h-4" />}
-                      </button>
-                      <input
-                        type="range"
-                        min={0}
-                        max={1}
-                        step={0.05}
-                        value={isMuted ? 0 : volume}
-                        onChange={(e) => handleVolumeChange(parseFloat(e.target.value))}
-                        className="w-16 sm:w-20 h-1 bg-slate-800 rounded-lg appearance-none cursor-pointer accent-indigo-500"
-                      />
-                    </div>
-                  </div>
-
-                  {/* Playback rate & Fullscreen */}
-                  <div className="flex items-center gap-2">
-                    <div className="flex items-center gap-1 bg-slate-900 border border-slate-800 rounded-lg p-0.5 text-xs">
-                      {[0.75, 1, 1.25, 1.5].map((speed) => (
-                        <button
-                          key={speed}
-                          onClick={() => handleSpeedChange(speed)}
-                          className={`px-2 py-0.5 rounded transition-colors ${playbackSpeed === speed ? 'bg-indigo-600 text-white font-medium' : 'text-slate-400 hover:text-slate-200'}`}
-                        >
-                          {speed}x
-                        </button>
-                      ))}
-                    </div>
-
-                    {media.type !== 'album' && (
-                      <button
-                        onClick={toggleFullscreen}
-                        className="p-1.5 text-slate-300 hover:text-white hover:bg-slate-800 rounded transition-colors ml-1"
-                        title="Toggle Fullscreen"
-                      >
-                        <Maximize2 className="w-4 h-4" />
-                      </button>
-                    )}
-                  </div>
-                </div>
-              </div>
-            )}
           </div>
 
           {/* Right Sidebar: Episodes or Tracks List */}
           {showPlaylistSidebar && (
-            <div className="w-full md:w-80 bg-slate-900 border-l border-slate-800 flex flex-col max-h-[40vh] md:max-h-none overflow-hidden">
-              <div className="p-3 bg-slate-800/80 border-b border-slate-700/80 flex items-center justify-between">
-                <span className="text-xs font-semibold uppercase tracking-wider text-slate-300">
-                  {media.type === 'album' ? 'Album Tracks' : 'Series Episodes'}
-                </span>
-                <button
-                  onClick={() => setShowPlaylistSidebar(false)}
-                  className="text-slate-400 hover:text-white p-1"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-
-              <div className="flex-1 overflow-y-auto p-2 space-y-1">
-                {/* Series Episodes List */}
-                {media.type === 'series' && media.seasons && media.seasons.length > 0 && (
-                  media.seasons.map((season) => (
-                    <div key={season.seasonNumber} className="mb-3">
-                      <div className="px-2 py-1 text-xs font-semibold text-slate-400 uppercase tracking-wider">
-                        {season.name || `Season ${season.seasonNumber}`}
-                      </div>
-                      <div className="space-y-1 mt-1">
-                        {season.episodes?.map((ep) => {
-                          const isCurrent = currentEpisode?.seasonNumber === ep.seasonNumber && currentEpisode?.episodeNumber === ep.episodeNumber;
-                          return (
-                            <button
-                              key={`${ep.seasonNumber}-${ep.episodeNumber}`}
-                              onClick={() => {
-                                setCurrentEpisode(ep);
-                                setPlaybackError(null);
-                              }}
-                              className={`w-full text-left px-3 py-2 rounded-lg text-xs flex items-center justify-between transition-colors ${isCurrent ? 'bg-indigo-600 text-white font-medium' : 'text-slate-300 hover:bg-slate-800'}`}
-                            >
-                              <div className="truncate pr-2">
-                                <span className="font-mono text-slate-400 mr-2">E{String(ep.episodeNumber).padStart(2, '0')}</span>
-                                <span>{ep.title}</span>
-                              </div>
-                              {isCurrent && <Play className="w-3.5 h-3.5 text-white shrink-0 fill-current" />}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  ))
-                )}
-
-                {/* Music Tracks List */}
-                {media.type === 'album' && media.tracks && media.tracks.length > 0 && (
-                  <div className="space-y-1">
-                    {media.tracks.map((trk) => {
-                      const isCurrent = currentTrack?.trackNumber === trk.trackNumber;
-                      return (
-                        <button
-                          key={trk.trackNumber}
-                          onClick={() => {
-                            setCurrentTrack(trk);
-                            setPlaybackError(null);
-                          }}
-                          className={`w-full text-left px-3 py-2 rounded-lg text-xs flex items-center justify-between transition-colors ${isCurrent ? 'bg-emerald-600 text-white font-medium' : 'text-slate-300 hover:bg-slate-800'}`}
-                        >
-                          <div className="truncate pr-2 flex items-center gap-2">
-                            <span className="font-mono text-slate-400 w-5">{trk.trackNumber}.</span>
-                            <span className="truncate">{trk.title}</span>
-                          </div>
-                          <span className="font-mono text-slate-400 text-[11px] shrink-0">{trk.duration}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            </div>
+            <MediaPlayerPlaylistSidebar
+              media={media}
+              currentEpisode={currentEpisode}
+              currentTrack={currentTrack}
+              onSelectEpisode={(ep) => {
+                setCurrentEpisode(ep);
+                setPlaybackError(null);
+              }}
+              onSelectTrack={(trk) => {
+                setCurrentTrack(trk);
+                setPlaybackError(null);
+              }}
+              onClose={() => setShowPlaylistSidebar(false)}
+            />
           )}
         </div>
 
         {/* Footer Samba Info & Status */}
-        <div className="px-4 py-2.5 bg-slate-900 border-t border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
-          <div className="flex items-center gap-3">
-            <span className="flex items-center gap-1.5">
-              <Radio className="w-3.5 h-3.5 text-emerald-400" />
-              <span>Share: <strong className="text-slate-200">{sambaConfig.mountPath || sambaConfig.baseMountPath || sambaConfig.hostPath || `//${sambaConfig.server}/${sambaConfig.share}`}</strong></span>
-              {activeFilePath && (
-                <span className="text-slate-400 font-mono text-[11px] truncate max-w-[180px] sm:max-w-xs" title={activeFilePath}>
-                  ({activeFilePath.split('/').pop()})
-                </span>
-              )}
-            </span>
-            <span className="px-2 py-0.5 rounded bg-emerald-950/70 text-emerald-300 border border-emerald-800 text-[11px] flex items-center gap-1 font-mono">
-              <CheckCircle className="w-3 h-3 text-emerald-400" />
-              Direct File Source (No API proxy)
-            </span>
-            <span className="px-2 py-0.5 rounded bg-cyan-950/70 text-cyan-300 border border-cyan-800 text-[11px] flex items-center gap-1 font-mono">
-              <Zap className="w-3 h-3 text-cyan-400" />
-              Sliding-Window Buffer (HW Accel: {hardwareAccel ? 'GPU' : 'CPU'})
-            </span>
-            {useTranscode && (
-              <span className="px-2 py-0.5 rounded bg-amber-900/60 text-amber-300 border border-amber-800 text-[11px]">
-                Active Mode: Real-time Transcoding
-              </span>
-            )}
-          </div>
-
-          <div className="flex items-center gap-2">
-            {connectionStatus && (
-              <span className="text-[11px] text-slate-300 flex items-center gap-1">
-                <CheckCircle className="w-3.5 h-3.5 text-emerald-400" />
-                {connectionStatus}
-              </span>
-            )}
-            {onTestConnection && (
-              <button
-                onClick={handleRunConnectionTest}
-                disabled={isTestingConnection}
-                className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded text-xs transition-colors flex items-center gap-1 disabled:opacity-50"
-              >
-                <RefreshCw className={`w-3 h-3 ${isTestingConnection ? 'animate-spin' : ''}`} />
-                Test SMB
-              </button>
-            )}
-            {onNavigateToMountHub && (
-              <button
-                onClick={() => {
+        <MediaPlayerFooter
+          sambaConfig={sambaConfig}
+          activeFilePath={activeFilePath}
+          hardwareAccel={hardwareAccel}
+          useTranscode={useTranscode}
+          connectionStatus={connectionStatus}
+          isTestingConnection={isTestingConnection}
+          onRunConnectionTest={onTestConnection ? handleRunConnectionTest : undefined}
+          onOpenMountSettings={
+            onNavigateToMountHub
+              ? () => {
                   onClose();
                   onNavigateToMountHub();
-                }}
-                className="px-2.5 py-1 bg-indigo-600/30 hover:bg-indigo-600/50 text-indigo-300 border border-indigo-500/30 rounded text-xs transition-colors"
-              >
-                Mount Settings
-              </button>
-            )}
-          </div>
-        </div>
+                }
+              : undefined
+          }
+        />
       </div>
     </div>
   );

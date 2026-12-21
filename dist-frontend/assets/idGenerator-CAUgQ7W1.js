@@ -1,0 +1,1 @@
+var e=0;function t(t){let n=typeof globalThis<`u`?globalThis.crypto:void 0,r;return n&&typeof n.randomUUID==`function`?r=n.randomUUID():(e=(e+1)%1e6,r=`${Date.now().toString(36)}-${e.toString(36)}`),t?`${t}-${r}`:r}export{t};

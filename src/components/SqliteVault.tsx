@@ -95,6 +95,7 @@ export const SqliteVault: React.FC<SqliteVaultProps> = ({ onOpenDetails, onRefre
   const [resetStatusAlert, setResetStatusAlert] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
   const [isDeletingItem, setIsDeletingItem] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const handleConfirmResetDatabase = async () => {
     if (confirmDeleteText.trim() !== 'DELETE') return;
@@ -241,6 +242,8 @@ export const SqliteVault: React.FC<SqliteVaultProps> = ({ onOpenDetails, onRefre
 
   const fetchDatabaseData = async () => {
     setIsLoading(true);
+    setLoadError(null);
+    const failures: string[] = [];
     try {
       const [mediaRes, progRes, statsRes] = await Promise.all([
         fetch('/api/db/media'),
@@ -250,20 +253,43 @@ export const SqliteVault: React.FC<SqliteVaultProps> = ({ onOpenDetails, onRefre
 
       if (mediaRes.ok) {
         const mediaData = await mediaRes.json().catch(() => ({ success: false }));
-        if (mediaData.success && Array.isArray(mediaData.items)) setMediaItems(mediaData.items);
+        if (mediaData.success && Array.isArray(mediaData.items)) {
+          setMediaItems(mediaData.items);
+        } else {
+          failures.push('titles');
+        }
+      } else {
+        failures.push('titles');
       }
-      
+
       if (progRes.ok) {
         const progData = await progRes.json().catch(() => ({ success: false }));
-        if (progData.success && Array.isArray(progData.progress)) setWatchProgressList(progData.progress);
+        if (progData.success && Array.isArray(progData.progress)) {
+          setWatchProgressList(progData.progress);
+        } else {
+          failures.push('watch progress');
+        }
+      } else {
+        failures.push('watch progress');
       }
 
       if (statsRes.ok) {
         const statsData = await statsRes.json().catch(() => ({ success: false }));
-        if (statsData.success && statsData.stats) setDbStats(statsData.stats);
+        if (statsData.success && statsData.stats) {
+          setDbStats(statsData.stats);
+        } else {
+          failures.push('database stats');
+        }
+      } else {
+        failures.push('database stats');
       }
-    } catch (err) {
+
+      if (failures.length > 0) {
+        setLoadError(`Failed to load ${failures.join(', ')} from the local SQLite database.`);
+      }
+    } catch (err: any) {
       console.error('Error fetching SQLite data:', err);
+      setLoadError(err?.message || 'Failed to connect to the local SQLite database.');
     } finally {
       setIsLoading(false);
     }
@@ -286,9 +312,12 @@ export const SqliteVault: React.FC<SqliteVaultProps> = ({ onOpenDetails, onRefre
       if (res.ok) {
         setEditingItemId(null);
         fetchDatabaseData();
+      } else {
+        setLoadError('Failed to save synopsis update to SQLite.');
       }
-    } catch (err) {
+    } catch (err: any) {
       console.error(err);
+      setLoadError(err?.message || 'Failed to save synopsis update to SQLite.');
     }
   };
 
@@ -303,10 +332,13 @@ export const SqliteVault: React.FC<SqliteVaultProps> = ({ onOpenDetails, onRefre
       const res = await fetch(`/api/db/media/${encodeURIComponent(pendingDeleteId)}`, { method: 'DELETE' });
       if (res.ok) {
         fetchDatabaseData();
+      } else {
+        setLoadError('Failed to delete record from SQLite.');
       }
       setPendingDeleteId(null);
-    } catch (err) {
+    } catch (err: any) {
       console.error(err);
+      setLoadError(err?.message || 'Failed to delete record from SQLite.');
     } finally {
       setIsDeletingItem(false);
     }
@@ -349,16 +381,19 @@ export const SqliteVault: React.FC<SqliteVaultProps> = ({ onOpenDetails, onRefre
       if (res.ok) {
         setSelectedProgressToEdit(null);
         fetchDatabaseData();
+      } else {
+        setLoadError('Failed to save watch progress update to SQLite.');
       }
-    } catch (err) {
+    } catch (err: any) {
       console.error(err);
+      setLoadError(err?.message || 'Failed to save watch progress update to SQLite.');
     }
   };
 
   const handleAdvanceNextEpisode = async (prog: SeriesWatchProgress) => {
     try {
       const nextEp = prog.episode_number + 1;
-      await fetch('/api/db/progress', {
+      const res = await fetch('/api/db/progress', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -374,9 +409,14 @@ export const SqliteVault: React.FC<SqliteVaultProps> = ({ onOpenDetails, onRefre
           notes: `Started Episode ${nextEp}`,
         }),
       });
-      fetchDatabaseData();
-    } catch (err) {
+      if (res.ok) {
+        fetchDatabaseData();
+      } else {
+        setLoadError('Failed to advance episode progress in SQLite.');
+      }
+    } catch (err: any) {
       console.error(err);
+      setLoadError(err?.message || 'Failed to advance episode progress in SQLite.');
     }
   };
 
@@ -516,6 +556,40 @@ export const SqliteVault: React.FC<SqliteVaultProps> = ({ onOpenDetails, onRefre
             </button>
           </div>
         </div>
+
+        {loadError && (
+          <div
+            id="sqlite-vault-retry-banner"
+            role="alert"
+            className="mt-4 bg-rose-950/80 border border-rose-500/40 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-rose-100 shadow-lg"
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+              <span className="font-medium truncate">{loadError}</span>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  void fetchDatabaseData();
+                }}
+                className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-semibold flex items-center gap-1.5 transition cursor-pointer shadow-sm"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>Retry</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setLoadError(null)}
+                className="p-1.5 rounded-lg text-rose-300 hover:text-white hover:bg-rose-900/60 transition cursor-pointer"
+                title="Dismiss error"
+                aria-label="Dismiss error"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
 
         {resetStatusAlert && (
           <div className={`mt-4 p-3 rounded-xl border flex items-center justify-between gap-3 text-xs ${

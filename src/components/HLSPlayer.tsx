@@ -1,30 +1,14 @@
 import React, { useEffect, useRef, useState, useMemo, useCallback } from 'react';
 import { buildLocalPosterDataUri } from '../utils/artworkFallback';
 import Hls from 'hls.js';
-import {
-  Play,
-  Pause,
-  Volume2,
-  VolumeX,
-  Maximize,
-  Minimize,
-  RotateCcw,
-  Sliders,
-  Cpu,
-  Layers,
-  AlertTriangle,
-  RefreshCw,
-  Film,
-  Music,
-  Tv,
-  CheckCircle2,
-  Info,
-  ChevronDown,
-  X
-} from 'lucide-react';
+import { Play } from 'lucide-react';
 import { logger } from '../utils/loggerService';
 import { hlsPrefetchWorkerService } from '../services/hlsPrefetchWorkerService';
 import { resolveBackendUrl } from '../lib/api';
+import { HlsTopBar } from './player/HlsTopBar';
+import { HlsProbeDetailsPanel } from './player/HlsProbeDetailsPanel';
+import { HlsErrorOverlays } from './player/HlsErrorOverlays';
+import { HlsControlBar } from './player/HlsControlBar';
 
 export interface StreamProbeData {
   format: {
@@ -936,422 +920,94 @@ export const HLSPlayer: React.FC<HLSPlayerProps> = ({
       className="relative w-full h-full flex flex-col bg-slate-950 select-none overflow-hidden text-slate-100 group"
     >
       {/* Top Floating Badge & Status */}
-      <div
-        className={`absolute top-0 inset-x-0 z-30 flex items-center justify-between px-4 py-3 bg-gradient-to-b from-slate-950/90 via-slate-950/60 to-transparent transition-opacity duration-300 ${
-          showControls ? 'opacity-100' : 'opacity-0 pointer-events-none'
-        }`}
-      >
-        <div className="flex items-center gap-2 overflow-hidden max-w-[65%]">
-          <div className="p-1.5 rounded-lg bg-indigo-600/30 text-indigo-400 border border-indigo-500/30 shrink-0">
-            {isAudio ? <Music className="w-4 h-4" /> : <Film className="w-4 h-4" />}
-          </div>
-          <div className="truncate">
-            <h3 className="text-sm font-semibold text-white truncate flex items-center gap-2">
-              {title}
-              {currentEpisodeTitle && (
-                <span className="text-xs px-2 py-0.5 rounded bg-indigo-900/60 text-indigo-300 font-medium">
-                  {currentEpisodeTitle}
-                </span>
-              )}
-              {currentTrackTitle && (
-                <span className="text-xs px-2 py-0.5 rounded bg-emerald-900/60 text-emerald-300 font-medium">
-                  {currentTrackTitle}
-                </span>
-              )}
-            </h3>
-            <div className="text-[11px] text-slate-400 truncate font-mono">
-              {filePath || 'FFmpeg Stream'}
-            </div>
-          </div>
-        </div>
-
-        {/* Top Right Quick Badges */}
-        <div className="flex items-center gap-2 shrink-0">
-          {/* Visual Stream Status Indicator Badge */}
-          <div className={`px-2.5 py-1 rounded-lg text-xs font-semibold flex items-center gap-1.5 border transition-all ${
-            probeData?.needsTranscoding
-              ? 'bg-amber-950/85 text-amber-300 border-amber-500/50 shadow'
-              : 'bg-emerald-950/85 text-emerald-300 border-emerald-500/50 shadow'
-          }`} title={probeData?.needsTranscoding ? (probeData.reasons.join(', ') || 'Transcoded to H.264 / AAC') : 'Direct Stream Copy'}>
-            <span className={`w-2 h-2 rounded-full ${probeData?.needsTranscoding ? 'bg-amber-400 animate-pulse' : 'bg-emerald-400'}`} />
-            <span className="hidden md:inline">{probeData?.needsTranscoding ? 'Transcoded' : 'Direct Stream'}</span>
-            {probeData?.video && (
-              <span className="text-[10px] font-mono opacity-90 border-l border-current/30 pl-1.5">
-                {probeData.video.codec_name.toUpperCase()} • {probeData.video.width}x{probeData.video.height}
-              </span>
-            )}
-          </div>
-
-          <button
-            onClick={() => setShowProbeDetails(!showProbeDetails)}
-            className={`px-2.5 py-1 rounded-lg text-xs font-medium flex items-center gap-1.5 border transition-all ${
-              showProbeDetails
-                ? 'bg-indigo-600 text-white border-indigo-500 shadow'
-                : 'bg-slate-900/80 hover:bg-slate-800 text-indigo-300 border-indigo-500/30'
-            }`}
-            title="Inspect FFprobe detected codecs and transcode stream specs"
-          >
-            <Layers className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Stream Specs</span>
-            <ChevronDown className={`w-3 h-3 transition-transform ${showProbeDetails ? 'rotate-180' : ''}`} />
-          </button>
-
-          <button
-            onClick={() => setHwAccel(!hwAccel)}
-            className={`px-2.5 py-1 rounded-lg text-xs font-medium flex items-center gap-1.5 border transition-all ${
-              hwAccel
-                ? 'bg-cyan-600/30 text-cyan-300 border-cyan-500/50'
-                : 'bg-slate-900/80 text-slate-400 border-slate-700 hover:text-slate-200'
-            }`}
-            title="Toggle Hardware Accelerated Transcoding"
-          >
-            <Cpu className={`w-3.5 h-3.5 ${hwAccel ? 'animate-pulse' : ''}`} />
-            <span className="hidden md:inline">GPU Accel: {hwAccel ? 'ON' : 'OFF'}</span>
-          </button>
-
-          {/* Encoder / Codec Selector Dropdown */}
-          <select
-            value={activeCodec}
-            onChange={(e) => setActiveCodec(e.target.value)}
-            className="bg-slate-900/90 text-cyan-300 border border-cyan-500/40 rounded-lg px-2.5 py-1 text-xs font-medium focus:outline-none focus:border-cyan-500"
-            title="Select Hardware Acceleration Encoder (H.264, HEVC, AV1)"
-          >
-            <option value="h264">Encoder: H.264</option>
-            <option value="hevc">Encoder: HEVC</option>
-            <option value="av1">Encoder: AV1</option>
-          </select>
-
-          {/* Audio Track Selector Dropdown */}
-          {probeData?.audioStreams && probeData.audioStreams.length > 0 && (
-            <div className="relative">
-              <select
-                value={activeAudioTrack}
-                onChange={(e) => setActiveAudioTrack(parseInt(e.target.value, 10))}
-                className="bg-slate-900/90 text-slate-200 border border-slate-700 rounded-lg px-2.5 py-1 text-xs font-medium focus:outline-none focus:border-indigo-500"
-                title="Select Audio Track / Language Channel"
-              >
-                {probeData.audioStreams.map((a, idx) => {
-                  const lang = a.tags?.language ? `[${a.tags.language.toUpperCase()}]` : '';
-                  const trackTitle = a.tags?.title || `Track ${idx + 1}`;
-                  const codec = a.codec_name ? a.codec_name.toUpperCase() : 'AUDIO';
-                  const channels = a.channels ? `${a.channels}ch` : '';
-                  return (
-                    <option key={idx} value={idx}>
-                      Audio {idx + 1}: {lang} {trackTitle} ({codec} {channels})
-                    </option>
-                  );
-                })}
-              </select>
-            </div>
-          )}
-
-          {/* Subtitle Track Selector Dropdown */}
-          {probeData?.subtitleStreams && probeData.subtitleStreams.length > 0 && (
-            <div className="flex items-center gap-2">
-              <select
-                value={activeSubtitleTrack}
-                onChange={(e) => setActiveSubtitleTrack(parseInt(e.target.value, 10))}
-                className="bg-slate-900/90 text-slate-200 border border-slate-700 rounded-lg px-2.5 py-1 text-xs font-medium focus:outline-none focus:border-indigo-500"
-                title="Select Subtitle Track"
-              >
-                <option value="-1">Subtitles: Off</option>
-                {probeData.subtitleStreams.map((s, idx) => {
-                  const lang = s.tags?.language ? `[${s.tags.language.toUpperCase()}]` : '';
-                  const trackTitle = s.tags?.title || `Track ${idx + 1}`;
-                  return (
-                    <option key={idx} value={idx}>
-                      {lang} {trackTitle} ({s.codec_name.toUpperCase()})
-                    </option>
-                  );
-                })}
-              </select>
-              <div className="flex items-center gap-1 bg-slate-900/90 rounded-lg border border-slate-700">
-                <button
-                    onClick={() => setSubtitleOffset(prev => prev - 100)}
-                    className="px-2 py-1 hover:bg-slate-800 rounded-l-lg text-xs"
-                    title="Subtitle Delay -100ms"
-                >-</button>
-                <span className="text-[10px] font-mono w-16 text-center">{subtitleOffset > 0 ? '+' : ''}{subtitleOffset}ms</span>
-                <button
-                    onClick={() => setSubtitleOffset(prev => prev + 100)}
-                    className="px-2 py-1 hover:bg-slate-800 rounded-r-lg text-xs"
-                    title="Subtitle Delay +100ms"
-                >+</button>
-              </div>
-            </div>
-          )}
-
-        {/* Resolution Selector Dropdown */}
-          <div className="relative">
-            <select
-              value={activePreset}
-              onChange={(e) => setActivePreset(e.target.value)}
-              className="bg-slate-900/90 text-slate-200 border border-slate-700 rounded-lg px-2.5 py-1 text-xs font-medium focus:outline-none focus:border-indigo-500"
-              title="Select Streaming Resolution"
-            >
-              <option value="">Auto (Direct/H.264)</option>
-              <option value="1080p-HighBitrate">1080p (High Bitrate)</option>
-              <option value="720p-LowBandwidth">720p (Low Bandwidth)</option>
-              <option value="480p-Mobile">480p (Mobile Fast)</option>
-            </select>
-          </div>
-          
-          {onClose && (
-            <button
-              onClick={onClose}
-              className="p-1.5 text-slate-400 hover:text-white hover:bg-slate-800 rounded-lg transition-colors"
-              title="Close player"
-            >
-              ✕
-            </button>
-          )}
-        </div>
-      </div>
+      <HlsTopBar
+        showControls={showControls}
+        isAudio={isAudio}
+        title={title}
+        filePath={filePath}
+        currentEpisodeTitle={currentEpisodeTitle}
+        currentTrackTitle={currentTrackTitle}
+        probeData={probeData}
+        showProbeDetails={showProbeDetails}
+        onToggleProbeDetails={() => setShowProbeDetails((prev) => !prev)}
+        hwAccel={hwAccel}
+        onToggleHwAccel={() => setHwAccel((prev) => !prev)}
+        activeCodec={activeCodec}
+        onChangeCodec={setActiveCodec}
+        activeAudioTrack={activeAudioTrack}
+        onChangeAudioTrack={setActiveAudioTrack}
+        activeSubtitleTrack={activeSubtitleTrack}
+        onChangeSubtitleTrack={setActiveSubtitleTrack}
+        subtitleOffset={subtitleOffset}
+        onAdjustSubtitleOffset={(delta) => setSubtitleOffset((prev) => prev + delta)}
+        activePreset={activePreset}
+        onChangePreset={setActivePreset}
+        onClose={onClose}
+      />
 
       {/* FFprobe Specs Overlay Panel */}
       {showProbeDetails && (
-        <div className="absolute top-14 right-4 z-40 w-96 max-w-[90vw] bg-slate-900/95 border border-slate-700 rounded-xl p-4 shadow-2xl backdrop-blur-md text-xs space-y-3 animate-in fade-in slide-in-from-top-2">
-          <div className="flex items-center justify-between border-b border-slate-800 pb-2">
-            <div className="flex items-center gap-2 font-semibold text-white">
-              <Layers className="w-4 h-4 text-indigo-400" />
-              <span>FFmpeg Stream Detection</span>
-            </div>
-            <button
-              onClick={() => setShowProbeDetails(false)}
-              className="text-slate-400 hover:text-white"
-            >
-              ✕
-            </button>
-          </div>
-
-          {probeLoading ? (
-            <div className="flex items-center gap-2 py-4 text-slate-400 justify-center">
-              <RefreshCw className="w-4 h-4 animate-spin text-indigo-400" />
-              <span>Analyzing streams with ffprobe...</span>
-            </div>
-          ) : probeError ? (
-            <div className="p-2 bg-rose-950/60 border border-rose-800 rounded text-rose-300">
-              {probeError}
-            </div>
-          ) : probeData ? (
-            <div className="space-y-2.5">
-              <div className="bg-slate-950/60 p-2.5 rounded-lg border border-slate-800/80 space-y-1">
-                <div className="text-slate-400 font-mono text-[11px] uppercase tracking-wider">Container Format</div>
-                <div className="font-medium text-slate-200">
-                  {probeData.format.format_name}
-                  {probeData.format.duration ? ` (${formatTime(probeData.format.duration)})` : ''}
-                </div>
-              </div>
-
-              {probeData.video && (
-                <div className="bg-slate-950/60 p-2.5 rounded-lg border border-slate-800/80 space-y-1">
-                  <div className="text-slate-400 font-mono text-[11px] uppercase tracking-wider flex items-center justify-between">
-                    <span>Video Stream</span>
-                    <span className={probeData.needsVideoTranscode ? 'text-amber-400' : 'text-emerald-400'}>
-                      {probeData.needsVideoTranscode ? 'Transcoded to H.264' : 'Direct Copy'}
-                    </span>
-                  </div>
-                  <div className="text-slate-200">
-                    <span className="font-semibold">{probeData.video.codec_name.toUpperCase()}</span>
-                    {` • ${probeData.video.width}x${probeData.video.height} @ ${probeData.video.fps || 24}fps`}
-                    {probeData.video.pix_fmt ? ` (${probeData.video.pix_fmt})` : ''}
-                  </div>
-                </div>
-              )}
-
-              {probeData.audio && (
-                <div className="bg-slate-950/60 p-2.5 rounded-lg border border-slate-800/80 space-y-1">
-                  <div className="text-slate-400 font-mono text-[11px] uppercase tracking-wider flex items-center justify-between">
-                    <span>Audio Stream</span>
-                    <span className={probeData.needsAudioTranscode ? 'text-amber-400' : 'text-emerald-400'}>
-                      {probeData.needsAudioTranscode ? 'Transcoded to AAC' : 'Direct Copy'}
-                    </span>
-                  </div>
-                  <div className="text-slate-200">
-                    <span className="font-semibold">{probeData.audio.codec_name.toUpperCase()}</span>
-                    {` • ${probeData.audio.channels || 2} Channels (${probeData.audio.sample_rate || 48000} Hz)`}
-                  </div>
-                </div>
-              )}
-
-              {probeData.reasons.length > 0 && (
-                <div className="bg-amber-950/30 border border-amber-800/50 p-2 rounded text-[11px] text-amber-300/90 space-y-0.5">
-                  <div className="font-semibold text-amber-200 flex items-center gap-1">
-                    <Info className="w-3.5 h-3.5" /> Transcoding Strategy:
-                  </div>
-                  {probeData.reasons.map((r, i) => (
-                    <div key={i} className="list-disc pl-2">• {r}</div>
-                  ))}
-                </div>
-              )}
-            </div>
-          ) : null}
-        </div>
+        <HlsProbeDetailsPanel
+          probeLoading={probeLoading}
+          probeError={probeError}
+          probeData={probeData}
+          formatTime={formatTime}
+          onClose={() => setShowProbeDetails(false)}
+        />
       )}
 
       {/* Main Video Viewport or Audio Stage */}
       <div className="relative flex-1 flex items-center justify-center bg-black overflow-hidden">
-        {/* Loading / Buffering / Recovering Overlay */}
-        {(hlsStatus === 'initializing' || hlsStatus === 'buffering' || isRecovering) && (
-          <div className="absolute inset-0 z-20 bg-black/60 backdrop-blur-sm flex flex-col items-center justify-center p-6 text-center">
-            <div className="w-12 h-12 rounded-full bg-indigo-600/20 text-indigo-400 border border-indigo-500/30 flex items-center justify-center animate-spin mb-3">
-              <RefreshCw className="w-6 h-6" />
-            </div>
-            <div className="text-sm font-semibold text-white">
-              {isRecovering ? 'Restarting FFmpeg Stream & Resuming...' : hlsStatus === 'initializing' ? 'Spawning FFmpeg HLS Transcoder...' : 'Buffering HLS Segments...'}
-            </div>
-            <div className="text-xs text-slate-400 mt-1 max-w-sm">
-              {isRecovering ? 'Auto-recovering from stream decode or network interruption' : 'Analyzing media format via ffprobe and dynamically generating MPEG-TS chunks'}
-            </div>
-            {isSlowInitializing && (
-              <div className="mt-4 p-3 bg-indigo-950/80 border border-indigo-700/60 rounded-xl max-w-sm flex flex-col items-center gap-2">
-                <span className="text-xs text-indigo-200 font-medium">
-                  Transcoding high-bitrate media into HLS stream chunks...
-                </span>
-                <div className="flex items-center gap-2 flex-wrap justify-center">
-                  {(onSwitchToDirect || onFallbackDirect) && (
-                    <button
-                      onClick={onSwitchToDirect || onFallbackDirect}
-                      className="px-3 py-1 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-semibold shadow transition-colors flex items-center gap-1"
-                    >
-                      <span>⚡ Switch to Direct / Express Stream</span>
-                    </button>
-                  )}
-                  <button
-                    onClick={() => {
-                      setHwAccel(false);
-                      setActiveCodec('h264');
-                      setForceTranscode(true);
-                      setRestartNonce((p) => p + 1);
-                    }}
-                    className="px-2.5 py-1 bg-indigo-700 hover:bg-indigo-600 text-white rounded-lg text-xs font-medium transition-colors"
-                  >
-                    Force Software H.264
-                  </button>
-                </div>
-              </div>
-            )}
-            {hlsStatus === 'initializing' && !isSlowInitializing && (
-              <button
-                onClick={() => {
-                  setHlsStatus('streaming');
-                  if (videoRef.current) {
-                    videoRef.current.play().catch((err) => {
-                      console.warn('[HLSPlayer] Manual play action blocked or failed:', err);
-                      setIsPlaying(false);
-                    });
-                  }
-                }}
-                className="mt-4 px-3 py-1.5 rounded-lg bg-indigo-600/80 hover:bg-indigo-600 text-xs text-white font-medium border border-indigo-500 shadow transition-colors flex items-center gap-1.5"
-              >
-                <Play className="w-3.5 h-3.5 fill-white" /> Start Playback
-              </button>
-            )}
-          </div>
-        )}
-
-        {/* Probe Error Inline Retry Banner */}
-        {probeError && !streamError && (
-          <div
-            id="hls-probe-retry-banner"
-            className="absolute inset-x-6 top-16 z-30 bg-amber-950/95 border border-amber-700/70 rounded-xl p-3.5 shadow-2xl flex items-start gap-3 text-amber-100 backdrop-blur-md"
-          >
-            <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
-            <div className="flex-1 text-xs min-w-0">
-              <div className="font-semibold text-white">Stream Metadata Probe Failed</div>
-              <p className="mt-0.5 text-amber-200/90 break-words">{probeError}</p>
-              <div className="flex items-center gap-2 mt-2.5 flex-wrap">
-                <button
-                  onClick={() => void fetchProbeData(true)}
-                  disabled={probeLoading}
-                  className="px-3 py-1 bg-amber-600 hover:bg-amber-500 disabled:opacity-60 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors"
-                >
-                  <RefreshCw className={`w-3.5 h-3.5 ${probeLoading ? 'animate-spin' : ''}`} />
-                  Re-probe Streams
-                </button>
-                {(onSwitchToDirect || onFallbackDirect) && (
-                  <button
-                    onClick={onSwitchToDirect || onFallbackDirect}
-                    className="px-3 py-1 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-semibold transition-colors"
-                  >
-                    Direct Stream
-                  </button>
-                )}
-              </div>
-            </div>
-            <button
-              onClick={() => setProbeError(null)}
-              className="p-1 rounded-lg text-amber-300 hover:text-white hover:bg-amber-900/60 transition-colors shrink-0"
-              title="Dismiss probe warning"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-        )}
-
-        {/* Fatal Stream Error Banner */}
-        {streamError && (
-          <div
-            id="hls-stream-retry-banner"
-            className="absolute inset-x-6 top-16 z-30 bg-rose-950/95 border border-rose-800 rounded-xl p-4 shadow-2xl flex items-start gap-3 text-rose-200 backdrop-blur-md"
-          >
-            <AlertTriangle className="w-5 h-5 text-rose-400 shrink-0 mt-0.5" />
-            <div className="flex-1 text-xs">
-              <div className="font-bold text-sm text-white">HLS Playback Interruption</div>
-              <p className="mt-1">{streamError}</p>
-              <div className="flex items-center gap-2 mt-3 flex-wrap">
-                {(onSwitchToDirect || onFallbackDirect) && (
-                  <button
-                    onClick={onSwitchToDirect || onFallbackDirect}
-                    className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-semibold shadow transition-colors flex items-center gap-1"
-                  >
-                    <span>⚡ Switch to Direct / Express Stream</span>
-                  </button>
-                )}
-                <button
-                  onClick={() => {
-                    setRetryCount(0);
-                    setStreamError(null);
-                    setProbeError(null);
-                    setHwAccel(false);
-                    setActiveCodec('h264');
-                    setForceRemount((prev) => prev + 1);
-                    void fetchProbeData(true);
-                    setRestartNonce((prev) => prev + 1);
-                  }}
-                  className="px-3 py-1.5 bg-rose-700 hover:bg-rose-600 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5"
-                >
-                  <RefreshCw className="w-3.5 h-3.5" /> Retry Transcode (Software H.264)
-                </button>
-                <button
-                  onClick={async () => {
-                    setStreamError(null);
-                    setHlsStatus('initializing');
-                    try {
-                        await fetch(resolveBackendUrl(`/api/media/stream/${encodeURIComponent(mediaId)}/stop`), {
-                            method: 'POST',
-                            keepalive: true,
-                        });
-                    } catch (err) {
-                      console.warn('[HLSPlayer] Failed stopping stream during manual restart:', err);
-                    }
-                    setRestartNonce((prev) => prev + 1);
-                  }}
-                  className="px-3 py-1.5 bg-indigo-700 hover:bg-indigo-600 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" /> Force Restart Stream
-                </button>
-              </div>
-            </div>
-            <button
-              onClick={() => setStreamError(null)}
-              className="p-1 rounded-lg text-rose-300 hover:text-white hover:bg-rose-900/60 transition-colors shrink-0"
-              title="Dismiss error banner"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-        )}
+        <HlsErrorOverlays
+          hlsStatus={hlsStatus}
+          isRecovering={isRecovering}
+          isSlowInitializing={isSlowInitializing}
+          probeError={probeError}
+          probeLoading={probeLoading}
+          streamError={streamError}
+          onSwitchDirect={onSwitchToDirect || onFallbackDirect}
+          onForceSoftwareH264={() => {
+            setHwAccel(false);
+            setActiveCodec('h264');
+            setForceTranscode(true);
+            setRestartNonce((p) => p + 1);
+          }}
+          onManualStartPlayback={() => {
+            setHlsStatus('streaming');
+            if (videoRef.current) {
+              videoRef.current.play().catch((err) => {
+                console.warn('[HLSPlayer] Manual play action blocked or failed:', err);
+                setIsPlaying(false);
+              });
+            }
+          }}
+          onReprobe={() => void fetchProbeData(true)}
+          onDismissProbeError={() => setProbeError(null)}
+          onRetryTranscode={() => {
+            setRetryCount(0);
+            setStreamError(null);
+            setProbeError(null);
+            setHwAccel(false);
+            setActiveCodec('h264');
+            setForceRemount((prev) => prev + 1);
+            void fetchProbeData(true);
+            setRestartNonce((prev) => prev + 1);
+          }}
+          onForceRestartStream={async () => {
+            setStreamError(null);
+            setHlsStatus('initializing');
+            try {
+              await fetch(resolveBackendUrl(`/api/media/stream/${encodeURIComponent(mediaId)}/stop`), {
+                method: 'POST',
+                keepalive: true,
+              });
+            } catch (err) {
+              console.warn('[HLSPlayer] Failed stopping stream during manual restart:', err);
+            }
+            setRestartNonce((prev) => prev + 1);
+          }}
+          onDismissStreamError={() => setStreamError(null)}
+        />
 
         {isAudio ? (
           // Audio Album Art & Visualization Stage
@@ -1434,145 +1090,27 @@ export const HLSPlayer: React.FC<HLSPlayerProps> = ({
       </div>
 
       {/* Bottom Floating Control Bar */}
-      <div
-        className={`absolute bottom-0 inset-x-0 z-30 bg-gradient-to-t from-slate-950/95 via-slate-950/85 to-transparent px-4 py-3 flex flex-col gap-2 transition-opacity duration-300 ${
-          showControls ? 'opacity-100' : 'opacity-0 pointer-events-none'
-        }`}
-      >
-        {/* Chapter Navigation Bar */}
-        {probeData?.chapters && probeData.chapters.length > 0 && (
-           <div className="flex gap-1 overflow-x-auto pb-1 scrollbar-hide">
-             {probeData.chapters.map((c) => (
-               <button
-                 key={c.id}
-                 onClick={() => handleSeek(c.start_time)}
-                 className="px-2 py-1 rounded bg-slate-800 hover:bg-indigo-600 text-[10px] text-slate-300 hover:text-white truncate whitespace-nowrap min-w-max"
-                 title={c.tags?.title || `Chapter ${c.id}`}
-               >
-                 {c.tags?.title || `Chapter ${c.id}`}
-               </button>
-             ))}
-           </div>
-        )}
-
-        {/* Scrubber Progress Bar */}
-        <div className="relative w-full group/scrub py-1 cursor-pointer">
-          {/* Buffer Progress */}
-          <div className="relative w-full h-1.5 bg-slate-800 rounded-full overflow-hidden">
-            {/* Chapter Markers */}
-            {probeData?.chapters?.map((c) => (
-              <div
-                key={c.id}
-                className="absolute h-full bg-indigo-500/40"
-                style={{
-                  left: `${(c.start_time / (duration || 1)) * 100}%`,
-                  width: `${Math.max(0.5, ((c.end_time - c.start_time) / (duration || 1)) * 100)}%`,
-                }}
-                title={c.tags?.title || `Chapter ${c.id}`}
-              />
-            ))}
-            <div
-              className="absolute left-0 top-0 bottom-0 bg-slate-700/80 transition-all duration-200"
-              style={{ width: `${(bufferedEnd / (duration || 1)) * 100}%` }}
-            />
-            {/* Playback Progress */}
-            <div
-              className="absolute left-0 top-0 bottom-0 bg-gradient-to-r from-indigo-500 to-emerald-400 rounded-full"
-              style={{ width: `${(currentTime / (duration || 1)) * 100}%` }}
-            />
-          </div>
-          <input
-            type="range"
-            min={0}
-            max={duration || 100}
-            step="0.1"
-            value={currentTime}
-            onChange={(e) => handleSeek(parseFloat(e.target.value))}
-            className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
-          />
-        </div>
-
-        {/* Controls Row */}
-        <div className="flex items-center justify-between gap-4">
-          {/* Play/Pause & Time */}
-          <div className="flex items-center gap-3">
-            <button
-              onClick={togglePlay}
-              className="p-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white transition-colors shadow-lg shadow-indigo-600/30"
-              title={isPlaying ? 'Pause (Space)' : 'Play (Space)'}
-            >
-              {isPlaying ? <Pause className="w-4 h-4 fill-current" /> : <Play className="w-4 h-4 fill-current ml-0.5" />}
-            </button>
-
-            <button
-              onClick={() => handleSeek(Math.max(0, currentTime - 10))}
-              className="p-1.5 text-slate-400 hover:text-white rounded-lg transition-colors hidden sm:inline"
-              title="Rewind 10 seconds"
-            >
-              <RotateCcw className="w-4 h-4" />
-            </button>
-
-            <div className="text-xs font-mono text-slate-300">
-              <span className="text-white font-semibold">{formatTime(currentTime)}</span>
-              <span className="text-slate-500 mx-1">/</span>
-              <span>{formatTime(duration)}</span>
-            </div>
-
-            {/* Live Buffer Health Tag */}
-            <div className="hidden lg:flex items-center gap-1.5 text-[11px] font-mono px-2 py-0.5 rounded-full bg-slate-900/90 border border-slate-800 text-slate-400">
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-              <span>Buffer: {bufferSecondsAhead.toFixed(1)}s</span>
-            </div>
-          </div>
-
-          {/* Volume, Speed & Fullscreen */}
-          <div className="flex items-center gap-3">
-            {/* Volume */}
-            <div className="flex items-center gap-1.5 group/vol">
-              <button
-                onClick={toggleMute}
-                className="p-1.5 text-slate-400 hover:text-white rounded-lg transition-colors"
-                title={isMuted ? 'Unmute' : 'Mute'}
-              >
-                {isMuted || volume === 0 ? <VolumeX className="w-4 h-4 text-rose-400" /> : <Volume2 className="w-4 h-4" />}
-              </button>
-              <input
-                type="range"
-                min={0}
-                max={1}
-                step={0.05}
-                value={isMuted ? 0 : volume}
-                onChange={(e) => handleVolumeChange(parseFloat(e.target.value))}
-                className="w-16 sm:w-20 h-1 bg-slate-700 rounded-lg appearance-none cursor-pointer accent-indigo-500"
-              />
-            </div>
-
-            {/* Playback Speed */}
-            <select
-              value={playbackSpeed}
-              onChange={(e) => handleSpeedChange(parseFloat(e.target.value))}
-              className="bg-slate-900 text-slate-300 border border-slate-700 rounded-lg px-2 py-0.5 text-xs font-mono focus:outline-none hidden sm:inline"
-            >
-              <option value="0.5">0.5x</option>
-              <option value="0.75">0.75x</option>
-              <option value="1">1.0x</option>
-              <option value="1.25">1.25x</option>
-              <option value="1.5">1.5x</option>
-              <option value="2">2.0x</option>
-            </select>
-
-            {!isAudio && (
-              <button
-                onClick={toggleFullscreen}
-                className="p-1.5 text-slate-400 hover:text-white rounded-lg transition-colors"
-                title="Toggle Fullscreen"
-              >
-                {isFullscreen ? <Minimize className="w-4 h-4" /> : <Maximize className="w-4 h-4" />}
-              </button>
-            )}
-          </div>
-        </div>
-      </div>
+      <HlsControlBar
+        showControls={showControls}
+        isAudio={isAudio}
+        isPlaying={isPlaying}
+        currentTime={currentTime}
+        duration={duration}
+        bufferedEnd={bufferedEnd}
+        bufferSecondsAhead={bufferSecondsAhead}
+        volume={volume}
+        isMuted={isMuted}
+        playbackSpeed={playbackSpeed}
+        isFullscreen={isFullscreen}
+        probeData={probeData}
+        formatTime={formatTime}
+        onTogglePlay={togglePlay}
+        onSeek={handleSeek}
+        onToggleMute={toggleMute}
+        onVolumeChange={handleVolumeChange}
+        onSpeedChange={handleSpeedChange}
+        onToggleFullscreen={toggleFullscreen}
+      />
     </div>
   );
 };

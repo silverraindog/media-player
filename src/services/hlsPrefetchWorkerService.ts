@@ -21,7 +21,9 @@ function abortAllInFlight() {
   for (const controller of activeControllers.values()) {
     try {
       controller.abort();
-    } catch {}
+    } catch (err) {
+      console.warn('[HlsPrefetchWorker] Failed aborting in-flight fetch:', err);
+    }
   }
   activeControllers.clear();
 }
@@ -39,7 +41,8 @@ function trimCache(cache) {
           const matched = await cache.match(key);
           const headerLen = matched ? Number(matched.headers.get('content-length')) : 0;
           size = Number.isFinite(headerLen) && headerLen > 0 ? headerLen : DEFAULT_SEGMENT_ESTIMATE_BYTES;
-        } catch {
+        } catch (err) {
+          console.warn('[HlsPrefetchWorker] Failed reading cached segment size:', err);
           size = DEFAULT_SEGMENT_ESTIMATE_BYTES;
         }
         cachedSizes.set(key.url, size);
@@ -354,7 +357,9 @@ export class HlsPrefetchWorkerService {
       this.worker.postMessage({ action: 'clear' });
     }
     if (typeof window !== 'undefined' && 'caches' in window) {
-      caches.delete('sambavault-hls-prefetch-v1').catch(() => {});
+      caches.delete('sambavault-hls-prefetch-v1').catch((err) => {
+        console.warn('[HlsPrefetchWorker] Failed deleting prefetch cache:', err);
+      });
     }
   }
 

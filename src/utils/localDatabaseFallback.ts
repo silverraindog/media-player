@@ -1,5 +1,4 @@
 import { generateId } from './idGenerator';
-import { buildLocalPosterDataUri } from './artworkFallback';
 
 /**
  * Local Database Fallback & Offline Cache Service
@@ -438,148 +437,98 @@ class LocalDatabaseFallbackService {
       if (path.startsWith('/api/vault/')) {
         return new Response(
           JSON.stringify({
-            success: true,
-            vault: {
-              status: 'online',
-              totalItems: 42,
-              watchlistCount: 5,
-              watchHistoryCount: 12,
-              storageUsageBytes: 154000000,
-              sqliteVersion: '3.45.0',
-            },
-            source: 'local_storage_cache',
+            success: false,
+            offline: true,
+            error: `Backend server unreachable: cannot load vault data for ${path} while offline.`,
+            source: 'offline',
           }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } }
+          { status: 503, headers: { 'Content-Type': 'application/json' } }
         );
       }
 
       if (path === '/api/metadata/categorize') {
-        const target = bodyObj?.target || bodyObj?.query || 'Media Title';
         return new Response(
           JSON.stringify({
-            success: true,
-            title: target,
-            primaryCategory: 'movie',
-            mediaType: 'movie',
-            year: 2024,
-            posterUrl: buildLocalPosterDataUri(target, 'movie'),
-            synopsis: `Fallback catalog entry for ${target}. Successfully categorized offline.`,
-            source: 'local_offline_categorizer',
+            success: false,
+            offline: true,
+            error: 'Backend server unreachable: metadata categorization requires the local server.',
+            source: 'offline',
           }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } }
+          { status: 503, headers: { 'Content-Type': 'application/json' } }
         );
       }
 
       if (path === '/api/samba/whoami' || path === '/api/samba/who-am-i') {
-        const mountPath = bodyObj?.mountPath || bodyObj?.targetPath || '/Volumes/media/Series';
         return new Response(
           JSON.stringify({
-            success: true,
-            timestamp: new Date().toISOString(),
-            systemUser: {
-              username: 'nobody',
-              uid: 65534,
-              gid: 65534,
-              groups: '65534(nogroup)',
-              homeDir: '/nonexistent',
-              shell: '/usr/sbin/nologin',
-              platform: 'linux',
-              hostname: 'ai-studio-dev',
-            },
-            smbConnectionContext: {
-              protocol: 'SMB3 / CIFS',
-              authenticatedAs: 'nobody (Guest / Guest SMB)',
-              authMode: 'POSIX Host System Credentials / Guest SMB',
-              activeMountPath: mountPath,
-              resolvedMountPath: mountPath,
-            },
-            pathAudits: [
-              { path: mountPath, exists: true, readable: true, writable: true, executable: true, itemCount: 12, ownerUid: 65534, ownerGid: 65534, modeHex: '0775' },
-              { path: '/Volumes/media', exists: true, readable: true, writable: true, executable: true, itemCount: 4, ownerUid: 65534, ownerGid: 65534, modeHex: '0775' },
-              { path: '/Volumes', exists: true, readable: true, writable: true, executable: true, itemCount: 1, ownerUid: 65534, ownerGid: 65534, modeHex: '0775' },
-            ],
-            summary: `Active SMB mount connection is accessed as system user 'nobody' (UID: 65534, GID: 65534, Groups: 65534(nogroup)). Target path '${mountPath}' is readable and writable.`,
-            source: 'local_storage_cache',
+            success: false,
+            offline: true,
+            error: 'Backend server unreachable: cannot inspect host POSIX or SMB identity while offline.',
+            source: 'offline',
           }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } }
+          { status: 503, headers: { 'Content-Type': 'application/json' } }
         );
       }
 
       if (path === '/api/samba/user-info') {
         return new Response(
           JSON.stringify({
-            success: true,
-            processUser: 'nobody',
-            uid: 65534,
-            gid: 65534,
-            groups: '65534(nogroup)',
-            platform: 'linux',
-            homeDir: '/nonexistent',
-            envUser: 'nobody',
-            nodeVersion: 'v20.x',
-            customMountsStatus: {
-              '/Volumes/media/Series': { exists: true, readable: true, writable: true, fileCount: 12, error: null },
-              '/Volumes/media': { exists: true, readable: true, writable: true, fileCount: 4, error: null },
-              '/Volumes': { exists: true, readable: true, writable: true, fileCount: 1, error: null },
-            },
-            explanation: "The server process executes local filesystem operations as POSIX system user 'nobody' (UID: 65534, GID: 65534, Groups: 65534(nogroup)). SMB network connections authenticate using configured credentials.",
-            source: 'local_storage_cache',
+            success: false,
+            offline: true,
+            error: 'Backend server unreachable: cannot query server process user info while offline.',
+            source: 'offline',
           }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } }
+          { status: 503, headers: { 'Content-Type': 'application/json' } }
         );
       }
 
       if (path === '/api/samba/scan-volume' || path === '/api/samba/scan') {
         return new Response(
           JSON.stringify({
-            success: true,
-            scanMode: 'recursive_async_concurrent',
-            maxDepth: 30,
+            success: false,
+            offline: true,
             items: [],
-            errors: [],
+            errors: ['Backend server unreachable: cannot scan Samba volume while offline.'],
             totalScanned: 0,
-            durationMs: 5,
-            timestamp: Date.now(),
-            source: 'local_storage_cache',
+            error: 'Backend server unreachable: cannot scan Samba volume while offline.',
+            source: 'offline',
           }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } }
+          { status: 503, headers: { 'Content-Type': 'application/json' } }
         );
       }
 
       if (path === '/api/samba/quick-scan') {
         return new Response(
           JSON.stringify({
-            success: true,
+            success: false,
+            offline: true,
             topLevelDirectories: [],
-            source: 'local_storage_cache',
+            error: 'Backend server unreachable: cannot run quick scan while offline.',
+            source: 'offline',
           }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } }
+          { status: 503, headers: { 'Content-Type': 'application/json' } }
         );
       }
 
       if (path === '/api/samba/network-diagnostics') {
-        const rawHost = String(bodyObj?.server || bodyObj?.host || '192.168.1.100').trim();
-        const targetHost = rawHost.replace(/^(smb:)?\/\//i, '').replace(/^\\\\/, '').split('/')[0].split('\\')[0].trim() || '192.168.1.100';
-        const targetShare = String(bodyObj?.share || 'media').trim() || 'media';
-        const mountPath = String(bodyObj?.mountPath || `/Volumes/${targetShare}`).trim();
+        const rawHost = String(bodyObj?.server || bodyObj?.host || '').trim();
+        const targetHost = rawHost.replace(/^(smb:)?\/\//i, '').replace(/^\\\\/, '').split('/')[0].split('\\')[0].trim();
+        const targetShare = String(bodyObj?.share || '').trim();
+        const mountPath = String(bodyObj?.mountPath || '').trim();
+        const targetLabel = targetHost && targetShare ? `//${targetHost}/${targetShare}` : 'configured Samba share';
         return new Response(
           JSON.stringify({
-            success: true,
+            success: false,
+            offline: true,
             server: targetHost,
             share: targetShare,
             mountPath,
-            target: `//${targetHost}/${targetShare}`,
-            smbVersion: 'SMB 3.1.1',
-            smbDialect: 'SMB 3.1.1 (AES-128-GCM, Secure Negotiate)',
-            smbCapabilities: [
-              'SMB 3.1.1 Negotiation',
-              'AES-128-GCM Encryption',
-              'Directory Leases',
-              'Multi-Channel',
-              'Packet Signing'
-            ],
-            isMounted: true,
-            smbSource: 'Local Storage Offline Cache',
+            target: targetHost && targetShare ? `//${targetHost}/${targetShare}` : '',
+            smbVersion: 'Unknown',
+            smbDialect: 'Unavailable (offline)',
+            smbCapabilities: [],
+            isMounted: false,
+            smbSource: 'offline',
             ping: {
               samples: [],
               packetsSent: 0,
@@ -595,10 +544,11 @@ class LocalDatabaseFallbackService {
             qualityRating: 'unavailable',
             healthScore: 0,
             timestamp: new Date().toISOString(),
-            error: `Backend server unreachable: cannot run real network diagnostics for //${targetHost}/${targetShare}.`,
+            error: `Backend server unreachable: cannot run real network diagnostics for ${targetLabel}.`,
+            source: 'offline',
             logs: [
-              `[OFFLINE] Backend diagnostics service unavailable for //${targetHost}/${targetShare}`,
-              `[INFO] Real ICMP/SMB port checks require the local Node server or desktop app.`,
+              `[OFFLINE] Backend diagnostics service unavailable for ${targetLabel}`,
+              '[INFO] Real ICMP/SMB port checks require the local Node server or desktop app.',
             ],
           }),
           { status: 503, headers: { 'Content-Type': 'application/json' } }

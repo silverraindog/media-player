@@ -238,8 +238,23 @@ export const SyncProgressBar: React.FC<SyncProgressBarProps> = ({
   const [networkHealth, setNetworkHealth] = useState<{latencyMs: number; bandwidthMbps: number; status: 'good' | 'poor' | 'unknown'}>({latencyMs: 0, bandwidthMbps: 0, status: 'unknown'});
   
   const runNetworkHealthCheck = async () => {
-    // Simulated health check
-    setNetworkHealth({ latencyMs: 35, bandwidthMbps: 150, status: 'good' });
+    const start = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    try {
+      const res = await fetch('/api/health', { cache: 'no-store' });
+      const latencyMs = Math.max(0, Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - start));
+      if (!res.ok) {
+        setNetworkHealth({ latencyMs, bandwidthMbps: 0, status: 'poor' });
+        return;
+      }
+      setNetworkHealth({
+        latencyMs,
+        bandwidthMbps: 0,
+        status: latencyMs < 500 ? 'good' : 'poor',
+      });
+    } catch (err) {
+      console.warn('[SyncProgressBar] Health check probe failed:', err);
+      setNetworkHealth({ latencyMs: 0, bandwidthMbps: 0, status: 'unknown' });
+    }
   };
 
   useEffect(() => {

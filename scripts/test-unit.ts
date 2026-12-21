@@ -45,6 +45,12 @@ import {
   getMountPathForConfig,
 } from '../src/components/samba/sambaTreeUtils';
 import { localDbFallback } from '../src/utils/localDatabaseFallback';
+import {
+  applyVaultStatePatch,
+  buildVaultStatePatch,
+  isVaultStatePatch,
+  type VaultStateSections,
+} from '../src/utils/vaultStateDiff';
 import type { MediaMetadata, SambaConfig, SambaShareNode } from '../src/types';
 
 let passed = 0;
@@ -500,23 +506,92 @@ async function main() {
     assert.equal(previews[0].ext, 'mkv');
   });
 
-  await test('localDbFallback returns honest HTTP 503 offline errors for sync, verify, and generic API routes', async () => {
+  await test('localDbFallback returns honest HTTP 503 offline errors for all server-only API routes', async () => {
     for (const [url, method] of [
       ['/api/samba/sync-scan', 'POST'],
       ['/api/samba/batch-verify', 'POST'],
+      ['/api/vault/stats', 'GET'],
+      ['/api/metadata/categorize', 'POST'],
+      ['/api/samba/whoami', 'GET'],
+      ['/api/samba/who-am-i', 'GET'],
+      ['/api/samba/user-info', 'GET'],
+      ['/api/samba/scan-volume', 'POST'],
+      ['/api/samba/scan', 'POST'],
+      ['/api/samba/quick-scan', 'POST'],
+      ['/api/samba/network-diagnostics', 'GET'],
       ['/api/unknown-route', 'GET'],
     ] as const) {
       const response = localDbFallback.handleDbRequestFallback(url, method);
       assert.ok(response, `Expected fallback Response for ${method} ${url}`);
       assert.equal(response.status, 503, `Expected 503 for ${method} ${url}`);
       const payload = await response.json();
-      assert.equal(payload.success, false);
-      assert.equal(payload.offline, true);
-      assert.equal(typeof payload.error, 'string');
-      assert.ok(payload.error.length > 0);
+      assert.equal(payload.success, false, `Expected success=false for ${url}`);
+      assert.equal(payload.offline, true, `Expected offline=true for ${url}`);
+      assert.equal(typeof payload.error, 'string', `Expected error string for ${url}`);
+      assert.ok(payload.error.length > 0, `Expected non-empty error for ${url}`);
+
+      if (url === '/api/samba/network-diagnostics') {
+        assert.equal(payload.isMounted, false);
+        assert.equal(payload.smbVersion, 'Unknown');
+      }
     }
 
     assert.equal(localDbFallback.handleDbRequestFallback('/not-an-api-path', 'GET'), null);
+  });
+
+  await test('vaultStateDiff detects, builds, and applies incremental state patches accurately', () => {
+    assert.equal(isVaultStatePatch(null), false);
+    assert.equal(isVaultStatePatch({ mediaLibrary: [] }), false);
+    assert.equal(isVaultStatePatch({ __incremental: true }), true);
+
+    const prev: VaultStateSections = {
+      mediaLibrary: [
+        { id: 'm1', title: 'Dune', year: 2021, localBlobUrl: 'blob:http://localhost/old' },
+        { id: 'm2', title: 'Arrival', year: 2016 },
+      ],
+      sambaConfig: { server: '192.168.1.10', share: 'media', username: 'guest' },
+      removedMediaIds: ['old-1'],
+      syncLogs: [{ id: 'log-1', title: 'Init' }],
+    };
+
+    // Identical state produces null patch
+    assert.equal(buildVaultStatePatch(prev, prev), null);
+
+    const next: VaultStateSections = {
+      mediaLibrary: [
+        { id: 'm3', title: 'Heat', year: 1995, nfoContent: '<movie />' },
+        { id: 'm1', title: 'Dune: Part One', year: 2021 },
+      ],
+      sambaConfig: { server: '192.168.1.20', share: 'media' },
+      removedMediaIds: ['old-1', 'm2'],
+      syncLogs: [
+        { id: 'log-2', title: 'Synced' },
+        { id: 'log-1', title: 'Init' },
+      ],
+    };
+
+    const patch = buildVaultStatePatch(next, prev);
+    assert.ok(patch, 'Expected incremental patch for modified state');
+    assert.equal(isVaultStatePatch(patch), true);
+    assert.ok(patch.mediaLibraryDelta);
+    assert.deepEqual(patch.mediaLibraryDelta.removedIds, ['m2']);
+    assert.deepEqual(patch.sambaConfigPatch?.deletedKeys, ['username']);
+    assert.equal(patch.sambaConfigPatch?.set?.server, '192.168.1.20');
+
+    const applied = applyVaultStatePatch(prev, patch);
+    assert.deepEqual(
+      (applied.mediaLibrary || []).map((m: any) => m.id),
+      ['m3', 'm1']
+    );
+    assert.equal((applied.mediaLibrary || [])[1].title, 'Dune: Part One');
+    assert.equal('nfoContent' in (applied.mediaLibrary || [])[0], false);
+    assert.equal(applied.sambaConfig?.server, '192.168.1.20');
+    assert.equal('username' in (applied.sambaConfig || {}), false);
+    assert.deepEqual(applied.removedMediaIds, ['old-1', 'm2']);
+    assert.deepEqual(
+      (applied.syncLogs || []).map((l: any) => l.id),
+      ['log-2', 'log-1']
+    );
   });
 
   console.log(`\nUnit tests summary: ${passed} passed, ${failed} failed\n`);

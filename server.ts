@@ -311,5 +311,8 @@ const isDirectExecution = (() => {
 })();
 
 if (isDirectExecution && process.env.SAMBAVAULT_NO_AUTOSTART !== 'true') {
-  void startServer();
+  startServer().catch((err) => {
+    console.error('Fatal server startup error:', err);
+    process.exit(1);
+  });
 }

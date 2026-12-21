@@ -226,6 +226,128 @@ async function initializeDatabase(initGen: number): Promise<Database> {
   dbInstance = newDb;
 
   // Initialize SQLite Tables
+    CREATE TABLE IF NOT EXISTS media_items (
+        id TEXT PRIMARY KEY,
+        media_type TEXT NOT NULL,
+        title TEXT NOT NULL,
+        original_title TEXT,
+        synopsis TEXT NOT NULL,
+        year INTEGER,
+        rating REAL,
+        poster_url TEXT,
+        fanart_url TEXT,
+        genres TEXT,
+        cast TEXT,
+        recommended_folder TEXT,
+        raw_data TEXT,
+        created_at TEXT DEFAULT (datetime('now')),
+        updated_at TEXT DEFAULT (datetime('now')),
+        file_path TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS series_watch_progress (
+        id TEXT PRIMARY KEY,
+        series_id TEXT NOT NULL,
+        series_title TEXT NOT NULL,
+        season_number INTEGER NOT NULL,
+        episode_number INTEGER NOT NULL,
+        episode_title TEXT NOT NULL,
+        playback_position_seconds INTEGER DEFAULT 0,
+        total_duration_seconds INTEGER DEFAULT 0,
+        progress_percentage REAL DEFAULT 0.0,
+        is_completed INTEGER DEFAULT 0,
+        last_watched_at TEXT DEFAULT (datetime('now')),
+        notes TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS media_playback_settings (
+        media_id TEXT PRIMARY KEY,
+        subtitle_offset_ms INTEGER DEFAULT 0,
+        last_watched_seconds INTEGER DEFAULT 0,
+        last_watched_at TEXT DEFAULT (datetime('now'))
+    );
+
+
+    CREATE TABLE IF NOT EXISTS thumbnail_metadata_cache (
+        id TEXT PRIMARY KEY,
+        media_path TEXT NOT NULL UNIQUE,
+        title TEXT NOT NULL,
+        media_type TEXT NOT NULL,
+        thumbnail_url TEXT NOT NULL,
+        fanart_url TEXT,
+        width INTEGER DEFAULT 600,
+        height INTEGER DEFAULT 900,
+        aspect_ratio TEXT DEFAULT 'poster',
+        color_dominant TEXT DEFAULT '#1e293b',
+        source TEXT DEFAULT 'matched_media',
+        file_size_bytes INTEGER DEFAULT 0,
+        format TEXT DEFAULT 'jpg',
+        resolution_label TEXT DEFAULT '600 × 900 (2:3)',
+        cached_at INTEGER NOT NULL,
+        last_accessed_at INTEGER NOT NULL,
+        hit_count INTEGER DEFAULT 0
+    );
+
+    CREATE TABLE IF NOT EXISTS smart_playlists (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        description TEXT,
+        rules_json TEXT NOT NULL,
+        created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS media_collections (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        description TEXT,
+        poster_url TEXT,
+        fanart_url TEXT,
+        source TEXT NOT NULL DEFAULT 'custom',
+        folder_path TEXT,
+        item_ids_json TEXT NOT NULL DEFAULT '[]',
+        excluded_item_ids_json TEXT NOT NULL DEFAULT '[]',
+        created_at TEXT NOT NULL,
+        updated_at TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS user_watchlist (
+        id TEXT PRIMARY KEY,
+        media_id TEXT NOT NULL UNIQUE,
+        title TEXT NOT NULL,
+        media_type TEXT NOT NULL,
+        year INTEGER,
+        rating REAL,
+        poster_url TEXT,
+        genres TEXT,
+        synopsis TEXT,
+        added_at TEXT DEFAULT (datetime('now'))
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_thumb_media_path ON thumbnail_metadata_cache(media_path);
+    CREATE INDEX IF NOT EXISTS idx_watchlist_media_id ON user_watchlist(media_id);
+    CREATE INDEX IF NOT EXISTS idx_media_items_title ON media_items(title);
+    CREATE INDEX IF NOT EXISTS idx_media_items_type ON media_items(media_type);
+    CREATE INDEX IF NOT EXISTS idx_media_items_title_nocase ON media_items(title COLLATE NOCASE);
+    CREATE INDEX IF NOT EXISTS idx_media_items_type_title ON media_items(media_type, title COLLATE NOCASE);
+    CREATE INDEX IF NOT EXISTS idx_media_items_updated_at ON media_items(updated_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_watch_history_watched ON watch_history_log(watched_at);
+    CREATE INDEX IF NOT EXISTS idx_watch_progress_series ON series_watch_progress(series_id);
+    CREATE TABLE IF NOT EXISTS watch_history_log (
+        id TEXT PRIMARY KEY,
+        media_id TEXT,
+        series_id TEXT,
+        media_type TEXT DEFAULT 'movie',
+        title TEXT NOT NULL,
+        season_number INTEGER,
+        episode_number INTEGER,
+        episode_title TEXT,
+        poster_url TEXT,
+        duration_seconds INTEGER DEFAULT 0,
+        playback_position_seconds INTEGER DEFAULT 0,
+        progress_percentage REAL DEFAULT 0.0,
+        is_completed INTEGER DEFAULT 0,
+        watched_at TEXT DEFAULT (datetime('now'))
+    );
   dbInstance.run(`
     CREATE TABLE IF NOT EXISTS media_items (
       id TEXT PRIMARY KEY,

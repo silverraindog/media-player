@@ -407,6 +407,156 @@ pub fn update_watch_progress(app_handle: AppHandle, progress: WatchProgress) -> 
 
 #[tauri::command]
 pub fn reset_database(app_handle: AppHandle) -> Result<(), String> {
+use rusqlite::{params, Connection, Result};
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::PathBuf;
+use tauri::AppHandle;
+
+// ... existing structs and functions unchanged ...
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct RequestLog {
+    pub id: String,
+    pub request_id: String,
+    pub method: String,
+    pub endpoint: String,
+    pub params: Option<String>,
+    pub status_code: i32,
+    pub response_time_ms: i64,
+    pub timestamp: String,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct UpdateRecord {
+    pub id: String,
+    pub table_name: String,
+    pub change_type: String,
+    pub affected_columns: String,
+    pub changed_at: String,
+    pub details: Option<String>,
+}
+
+pub fn init_db(app_handle: &AppHandle) -> Result<()> {
+    let path = get_db_path(app_handle);
+    let conn = Connection::open(path)?;
+    
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS media_items (
+            id TEXT PRIMARY KEY,
+            media_type TEXT NOT NULL,
+            title TEXT NOT NULL,
+            original_title TEXT,
+            synopsis TEXT NOT NULL,
+            year INTEGER,
+            rating REAL,
+            poster_url TEXT,
+            fanart_url TEXT,
+            genres TEXT,
+            cast TEXT,
+            recommended_folder TEXT,
+            raw_data TEXT,
+            file_size_bytes INTEGER DEFAULT 0,
+            created_at TEXT DEFAULT (datetime('now')),
+            updated_at TEXT DEFAULT (datetime('now')),
+            file_path TEXT
+        );
+
+        CREATE TABLE IF NOT EXISTS series_watch_progress (
+            id TEXT PRIMARY KEY,
+            series_id TEXT NOT NULL,
+            series_title TEXT NOT NULL,
+            season_number INTEGER NOT NULL,
+            episode_number INTEGER NOT NULL,
+            episode_title TEXT NOT NULL,
+            playback_position_seconds INTEGER DEFAULT 0,
+            total_duration_seconds INTEGER DEFAULT 0,
+            progress_percentage REAL DEFAULT 0.0,
+            is_completed INTEGER DEFAULT 0,
+            last_watched_at TEXT DEFAULT (datetime('now')),
+            notes TEXT
+        );
+
+        CREATE TABLE IF NOT EXISTS media_playback_settings (
+            media_id TEXT PRIMARY KEY,
+            subtitle_offset_ms INTEGER DEFAULT 0,
+            last_watched_seconds INTEGER DEFAULT 0,
+            last_watched_at TEXT DEFAULT (datetime('now'))
+        );
+
+        CREATE TABLE IF NOT EXISTS watch_history_log (
+            id TEXT PRIMARY KEY,
+            media_id TEXT,
+            series_id TEXT,
+            media_type TEXT DEFAULT 'movie',
+            title TEXT NOT NULL,
+            season_number INTEGER,
+            episode_number INTEGER,
+            episode_title TEXT,
+            poster_url TEXT,
+            duration_seconds INTEGER DEFAULT 0,
+            playback_position_seconds INTEGER DEFAULT 0,
+            progress_percentage REAL DEFAULT 0.0,
+            is_completed INTEGER DEFAULT 0,
+            watched_at TEXT DEFAULT (datetime('now'))
+        );
+
+        CREATE TABLE IF NOT EXISTS user_watchlist (
+            id TEXT PRIMARY KEY,
+            media_id TEXT NOT NULL UNIQUE,
+            title TEXT NOT NULL,
+            media_type TEXT NOT NULL,
+            year INTEGER,
+            rating REAL,
+            poster_url TEXT,
+            genres TEXT,
+            synopsis TEXT,
+            added_at TEXT DEFAULT (datetime('now'))
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_watchlist_media_id ON user_watchlist(media_id);
+        CREATE INDEX IF NOT EXISTS idx_media_items_title ON media_items(title);
+        CREATE INDEX IF NOT EXISTS idx_media_items_type ON media_items(media_type);
+        CREATE INDEX IF NOT EXISTS idx_watch_history_watched ON watch_history_log(watched_at);
+        CREATE INDEX IF NOT EXISTS idx_watch_progress_series ON series_watch_progress(series_id);
+
+        -- NEW TABLE: RequestLogsTable for tracking API/operation requests
+        CREATE TABLE IF NOT EXISTS request_logs (
+            id TEXT PRIMARY KEY,
+            request_id TEXT UNIQUE NOT NULL,
+            method TEXT NOT NULL,
+            endpoint TEXT NOT NULL,
+            params TEXT,
+            status_code INTEGER DEFAULT 200,
+            response_time_ms INTEGER DEFAULT 0,
+            user_agent TEXT,
+            created_at TEXT DEFAULT (datetime('now'))
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_request_logs_status ON request_logs(status_code);
+        CREATE INDEX IF NOT EXISTS idx_request_logs_created ON request_logs(created_at);
+
+        -- NEW TABLE: UpdatesTab for tracking database and system updates
+        CREATE TABLE IF NOT EXISTS updates (
+            id TEXT PRIMARY KEY,
+            table_name TEXT,
+            change_type TEXT NOT NULL,
+            affected_columns TEXT,
+            details TEXT,
+            changed_at TEXT DEFAULT (datetime('now'))
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_updates_table ON updates(table_name);
+    )?;
+    
+    if let Err(error) = conn.execute("ALTER TABLE media_items ADD COLUMN file_path TEXT") {
+        if !error.to_string().contains("duplicate column name") {
+            return Err(error);
+        }
+    }
+    
+    Ok(())
+}
     let path = get_db_path(&app_handle);
     let conn = Connection::open(path).map_err(|e| e.to_string())?;
 

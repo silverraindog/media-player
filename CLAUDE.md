@@ -6,3 +6,18 @@
 - Never add a file to `review.instructions_files` on your own. Ask the developer which files the reviewer may use, then set only what they name.
 - The report is in `.openqodex/reviews/`.
 <!-- openqodex:end -->
+
+<!-- BEGIN: repo-memory -->
+## Shared AI Memory (`.ai-memory/`)
+
+Before starting any non-trivial task in this repo, check:
+- `.ai-memory/facts.jsonl` — verified facts about this codebase
+- `.ai-memory/decisions/` — markdown decision records (why we did X)
+- `.ai-memory/gotchas.md` — known traps and surprises
+
+When you verify a non-obvious fact, make a non-trivial decision, or hit a
+gotcha, record it via `repo-memory add-fact / add-decision / add-gotcha`
+(or the matching MCP tool) so the next session/agent doesn't redo the work.
+
+Tool: https://github.com/yubinkim444/repo-memory
+<!-- END: repo-memory -->

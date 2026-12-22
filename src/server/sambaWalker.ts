@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import { getErrorCode, getErrorMessage } from './errorUtils';
 import { canonicalizePathForAccessCheck, isPathWithinRoot } from './sambaPaths';
 
 export interface WalkDirectoryOptions {
@@ -11,6 +12,23 @@ export interface WalkDirectoryOptions {
 }
 
 export const MAX_SCAN_ITEMS = 500_000;
+
+export interface WalkDirectoryItem {
+  name: string;
+  path: string;
+  rel_path: string;
+  is_dir: boolean;
+  size_str: string;
+}
+
+interface ResolvedWalkEntry {
+  name: string;
+  fullPath: string;
+  relPath: string;
+  isDirectory: boolean;
+  isFile: boolean;
+  sizeStr: string;
+}
 
 export interface WalkDirectoryStats {
   dirsVisited: number;
@@ -53,7 +71,7 @@ export async function walkDirectoryRecursiveAsync(
   maxDepth: number = 30,
   visited: Set<string> = new Set(),
   options: WalkDirectoryOptions = {}
-): Promise<{ items: any[]; errors: string[]; stats: WalkDirectoryStats }> {
+): Promise<{ items: WalkDirectoryItem[]; errors: string[]; stats: WalkDirectoryStats }> {
   const startedAt = Date.now();
   const debugWalk = process.env.DEBUG_WALK === '1' || process.env.DEBUG_WALK === 'true';
   const requestedMaxItems = options.maxItems ?? MAX_SCAN_ITEMS;
@@ -70,7 +88,7 @@ export async function walkDirectoryRecursiveAsync(
       ? new Set(options.allowedExtensions.map((e) => String(e).trim().toLowerCase().replace(/^\./, '')).filter(Boolean))
       : null;
 
-  const results: any[] = [];
+  const results: WalkDirectoryItem[] = [];
   const errors: string[] = [];
   const stats: WalkDirectoryStats = {
     dirsVisited: 0,
@@ -88,17 +106,17 @@ export async function walkDirectoryRecursiveAsync(
     return { items: [], errors: [errMsg], stats };
   }
 
-  const queue: Array<{ targetDir: string; depth: number }> = [{ targetDir: dir, depth: currentDepth }];
+  const queue: Array<{ targetDir: string; depth: number } | undefined> = [{ targetDir: dir, depth: currentDepth }];
   let queueIdx = 0;
   let activeWorkers = 0;
   let stopRequested = false;
 
-  const statBounded = async <T,>(
+  const statBounded = async <T, R>(
     entries: T[],
-    mapper: (entry: T) => Promise<any>,
+    mapper: (entry: T) => Promise<R>,
     limit: number = 16
-  ): Promise<any[]> => {
-    const out: any[] = new Array(entries.length);
+  ): Promise<Array<R | undefined>> => {
+    const out: Array<R | undefined> = new Array<R | undefined>(entries.length);
     let next = 0;
     const runners = Array.from({ length: Math.min(limit, entries.length) }, async () => {
       while (next < entries.length && !stopRequested) {
@@ -145,12 +163,13 @@ export async function walkDirectoryRecursiveAsync(
     let entries: fs.Dirent[];
     try {
       entries = await fs.promises.readdir(targetDir, { withFileTypes: true });
-    } catch (readErr: any) {
-      const code = readErr?.code || 'ERR';
+    } catch (readErr: unknown) {
+      const code = getErrorCode(readErr) || 'ERR';
+      const errDetail = getErrorMessage(readErr);
       const errMsg =
         code === 'EACCES' || code === 'EPERM'
-          ? `Permission Denied (${code}): Cannot read directory "${targetDir}". ${readErr.message}`
-          : `Failed to list directory "${targetDir}" (${code}): ${readErr.message}`;
+          ? `Permission Denied (${code}): Cannot read directory "${targetDir}". ${errDetail}`
+          : `Failed to list directory "${targetDir}" (${code}): ${errDetail}`;
       errors.push(errMsg);
       if (debugWalk || code === 'EACCES' || code === 'EPERM') {
         console.warn(`[SambaOSWalk][ReadError] ${errMsg}`);
@@ -168,7 +187,7 @@ export async function walkDirectoryRecursiveAsync(
       return true;
     });
 
-    const resolvedEntries = await statBounded(
+    const resolvedEntries = await statBounded<fs.Dirent, ResolvedWalkEntry | null>(
       filteredEntries,
       async (entry) => {
         const fullPath = path.join(targetDir, entry.name);
@@ -186,7 +205,7 @@ export async function walkDirectoryRecursiveAsync(
             try {
               const lst = await fs.promises.lstat(fullPath);
               effectiveSymlink = lst.isSymbolicLink();
-            } catch (lstatErr) {
+            } catch (lstatErr: unknown) {
               if (debugWalk) console.warn(`[SambaOSWalk][LstatWarning] "${fullPath}":`, lstatErr);
               return null;
             }
@@ -204,7 +223,7 @@ export async function walkDirectoryRecursiveAsync(
                 }
                 return null;
               }
-            } catch (symErr) {
+            } catch (symErr: unknown) {
               if (debugWalk) console.warn(`[SambaOSWalk][SymlinkWarning] "${fullPath}":`, symErr);
               return null;
             }
@@ -214,9 +233,9 @@ export async function walkDirectoryRecursiveAsync(
             isDirectory = st.isDirectory();
             isFile = st.isFile();
             if (isFile) sizeBytes = st.size;
-          } catch (statErr: any) {
+          } catch (statErr: unknown) {
             if (debugWalk) {
-              console.warn(`[SambaOSWalk][StatWarning] "${fullPath}": ${statErr?.message}`);
+              console.warn(`[SambaOSWalk][StatWarning] "${fullPath}": ${getErrorMessage(statErr)}`);
             }
             if (!isDirectory && !isFile) {
               return null;
@@ -292,11 +311,12 @@ export async function walkDirectoryRecursiveAsync(
       }
       while (activeWorkers < workerCount && queueIdx < queue.length && !stopRequested) {
         const nextTask = queue[queueIdx++];
-        (queue as any)[queueIdx - 1] = undefined;
+        queue[queueIdx - 1] = undefined;
+        if (!nextTask) continue;
         activeWorkers++;
         processDirectory(nextTask.targetDir, nextTask.depth)
-          .catch((err: any) => {
-            errors.push(`Unhandled worker error at "${nextTask.targetDir}": ${err?.message || err}`);
+          .catch((err: unknown) => {
+            errors.push(`Unhandled worker error at "${nextTask.targetDir}": ${getErrorMessage(err)}`);
           })
           .finally(() => {
             activeWorkers--;

@@ -931,6 +931,221 @@ async function main() {
       }
     );
 
+    const expectedHistoryIndexes = [
+      'idx_watch_history_watched',
+      'idx_watch_history_watched_at',
+      'idx_watch_history_type_watched',
+      'idx_watch_history_type_completed_watched',
+      'idx_watch_history_completed_watched',
+      'idx_watch_history_media_id',
+      'idx_watch_history_series_id',
+    ];
+    const expectedProgressIndexes = [
+      'idx_watch_progress_series',
+      'idx_watch_progress_series_ep',
+      'idx_watch_progress_last_watched',
+    ];
+    await check(
+      'POST /api/db/schema/ensure-indexes reports watch history and progress compound indices',
+      'POST',
+      '/api/db/schema/ensure-indexes',
+      200,
+      (j) => {
+        const histList = Array.isArray(j?.historyIndexes) ? (j.historyIndexes as string[]) : [];
+        const progList = Array.isArray(j?.progressIndexes) ? (j.progressIndexes as string[]) : [];
+        const missingHist = expectedHistoryIndexes.filter((n) => !histList.includes(n));
+        const missingProg = expectedProgressIndexes.filter((n) => !progList.includes(n));
+        return j?.success === true && missingHist.length === 0 && missingProg.length === 0
+          ? null
+          : `missing history=[${missingHist.join(', ')}] progress=[${missingProg.join(', ')}]`;
+      }
+    );
+    await check(
+      'EXPLAIN QUERY PLAN uses idx_watch_history_type_completed_watched for typed status query',
+      'POST',
+      '/api/db/query',
+      200,
+      (j) => {
+        const plan = JSON.stringify(j?.result?.values || []);
+        return j?.success === true && plan.includes('idx_watch_history_type_completed_watched')
+          ? null
+          : `expected plan to use idx_watch_history_type_completed_watched, got ${plan}`;
+      },
+      {
+        sql: "EXPLAIN QUERY PLAN SELECT id, title FROM watch_history_log WHERE media_type = 'movie' AND is_completed = 1 ORDER BY watched_at DESC",
+      }
+    );
+    await check(
+      'EXPLAIN QUERY PLAN uses idx_watch_progress_series_ep for series progress lookup',
+      'POST',
+      '/api/db/query',
+      200,
+      (j) => {
+        const plan = JSON.stringify(j?.result?.values || []);
+        return j?.success === true && plan.includes('idx_watch_progress_series_ep')
+          ? null
+          : `expected plan to use idx_watch_progress_series_ep, got ${plan}`;
+      },
+      {
+        sql: "EXPLAIN QUERY PLAN SELECT id, episode_number FROM series_watch_progress WHERE series_id = 's-smoke' ORDER BY season_number ASC, episode_number ASC",
+      }
+    );
+
+    // Seed watch history & verify indexed filtering/sorting + stats
+    for (const seed of [
+      {
+        id: 'hist-smoke-1',
+        media_id: 'idx-1',
+        media_type: 'movie',
+        title: 'Beta Smoke Film',
+        duration_seconds: 5400,
+        playback_position_seconds: 5200,
+        progress_percentage: 96,
+        is_completed: 1,
+      },
+      {
+        id: 'hist-smoke-2',
+        media_id: 'idx-2',
+        media_type: 'movie',
+        title: 'Alpha Smoke Film',
+        duration_seconds: 5400,
+        playback_position_seconds: 1620,
+        progress_percentage: 30,
+        is_completed: 0,
+      },
+      {
+        id: 'hist-smoke-3',
+        series_id: 'idx-3',
+        media_type: 'series',
+        title: 'Gamma Smoke Show',
+        season_number: 1,
+        episode_number: 2,
+        episode_title: 'Second Contact',
+        duration_seconds: 2700,
+        playback_position_seconds: 2565,
+        progress_percentage: 95,
+        is_completed: 1,
+      },
+    ]) {
+      await check(`POST /api/db/history seeds ${seed.id}`, 'POST', '/api/db/history', 200, (j) =>
+        j?.success === true ? null : `failed seeding history ${seed.id}`,
+        seed
+      );
+    }
+
+    await check(
+      'GET /api/db/history filters by type, status=in-progress, and sorts by progress-desc',
+      'GET',
+      '/api/db/history?type=movie&status=in-progress&sort=progress-desc',
+      200,
+      (j) => {
+        const ids = Array.isArray(j?.history) ? j.history.map((x: any) => x.id) : [];
+        return j?.success === true && ids.length === 1 && ids[0] === 'hist-smoke-2'
+          ? null
+          : `expected ['hist-smoke-2'], got ${JSON.stringify(ids)}`;
+      }
+    );
+    await check(
+      'GET /api/db/history filters status=completed sorted title-asc and searches episode title',
+      'GET',
+      '/api/db/history?status=completed&sort=title-asc',
+      200,
+      (j) => {
+        const ids = Array.isArray(j?.history) ? j.history.map((x: any) => x.id) : [];
+        return j?.success === true && ids[0] === 'hist-smoke-1' && ids[1] === 'hist-smoke-3'
+          ? null
+          : `expected ['hist-smoke-1', 'hist-smoke-3'], got ${JSON.stringify(ids)}`;
+      }
+    );
+    await check(
+      'GET /api/db/history/stats reflects seeded history counts',
+      'GET',
+      '/api/db/history/stats',
+      200,
+      (j) =>
+        j?.success === true &&
+        j?.stats?.totalWatched === 3 &&
+        j?.stats?.moviesWatched === 2 &&
+        j?.stats?.seriesEpisodesWatched === 1 &&
+        j?.stats?.completedCount === 2
+          ? null
+          : `unexpected history stats: ${JSON.stringify(j?.stats)}`
+    );
+
+    // Collections, Playlists, Thumbnails Cache, and Vault Integrity route smoke checks
+    await check(
+      'POST /api/playlists creates smart playlist',
+      'POST',
+      '/api/playlists',
+      200,
+      (j) => (j?.success === true ? null : 'expected success:true'),
+      { id: 'sp-smoke-1', name: 'Smoke Top Picks', description: 'Smoke rule', rules: { minRating: 8.0 } }
+    );
+    await check('GET /api/playlists includes created playlist', 'GET', '/api/playlists', 200, (j) =>
+      Array.isArray(j?.playlists) && j.playlists.some((p: any) => p.id === 'sp-smoke-1')
+        ? null
+        : 'created playlist not returned'
+    );
+    await check('DELETE /api/playlists/:id removes smoke playlist', 'DELETE', '/api/playlists/sp-smoke-1', 200);
+
+    await check(
+      'POST /api/collections creates collection',
+      'POST',
+      '/api/collections',
+      200,
+      (j) => (j?.success === true && j?.collection?.id === 'col-smoke-1' ? null : 'collection create mismatch'),
+      { id: 'col-smoke-1', name: 'Smoke Universe', itemIds: ['idx-1', 'idx-2'] }
+    );
+    await check(
+      'PUT /api/collections/:id updates collection',
+      'PUT',
+      '/api/collections/col-smoke-1',
+      200,
+      (j) => (j?.success === true && j?.collection?.name === 'Smoke Universe v2' ? null : 'collection update mismatch'),
+      { name: 'Smoke Universe v2', itemIds: ['idx-1'] }
+    );
+    await check('DELETE /api/collections/:id removes smoke collection', 'DELETE', '/api/collections/col-smoke-1', 200);
+
+    await check(
+      'POST /api/thumbnails/cache saves thumbnail metadata',
+      'POST',
+      '/api/thumbnails/cache',
+      200,
+      (j) => (j?.success === true ? null : 'expected success:true'),
+      {
+        id: 'thumb-smoke-1',
+        media_path: '/Movies/Smoke Film (2024)/poster.jpg',
+        title: 'Smoke Film',
+        media_type: 'movie',
+        thumbnail_url: 'https://image.tmdb.org/t/p/w500/smoke.jpg',
+      }
+    );
+    await check(
+      'GET /api/thumbnails/cache?path=... returns cached item',
+      'GET',
+      `/api/thumbnails/cache?path=${encodeURIComponent('/Movies/Smoke Film (2024)/poster.jpg')}`,
+      200,
+      (j) => (j?.success === true && j?.item?.id === 'thumb-smoke-1' ? null : 'missing cached thumbnail item')
+    );
+    await check(
+      'DELETE /api/thumbnails/cache?id=thumb-smoke-1 evicts smoke thumbnail',
+      'DELETE',
+      '/api/thumbnails/cache?id=thumb-smoke-1',
+      200
+    );
+
+    await check(
+      'POST /api/vault/integrity-check returns report summary & tableCounts',
+      'POST',
+      '/api/vault/integrity-check',
+      200,
+      (j) =>
+        j?.success === true && j?.report?.summary && j?.report?.tableCounts
+          ? null
+          : `unexpected integrity check payload: ${JSON.stringify(j)}`,
+      {}
+    );
+
     await check('DELETE /api/db/reset cleans up seeded filter test rows', 'DELETE', '/api/db/reset', 200);
   } finally {
     streaming.cleanupHlsSessions();

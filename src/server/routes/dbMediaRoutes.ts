@@ -519,10 +519,14 @@ dbMediaRouter.post('/api/db/progress', async (req: Request, res: Response) => {
 dbMediaRouter.get('/api/db/history', async (req: Request, res: Response) => {
   try {
     const rawLimit = req.query.limit !== undefined ? parseInt(String(req.query.limit), 10) : 100;
-    const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(rawLimit, 500)) : 100;
+    const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(rawLimit, 5000)) : 100;
+    const rawOffset = req.query.offset !== undefined ? parseInt(String(req.query.offset), 10) : 0;
+    const offset = Number.isFinite(rawOffset) && rawOffset > 0 ? rawOffset : 0;
     const mediaType = typeof req.query.mediaType === 'string' ? req.query.mediaType : undefined;
+    const status = typeof req.query.status === 'string' ? req.query.status : undefined;
+    const sort = typeof req.query.sort === 'string' ? req.query.sort : undefined;
     const search = typeof req.query.search === 'string' ? req.query.search : undefined;
-    const history = await getWatchHistoryFromDb({ limit, mediaType, search });
+    const history = await getWatchHistoryFromDb({ limit, offset, mediaType, status, sort, search });
     res.json({ success: true, history, count: history.length });
   } catch (error: unknown) {
     console.error('Error fetching watch history from SQLite:', error);

@@ -12,7 +12,7 @@ export function calculateMediaSizeBytes(m: {
       if (raw.fileSizeBytes && typeof raw.fileSizeBytes === 'number') return raw.fileSizeBytes;
       if (raw.seasons && Array.isArray(raw.seasons)) {
         let epCount = 0;
-        raw.seasons.forEach((s: any) => {
+        (raw.seasons as Array<{ episodes?: unknown[]; episodeCount?: number }>).forEach((s) => {
           epCount += s.episodes?.length || s.episodeCount || 8;
         });
         return Math.max(1, epCount) * 2900000000; // ~2.9 GB per episode

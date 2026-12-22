@@ -23,7 +23,7 @@ interface ManualMatchSeriesEpisodesProps {
   episodeError: { index: number; message: string } | null;
   onDismissEpisodeError: () => void;
   onAddEpisode: () => void;
-  onUpdateEpisode: (index: number, field: keyof EpisodeMetadata, val: any) => void;
+  onUpdateEpisode: (index: number, field: keyof EpisodeMetadata, val: EpisodeMetadata[keyof EpisodeMetadata]) => void;
   onDeleteEpisode: (index: number) => void;
   onFetchEpisodeSynopsis: (index: number) => void;
 }

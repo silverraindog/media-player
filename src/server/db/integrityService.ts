@@ -1,6 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import type { Database } from 'sql.js';
+import { queryRows } from './sqlHelpers';
 
 export type BrokenPathReason =
   | 'missing_on_disk'
@@ -64,11 +65,98 @@ export interface VaultIntegrityReport {
   orphanedRecords: OrphanedMetadataRecord[];
 }
 
+export interface SambaTreeNodeLike {
+  path?: string;
+  children?: SambaTreeNodeLike[];
+}
+
 export interface IntegrityServiceDeps {
   getDatabase: () => Promise<Database>;
   persistDbToDiskSync: () => void;
-  getVaultStateFromDisk: () => { sambaTree?: any[] } | null;
+  getVaultStateFromDisk: () => { sambaTree?: SambaTreeNodeLike[] } | null;
   dbPath: string;
+}
+
+interface RawEpisodeJson {
+  filePath?: string;
+  playbackUrl?: string;
+  [key: string]: unknown;
+}
+
+interface RawSeasonJson {
+  episodes?: RawEpisodeJson[];
+  [key: string]: unknown;
+}
+
+interface RawTrackJson {
+  filePath?: string;
+  playbackUrl?: string;
+  [key: string]: unknown;
+}
+
+interface RawMediaDataJson {
+  path?: string;
+  folderPath?: string;
+  localBlobUrl?: string;
+  playbackUrl?: string;
+  source?: string;
+  seasons?: RawSeasonJson[];
+  tracks?: RawTrackJson[];
+  [key: string]: unknown;
+}
+
+interface MediaIntegrityRow {
+  id: string;
+  media_type?: string | null;
+  title?: string | null;
+  recommended_folder?: string | null;
+  file_path?: string | null;
+  raw_data?: string | null;
+}
+
+interface WatchProgressIntegrityRow {
+  id: string;
+  series_id?: string | null;
+  series_title?: string | null;
+  season_number?: number | null;
+  episode_number?: number | null;
+}
+
+interface WatchHistoryIntegrityRow {
+  id: string;
+  media_id?: string | null;
+  series_id?: string | null;
+  title?: string | null;
+}
+
+interface WatchlistIntegrityRow {
+  id: string;
+  media_id?: string | null;
+  title?: string | null;
+}
+
+interface PlaybackSettingsIntegrityRow {
+  media_id: string;
+  subtitle_offset_ms?: number | null;
+  last_watched_seconds?: number | null;
+}
+
+interface CollectionIntegrityRow {
+  id: string;
+  name?: string | null;
+  item_ids_json?: string | null;
+  excluded_item_ids_json?: string | null;
+}
+
+interface ThumbIntegrityRow {
+  id: string;
+  media_path?: string | null;
+  title?: string | null;
+  media_type?: string | null;
+}
+
+interface MediaIdRow {
+  id: string;
 }
 
 function isAbsoluteLocalFsPath(p: string): boolean {
@@ -105,9 +193,9 @@ function normalizeIntegrityPath(s: string): string {
     .trim();
 }
 
-function collectSambaTreePathSet(sambaTree: any[]): Set<string> {
+function collectSambaTreePathSet(sambaTree: SambaTreeNodeLike[]): Set<string> {
   const paths = new Set<string>();
-  const walk = (nodes: any[]) => {
+  const walk = (nodes: SambaTreeNodeLike[]) => {
     for (const n of nodes) {
       if (!n) continue;
       if (typeof n.path === 'string' && n.path.trim()) {
@@ -134,7 +222,7 @@ export function createIntegrityService(deps: IntegrityServiceDeps) {
     const mountPathExists = mountPath ? fs.existsSync(mountPath) : false;
 
     const vaultState = getVaultStateFromDisk();
-    const sambaTree: any[] = Array.isArray(vaultState?.sambaTree) ? vaultState.sambaTree : [];
+    const sambaTree: SambaTreeNodeLike[] = Array.isArray(vaultState?.sambaTree) ? vaultState.sambaTree : [];
     const sambaPathSet = sambaTree.length > 0 ? collectSambaTreePathSet(sambaTree) : new Set<string>();
 
     const brokenPathItems: BrokenPathRecord[] = [];
@@ -143,26 +231,29 @@ export function createIntegrityService(deps: IntegrityServiceDeps) {
     const mediaIdSet = new Set<string>();
     const mediaPathSet = new Set<string>();
 
-    const mediaRes = db.exec(
+    const mediaRows = queryRows<MediaIntegrityRow>(
+      db,
       `SELECT id, media_type, title, recommended_folder, file_path, raw_data FROM media_items`
     );
-    const mediaRows = mediaRes.length > 0 ? mediaRes[0].values : [];
 
     for (const row of mediaRows) {
-      const id = String(row[0] || '');
-      const mediaType = String(row[1] || 'movie');
-      const title = String(row[2] || '');
-      const recFolder = typeof row[3] === 'string' ? row[3] : '';
-      const filePath = typeof row[4] === 'string' ? row[4] : '';
-      const rawDataStr = typeof row[5] === 'string' ? row[5] : '';
+      const id = String(row.id || '');
+      const mediaType = String(row.media_type || 'movie');
+      const title = String(row.title || '');
+      const recFolder = typeof row.recommended_folder === 'string' ? row.recommended_folder : '';
+      const filePath = typeof row.file_path === 'string' ? row.file_path : '';
+      const rawDataStr = typeof row.raw_data === 'string' ? row.raw_data : '';
 
       if (id) mediaIdSet.add(id);
 
-      let raw: any = null;
+      let raw: RawMediaDataJson | null = null;
       let rawJsonInvalid = false;
       if (rawDataStr && rawDataStr.trim()) {
         try {
-          raw = JSON.parse(rawDataStr);
+          const parsed: unknown = JSON.parse(rawDataStr);
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            raw = parsed as RawMediaDataJson;
+          }
         } catch {
           rawJsonInvalid = true;
         }
@@ -345,16 +436,16 @@ export function createIntegrityService(deps: IntegrityServiceDeps) {
       }
     }
 
-    const progressRes = db.exec(
+    const progressRows = queryRows<WatchProgressIntegrityRow>(
+      db,
       `SELECT id, series_id, series_title, season_number, episode_number FROM series_watch_progress`
     );
-    const progressRows = progressRes.length > 0 ? progressRes[0].values : [];
     for (const row of progressRows) {
-      const id = String(row[0] || '');
-      const seriesId = String(row[1] || '');
-      const seriesTitle = String(row[2] || 'Unknown Series');
-      const seasonNum = row[3] ?? 1;
-      const epNum = row[4] ?? 1;
+      const id = String(row.id || '');
+      const seriesId = String(row.series_id || '');
+      const seriesTitle = String(row.series_title || 'Unknown Series');
+      const seasonNum = row.season_number ?? 1;
+      const epNum = row.episode_number ?? 1;
       if (!seriesId || !mediaIdSet.has(seriesId)) {
         orphanedRecords.push({
           id,
@@ -366,13 +457,15 @@ export function createIntegrityService(deps: IntegrityServiceDeps) {
       }
     }
 
-    const historyRes = db.exec(`SELECT id, media_id, series_id, title FROM watch_history_log`);
-    const historyRows = historyRes.length > 0 ? historyRes[0].values : [];
+    const historyRows = queryRows<WatchHistoryIntegrityRow>(
+      db,
+      `SELECT id, media_id, series_id, title FROM watch_history_log`
+    );
     for (const row of historyRows) {
-      const id = String(row[0] || '');
-      const mediaId = row[1] ? String(row[1]) : '';
-      const seriesId = row[2] ? String(row[2]) : '';
-      const title = String(row[3] || 'Unknown');
+      const id = String(row.id || '');
+      const mediaId = row.media_id ? String(row.media_id) : '';
+      const seriesId = row.series_id ? String(row.series_id) : '';
+      const title = String(row.title || 'Unknown');
       const refId = mediaId || seriesId;
       if (refId && !mediaIdSet.has(refId) && !(seriesId && mediaIdSet.has(seriesId))) {
         orphanedRecords.push({
@@ -385,12 +478,14 @@ export function createIntegrityService(deps: IntegrityServiceDeps) {
       }
     }
 
-    const watchlistRes = db.exec(`SELECT id, media_id, title FROM user_watchlist`);
-    const watchlistRows = watchlistRes.length > 0 ? watchlistRes[0].values : [];
+    const watchlistRows = queryRows<WatchlistIntegrityRow>(
+      db,
+      `SELECT id, media_id, title FROM user_watchlist`
+    );
     for (const row of watchlistRows) {
-      const id = String(row[0] || '');
-      const mediaId = String(row[1] || '');
-      const title = String(row[2] || 'Untitled');
+      const id = String(row.id || '');
+      const mediaId = String(row.media_id || '');
+      const title = String(row.title || 'Untitled');
       if (!mediaId || !mediaIdSet.has(mediaId)) {
         orphanedRecords.push({
           id,
@@ -402,12 +497,12 @@ export function createIntegrityService(deps: IntegrityServiceDeps) {
       }
     }
 
-    const playbackRes = db.exec(
+    const playbackRows = queryRows<PlaybackSettingsIntegrityRow>(
+      db,
       `SELECT media_id, subtitle_offset_ms, last_watched_seconds FROM media_playback_settings`
     );
-    const playbackRows = playbackRes.length > 0 ? playbackRes[0].values : [];
     for (const row of playbackRows) {
-      const mediaId = String(row[0] || '');
+      const mediaId = String(row.media_id || '');
       if (!mediaId || !mediaIdSet.has(mediaId)) {
         orphanedRecords.push({
           id: mediaId,
@@ -419,33 +514,31 @@ export function createIntegrityService(deps: IntegrityServiceDeps) {
       }
     }
 
-    const collectionsRes = db.exec(
+    const collectionsRows = queryRows<CollectionIntegrityRow>(
+      db,
       `SELECT id, name, item_ids_json, excluded_item_ids_json FROM media_collections`
     );
-    const collectionsRows = collectionsRes.length > 0 ? collectionsRes[0].values : [];
     let danglingCollectionRefsCount = 0;
     for (const row of collectionsRows) {
-      const colId = String(row[0] || '');
-      const colName = String(row[1] || 'Collection');
+      const colId = String(row.id || '');
+      const colName = String(row.name || 'Collection');
       let itemIds: string[] = [];
       let excludedIds: string[] = [];
       try {
-        itemIds = JSON.parse(String(row[2] || '[]'));
+        const parsed: unknown = JSON.parse(String(row.item_ids_json || '[]'));
+        if (Array.isArray(parsed)) itemIds = parsed.map((entry) => String(entry));
       } catch (err) {
         console.warn('[Integrity] Failed parsing item_ids_json for collection', colId, err);
       }
       try {
-        excludedIds = JSON.parse(String(row[3] || '[]'));
+        const parsed: unknown = JSON.parse(String(row.excluded_item_ids_json || '[]'));
+        if (Array.isArray(parsed)) excludedIds = parsed.map((entry) => String(entry));
       } catch (err) {
         console.warn('[Integrity] Failed parsing excluded_item_ids_json for collection', colId, err);
       }
 
-      const danglingItems = (Array.isArray(itemIds) ? itemIds : []).filter(
-        (mid) => !mediaIdSet.has(String(mid))
-      );
-      const danglingExcluded = (Array.isArray(excludedIds) ? excludedIds : []).filter(
-        (mid) => !mediaIdSet.has(String(mid))
-      );
+      const danglingItems = itemIds.filter((mid) => !mediaIdSet.has(String(mid)));
+      const danglingExcluded = excludedIds.filter((mid) => !mediaIdSet.has(String(mid)));
       const totalDangling = danglingItems.length + danglingExcluded.length;
       if (totalDangling > 0) {
         danglingCollectionRefsCount += totalDangling;
@@ -459,13 +552,15 @@ export function createIntegrityService(deps: IntegrityServiceDeps) {
       }
     }
 
-    const thumbRes = db.exec(`SELECT id, media_path, title, media_type FROM thumbnail_metadata_cache`);
-    const thumbRows = thumbRes.length > 0 ? thumbRes[0].values : [];
+    const thumbRows = queryRows<ThumbIntegrityRow>(
+      db,
+      `SELECT id, media_path, title, media_type FROM thumbnail_metadata_cache`
+    );
     for (const row of thumbRows) {
-      const id = String(row[0] || '');
-      const mediaPath = String(row[1] || '');
-      const title = String(row[2] || mediaPath);
-      const mediaType = String(row[3] || 'movie');
+      const id = String(row.id || '');
+      const mediaPath = String(row.media_path || '');
+      const title = String(row.title || mediaPath);
+      const mediaType = String(row.media_type || 'movie');
       const normPath = normalizeIntegrityPath(mediaPath);
 
       const hasSambaMatch =
@@ -582,33 +677,36 @@ export function createIntegrityService(deps: IntegrityServiceDeps) {
           let nextRawStr = rawStr;
           if (rawStr) {
             try {
-              const parsed = JSON.parse(rawStr);
-              if (typeof parsed.localBlobUrl === 'string' && parsed.localBlobUrl.startsWith('blob:')) {
-                delete parsed.localBlobUrl;
+              const parsedJson: unknown = JSON.parse(rawStr);
+              if (parsedJson && typeof parsedJson === 'object' && !Array.isArray(parsedJson)) {
+                const parsed = parsedJson as RawMediaDataJson;
+                if (typeof parsed.localBlobUrl === 'string' && parsed.localBlobUrl.startsWith('blob:')) {
+                  delete parsed.localBlobUrl;
+                }
+                if (typeof parsed.playbackUrl === 'string' && parsed.playbackUrl.startsWith('blob:')) {
+                  delete parsed.playbackUrl;
+                }
+                if (Array.isArray(parsed.seasons)) {
+                  parsed.seasons = parsed.seasons.map((s) => ({
+                    ...s,
+                    episodes: Array.isArray(s.episodes)
+                      ? s.episodes.map((ep) =>
+                          typeof ep?.playbackUrl === 'string' && ep.playbackUrl.startsWith('blob:')
+                            ? { ...ep, playbackUrl: undefined }
+                            : ep
+                        )
+                      : s.episodes,
+                  }));
+                }
+                if (Array.isArray(parsed.tracks)) {
+                  parsed.tracks = parsed.tracks.map((tr) =>
+                    typeof tr?.playbackUrl === 'string' && tr.playbackUrl.startsWith('blob:')
+                      ? { ...tr, playbackUrl: undefined }
+                      : tr
+                  );
+                }
+                nextRawStr = JSON.stringify(parsed);
               }
-              if (typeof parsed.playbackUrl === 'string' && parsed.playbackUrl.startsWith('blob:')) {
-                delete parsed.playbackUrl;
-              }
-              if (Array.isArray(parsed.seasons)) {
-                parsed.seasons = parsed.seasons.map((s: any) => ({
-                  ...s,
-                  episodes: Array.isArray(s.episodes)
-                    ? s.episodes.map((ep: any) =>
-                        typeof ep?.playbackUrl === 'string' && ep.playbackUrl.startsWith('blob:')
-                          ? { ...ep, playbackUrl: undefined }
-                          : ep
-                      )
-                    : s.episodes,
-                }));
-              }
-              if (Array.isArray(parsed.tracks)) {
-                parsed.tracks = parsed.tracks.map((tr: any) =>
-                  typeof tr?.playbackUrl === 'string' && tr.playbackUrl.startsWith('blob:')
-                    ? { ...tr, playbackUrl: undefined }
-                    : tr
-                );
-              }
-              nextRawStr = JSON.stringify(parsed);
             } catch (err) {
               console.warn('[Integrity] Failed parsing raw_data during stale blob cleanup for', item.id, err);
             }
@@ -648,10 +746,8 @@ export function createIntegrityService(deps: IntegrityServiceDeps) {
             db.run(`DELETE FROM thumbnail_metadata_cache WHERE id = ?`, [orphan.id]);
             removedOrphanedRows++;
           } else if (orphan.table === 'media_collections') {
-            const mediaIdRes = db.exec(`SELECT id FROM media_items`);
-            const validMediaIds = new Set<string>(
-              mediaIdRes.length > 0 ? mediaIdRes[0].values.map((v) => String(v[0])) : []
-            );
+            const mediaIdRows = queryRows<MediaIdRow>(db, `SELECT id FROM media_items`);
+            const validMediaIds = new Set<string>(mediaIdRows.map((row) => String(row.id)));
             colStmt.bind([orphan.id]);
             const foundCol = colStmt.step();
             const colRow = foundCol
@@ -662,12 +758,14 @@ export function createIntegrityService(deps: IntegrityServiceDeps) {
               let itemIds: string[] = [];
               let excludedIds: string[] = [];
               try {
-                itemIds = JSON.parse(String(colRow.item_ids_json || '[]'));
+                const parsed: unknown = JSON.parse(String(colRow.item_ids_json || '[]'));
+                if (Array.isArray(parsed)) itemIds = parsed.map((entry) => String(entry));
               } catch (err) {
                 console.warn('[Integrity] Failed parsing collection item_ids_json during cleanup:', err);
               }
               try {
-                excludedIds = JSON.parse(String(colRow.excluded_item_ids_json || '[]'));
+                const parsed: unknown = JSON.parse(String(colRow.excluded_item_ids_json || '[]'));
+                if (Array.isArray(parsed)) excludedIds = parsed.map((entry) => String(entry));
               } catch (err) {
                 console.warn('[Integrity] Failed parsing collection excluded_item_ids_json during cleanup:', err);
               }

@@ -2,6 +2,7 @@ import type { Router, Request, Response } from 'express';
 import fs from 'fs';
 import path from 'path';
 import { execFile, spawn } from 'child_process';
+import { getErrorCode, getErrorMessage } from '../errorUtils';
 import { resolveAllowedMediaFile } from '../sambaPaths';
 import {
   resolveFfmpegBinary,
@@ -61,10 +62,10 @@ export function registerSambaStreamRoutes(router: Router): void {
           });
         }
       });
-    } catch (e: any) {
+    } catch (e: unknown) {
       res.json({
         available: false,
-        error: e?.message,
+        error: getErrorMessage(e),
         message: 'Failed to probe FFmpeg diagnostics.',
         hwSupport: { nvenc: false, videotoolbox: false, vaapi: false },
         docUrl: 'https://ffmpeg.org/download.html',
@@ -209,8 +210,8 @@ export function registerSambaStreamRoutes(router: Router): void {
             const forceKill = setTimeout(() => {
               try {
                 if (!ffmpegProc.killed) ffmpegProc.kill('SIGKILL');
-              } catch (err: any) {
-                console.warn('[Samba Stream] SIGKILL cleanup failed:', err?.message || err);
+              } catch (err: unknown) {
+                console.warn('[Samba Stream] SIGKILL cleanup failed:', getErrorMessage(err));
               }
             }, 2000);
             forceKill.unref();
@@ -254,12 +255,12 @@ export function registerSambaStreamRoutes(router: Router): void {
           }
         });
 
-        ffmpegProc.on('error', (error: any) => {
+        ffmpegProc.on('error', (error: unknown) => {
           res.off('drain', onDrain);
           if (!res.headersSent) {
-            const msg = error?.code === 'ENOENT'
+            const msg = getErrorCode(error) === 'ENOENT'
               ? 'FFmpeg binary not found for Samba stream transcoding.'
-              : `Failed to start FFmpeg: ${error?.message || 'Unknown error'}`;
+              : `Failed to start FFmpeg: ${getErrorMessage(error) || 'Unknown error'}`;
             res.status(503).json({ error: msg });
           } else if (!res.writableEnded) {
             res.end();
@@ -348,9 +349,9 @@ export function registerSambaStreamRoutes(router: Router): void {
         res.on('close', cleanupFullStream);
         file.pipe(res);
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('Samba stream error:', err);
-      res.status(500).json({ error: 'Failed to stream media from Samba share', details: err?.message });
+      res.status(500).json({ error: 'Failed to stream media from Samba share', details: getErrorMessage(err) });
     }
   });
 }

@@ -1,17 +1,20 @@
 import fs from 'fs';
 import path from 'path';
+import { getErrorMessage } from '../errorUtils';
 import {
   SAMBA_SHARE_ROOT,
   resolveSambaFullPath,
   sanitizeTauriPath,
 } from '../sambaPaths';
 
-export function resolveStreamSourceFile(targetPath: string, queryParams: any = {}): string | null {
+export type StreamQueryParams = Record<string, unknown>;
+
+export function resolveStreamSourceFile(targetPath: string, queryParams: StreamQueryParams = {}): string | null {
   if (!targetPath) return null;
 
-  const seasonQuery = queryParams.season !== undefined ? parseInt(queryParams.season as string, 10) : undefined;
-  const episodeQuery = queryParams.episode !== undefined ? parseInt(queryParams.episode as string, 10) : undefined;
-  const fileQuery = ((queryParams.file || '') as string).trim();
+  const seasonQuery = queryParams.season !== undefined ? parseInt(String(queryParams.season), 10) : undefined;
+  const episodeQuery = queryParams.episode !== undefined ? parseInt(String(queryParams.episode), 10) : undefined;
+  const fileQuery = typeof queryParams.file === 'string' ? queryParams.file.trim() : '';
 
   const cleanRaw = sanitizeTauriPath(targetPath);
 
@@ -57,8 +60,8 @@ export function resolveStreamSourceFile(targetPath: string, queryParams: any = {
         }
       }
     }
-  } catch (e: any) {
-    console.warn('[Stream Resolve] Failed enumerating /Volumes mounts:', e?.message || e);
+  } catch (e: unknown) {
+    console.warn('[Stream Resolve] Failed enumerating /Volumes mounts:', getErrorMessage(e));
   }
 
   const videoAudioExtensions = new Set([
@@ -125,8 +128,8 @@ export function resolveStreamSourceFile(targetPath: string, queryParams: any = {
           const found = findInDir(root);
           if (found) return found;
         }
-      } catch (e: any) {
-        console.warn(`[Stream Resolve] Failed inspecting root "${root}":`, e?.message || e);
+      } catch (e: unknown) {
+        console.warn(`[Stream Resolve] Failed inspecting root "${root}":`, getErrorMessage(e));
       }
     }
   }

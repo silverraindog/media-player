@@ -3,7 +3,9 @@ import os from 'os';
 import path from 'path';
 import crypto from 'crypto';
 import type { spawn } from 'child_process';
+import { getErrorMessage } from '../errorUtils';
 import type { StreamProbeResult } from '../mediaTranscoder';
+import type { StreamQueryParams } from './streamResolver';
 
 export interface HlsSessionRecord {
   sessionId: string;
@@ -25,12 +27,12 @@ export const hlsSessionStartups = new Map<string, Promise<void>>();
 
 const MAX_ACTIVE_HLS_SESSIONS = 4;
 
-export function getHlsSessionKey(mediaId: string, resolvedPath: string, queryParams: any): string {
-  const preset = (queryParams.preset as string) || '';
-  const hwaccel = ((queryParams.hwaccel as string) || '').toLowerCase();
-  const codec = ((queryParams.codec as string) || 'h264').toLowerCase();
+export function getHlsSessionKey(mediaId: string, resolvedPath: string, queryParams: StreamQueryParams): string {
+  const preset = typeof queryParams.preset === 'string' ? queryParams.preset : '';
+  const hwaccel = typeof queryParams.hwaccel === 'string' ? queryParams.hwaccel.toLowerCase() : '';
+  const codec = typeof queryParams.codec === 'string' ? queryParams.codec.toLowerCase() : 'h264';
   const forceTranscode = queryParams.forceTranscode === 'true';
-  const audioTrack = parseInt((queryParams.audioTrack as string) || '0', 10);
+  const audioTrack = parseInt(typeof queryParams.audioTrack === 'string' ? queryParams.audioTrack : '0', 10);
   const fingerprint = resolvedPath + preset + hwaccel + codec + forceTranscode + audioTrack;
   return `${mediaId}_${crypto.createHash('md5').update(fingerprint).digest('hex').slice(0, 10)}`;
 }
@@ -44,21 +46,21 @@ export function destroyHlsSession(key: string, session: HlsSessionRecord, reason
       const fk = setTimeout(() => {
         try {
           if (!p.killed) p.kill('SIGKILL');
-        } catch (err: any) {
-          console.warn(`[FFmpeg HLS] SIGKILL cleanup failed for ${key}:`, err?.message || err);
+        } catch (err: unknown) {
+          console.warn(`[FFmpeg HLS] SIGKILL cleanup failed for ${key}:`, getErrorMessage(err));
         }
       }, 2000);
       fk.unref();
     }
-  } catch (err: any) {
-    console.warn(`[FFmpeg HLS] Failed terminating process for ${key}:`, err?.message || err);
+  } catch (err: unknown) {
+    console.warn(`[FFmpeg HLS] Failed terminating process for ${key}:`, getErrorMessage(err));
   }
   if (reason) {
     console.log(`[FFmpeg HLS] ${reason}: ${key}`);
   }
   if (session.sessionDir) {
-    return fs.promises.rm(session.sessionDir, { recursive: true, force: true }).catch((err: any) => {
-      console.warn(`[FFmpeg HLS] Failed removing session directory "${session.sessionDir}":`, err?.message || err);
+    return fs.promises.rm(session.sessionDir, { recursive: true, force: true }).catch((err: unknown) => {
+      console.warn(`[FFmpeg HLS] Failed removing session directory "${session.sessionDir}":`, getErrorMessage(err));
     });
   }
   return Promise.resolve();
@@ -114,8 +116,8 @@ export function cleanupAllHlsSessions(hlsGcInterval: NodeJS.Timeout): void {
       if (fs.existsSync(session.sessionDir)) {
         fs.rmSync(session.sessionDir, { recursive: true, force: true });
       }
-    } catch (err: any) {
-      console.warn(`[FFmpeg HLS Shutdown] Cleanup failed for ${key}:`, err?.message || err);
+    } catch (err: unknown) {
+      console.warn(`[FFmpeg HLS Shutdown] Cleanup failed for ${key}:`, getErrorMessage(err));
     }
     activeHlsStreamSessions.delete(key);
   }
@@ -126,8 +128,8 @@ export function playlistIsReady(candidate: HlsSessionRecord): boolean {
   try {
     const content = fs.readFileSync(candidate.playlistPath, 'utf8');
     return content.includes('.ts') || content.includes('.m4s') || content.includes('#EXT-X-ENDLIST');
-  } catch (err: any) {
-    console.warn(`[FFmpeg HLS] Failed reading playlist "${candidate.playlistPath}":`, err?.message || err);
+  } catch (err: unknown) {
+    console.warn(`[FFmpeg HLS] Failed reading playlist "${candidate.playlistPath}":`, getErrorMessage(err));
   }
   return false;
 }

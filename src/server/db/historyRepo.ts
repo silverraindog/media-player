@@ -1,5 +1,7 @@
+import type { SqlValue } from 'sql.js';
 import type { DbContext } from './thumbnailRepo';
 import { generateId } from '../../utils/idGenerator';
+import { queryFirstRow, queryRows } from './sqlHelpers';
 
 export interface WatchProgressDb {
   id: string;
@@ -14,6 +16,9 @@ export interface WatchProgressDb {
   is_completed: number; // 0 or 1
   last_watched_at: string;
   notes?: string;
+  poster_url?: string;
+  rating?: number;
+  synopsis?: string;
 }
 
 export interface WatchHistoryLogDb {
@@ -43,103 +48,122 @@ export interface WatchHistoryDbRecord {
   watched_at: string;
 }
 
+export type WatchHistoryStatusFilter = 'all' | 'completed' | 'in-progress';
+export type WatchHistorySortOption = 'recent' | 'progress-desc' | 'title-asc';
+
+export interface WatchHistoryQueryOptions {
+  limit?: number;
+  offset?: number;
+  mediaType?: string;
+  status?: WatchHistoryStatusFilter | string;
+  sort?: WatchHistorySortOption | string;
+  search?: string;
+}
+
+interface WatchHistoryStatsRow {
+  total?: number | null;
+  movies?: number | null;
+  series?: number | null;
+  albums?: number | null;
+  completed?: number | null;
+  total_seconds?: number | null;
+}
+
+function resolveWatchHistoryOrderBy(sort?: string): string {
+  switch ((sort || '').trim().toLowerCase()) {
+    case 'progress-desc':
+      return 'progress_percentage DESC, watched_at DESC';
+    case 'title-asc':
+      return 'title COLLATE NOCASE ASC, watched_at DESC';
+    case 'recent':
+    default:
+      return 'watched_at DESC';
+  }
+}
+
 export function createHistoryRepo(ctx: DbContext) {
   const { getDatabase, persistDbToDisk } = ctx;
 
   async function getAllWatchProgress(): Promise<WatchProgressDb[]> {
     const db = await getDatabase();
-    const res = db.exec(`
-      SELECT p.*, m.poster_url, m.rating, m.synopsis
-      FROM series_watch_progress p
-      LEFT JOIN media_items m ON p.series_id = m.id
-      ORDER BY p.last_watched_at DESC
-    `);
-    if (res.length === 0) return [];
-    const columns = res[0].columns;
-    return res[0].values.map((row) => {
-      const item: any = {};
-      columns.forEach((col, idx) => {
-        item[col] = row[idx];
-      });
-      return item as WatchProgressDb;
-    });
+    return queryRows<WatchProgressDb>(
+      db,
+      `SELECT p.*, m.poster_url, m.rating, m.synopsis
+       FROM series_watch_progress p
+       LEFT JOIN media_items m ON p.series_id = m.id
+       ORDER BY p.last_watched_at DESC`
+    );
   }
 
   async function getSeriesProgress(seriesId: string): Promise<WatchProgressDb | null> {
     const db = await getDatabase();
-    const res = db.exec(
+    return queryFirstRow<WatchProgressDb>(
+      db,
       `SELECT * FROM series_watch_progress WHERE series_id = ? OR id = ? ORDER BY last_watched_at DESC LIMIT 1`,
       [seriesId, `prog-${seriesId}`]
     );
-    if (res.length === 0 || res[0].values.length === 0) return null;
-    const columns = res[0].columns;
-    const row = res[0].values[0];
-    const item: any = {};
-    columns.forEach((col, idx) => {
-      item[col] = row[idx];
-    });
-    return item as WatchProgressDb;
   }
 
   async function getAllProgressForSeries(seriesId: string): Promise<WatchProgressDb[]> {
     const db = await getDatabase();
-    const res = db.exec(
+    return queryRows<WatchProgressDb>(
+      db,
       `SELECT * FROM series_watch_progress WHERE series_id = ? OR id LIKE ? ORDER BY season_number ASC, episode_number ASC`,
       [seriesId, `prog-${seriesId}%`]
     );
-    if (res.length === 0) return [];
-    const columns = res[0].columns;
-    return res[0].values.map((row) => {
-      const item: any = {};
-      columns.forEach((col, idx) => {
-        item[col] = row[idx];
-      });
-      return item as WatchProgressDb;
-    });
   }
 
-  async function getWatchHistoryFromDb(options?: {
-    limit?: number;
-    mediaType?: string;
-    search?: string;
-  }): Promise<WatchHistoryDbRecord[]> {
+  async function getWatchHistoryFromDb(options?: WatchHistoryQueryOptions): Promise<WatchHistoryDbRecord[]> {
     const db = await getDatabase();
-    const limit = options?.limit || 100;
-    let query = `SELECT * FROM watch_history_log`;
-    const conditions: string[] = [];
-    const params: any[] = [];
+    const rawLimit = options?.limit !== undefined ? Number(options.limit) : 100;
+    const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(Math.floor(rawLimit), 5000)) : 100;
+    const rawOffset = options?.offset !== undefined ? Number(options.offset) : 0;
+    const offset = Number.isFinite(rawOffset) && rawOffset > 0 ? Math.floor(rawOffset) : 0;
 
-    if (options?.mediaType && options.mediaType !== 'all') {
-      conditions.push(`media_type = ?`);
-      params.push(options.mediaType);
+    const conditions: string[] = [];
+    const params: SqlValue[] = [];
+
+    const lowerType = (options?.mediaType || '').trim().toLowerCase();
+    if (lowerType && lowerType !== 'all') {
+      if (lowerType === 'movie' || lowerType === 'movies') {
+        conditions.push(`media_type = ?`);
+        params.push('movie');
+      } else if (lowerType === 'series' || lowerType === 'tv' || lowerType === 'shows') {
+        conditions.push(`media_type = ?`);
+        params.push('series');
+      } else if (lowerType === 'album' || lowerType === 'albums' || lowerType === 'music' || lowerType === 'audio') {
+        conditions.push(`media_type IN ('album', 'music', 'audio')`);
+      } else {
+        conditions.push(`media_type = ?`);
+        params.push(lowerType);
+      }
     }
 
-    if (options?.search && options.search.trim().length > 0) {
-      conditions.push(`(title LIKE ? OR episode_title LIKE ?)`);
-      const term = `%${options.search.trim()}%`;
+    const lowerStatus = (options?.status || '').trim().toLowerCase();
+    if (lowerStatus === 'completed') {
+      conditions.push(`(is_completed = 1 OR progress_percentage >= 90)`);
+    } else if (lowerStatus === 'in-progress') {
+      conditions.push(`(COALESCE(is_completed, 0) = 0 AND COALESCE(progress_percentage, 0) < 90)`);
+    }
+
+    const trimmedSearch = (options?.search || '').trim();
+    if (trimmedSearch.length > 0) {
+      conditions.push(`(title LIKE ? COLLATE NOCASE OR episode_title LIKE ? COLLATE NOCASE)`);
+      const term = `%${trimmedSearch}%`;
       params.push(term, term);
     }
 
-    if (conditions.length > 0) {
-      query += ` WHERE ` + conditions.join(' AND ');
-    }
-
-    query += ` ORDER BY watched_at DESC LIMIT ?`;
+    const whereSql = conditions.length > 0 ? ` WHERE ${conditions.join(' AND ')}` : '';
+    const orderBySql = resolveWatchHistoryOrderBy(options?.sort);
+    let query = `SELECT * FROM watch_history_log${whereSql} ORDER BY ${orderBySql} LIMIT ?`;
     params.push(limit);
 
-    const stmt = db.prepare(query);
-    try {
-      if (params.length > 0) {
-        stmt.bind(params);
-      }
-      const items: WatchHistoryDbRecord[] = [];
-      while (stmt.step()) {
-        items.push(stmt.getAsObject() as unknown as WatchHistoryDbRecord);
-      }
-      return items;
-    } finally {
-      stmt.free();
+    if (offset > 0) {
+      query += ` OFFSET ?`;
+      params.push(offset);
     }
+
+    return queryRows<WatchHistoryDbRecord>(db, query, params);
   }
 
   async function recordWatchHistoryInDb(item: {
@@ -177,24 +201,15 @@ export function createHistoryRepo(ctx: DbContext) {
         ? `SELECT id FROM watch_history_log WHERE media_id = ? ORDER BY watched_at DESC LIMIT 1`
         : `SELECT id FROM watch_history_log WHERE title = ? ORDER BY watched_at DESC LIMIT 1`;
 
-    const checkParams =
+    const checkParams: SqlValue[] =
       item.series_id && item.season_number && item.episode_number
         ? [item.series_id, item.season_number, item.episode_number]
         : item.media_id
         ? [item.media_id]
         : [item.title];
 
-    const checkStmt = db.prepare(checkSql);
-    let existingId: string | null = null;
-    try {
-      checkStmt.bind(checkParams);
-      if (checkStmt.step()) {
-        const row = checkStmt.get();
-        existingId = row && row.length > 0 ? (row[0] as string) : null;
-      }
-    } finally {
-      checkStmt.free();
-    }
+    const existingRow = queryFirstRow<{ id?: string }>(db, checkSql, checkParams);
+    const existingId = existingRow?.id ? String(existingRow.id) : null;
 
     if (existingId) {
       db.run(
@@ -356,18 +371,19 @@ export function createHistoryRepo(ctx: DbContext) {
     totalHoursWatched: number;
   }> {
     const db = await getDatabase();
-    const res = db.exec(`
-      SELECT
+    const row = queryFirstRow<WatchHistoryStatsRow>(
+      db,
+      `SELECT
         COUNT(*) as total,
         SUM(CASE WHEN media_type = 'movie' THEN 1 ELSE 0 END) as movies,
         SUM(CASE WHEN media_type = 'series' THEN 1 ELSE 0 END) as series,
         SUM(CASE WHEN media_type = 'album' THEN 1 ELSE 0 END) as albums,
         SUM(CASE WHEN is_completed = 1 THEN 1 ELSE 0 END) as completed,
         COALESCE(SUM(playback_position_seconds), 0) as total_seconds
-      FROM watch_history_log
-    `);
+      FROM watch_history_log`
+    );
 
-    if (res.length === 0 || res[0].values.length === 0) {
+    if (!row) {
       return {
         totalWatched: 0,
         moviesWatched: 0,
@@ -379,13 +395,12 @@ export function createHistoryRepo(ctx: DbContext) {
       };
     }
 
-    const row = res[0].values[0];
-    const total = Number(row[0] || 0);
-    const movies = Number(row[1] || 0);
-    const series = Number(row[2] || 0);
-    const albums = Number(row[3] || 0);
-    const completed = Number(row[4] || 0);
-    const totalSecs = Number(row[5] || 0);
+    const total = Number(row.total || 0);
+    const movies = Number(row.movies || 0);
+    const series = Number(row.series || 0);
+    const albums = Number(row.albums || 0);
+    const completed = Number(row.completed || 0);
+    const totalSecs = Number(row.total_seconds || 0);
 
     return {
       totalWatched: total,

@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import initSqlJs from 'sql.js';
 import { createMediaRepo } from '../src/server/db/mediaRepo';
+import { createHistoryRepo } from '../src/server/db/historyRepo';
+import { createCollectionsRepo } from '../src/server/db/collectionsRepo';
+import { createThumbnailRepo } from '../src/server/db/thumbnailRepo';
+import { createIntegrityService } from '../src/server/db/integrityService';
 import { runPathSanitizerTests } from '../src/utils/pathSanitizer.test';
 import { isReadOnlySql } from '../src/server/db/sqlGuard';
 import { calculateMediaSizeBytes } from '../src/server/db/mediaSize';
@@ -1086,6 +1090,567 @@ async function main() {
         searchPagedPayload.watchlist.map((w: any) => w.media_id),
         ['s-gamma']
       );
+    } finally {
+      clearOfflineCacheActive();
+      if (prevWindow === undefined) delete g.window;
+      else g.window = prevWindow;
+      if (prevLocalStorage === undefined) delete g.localStorage;
+      else g.localStorage = prevLocalStorage;
+    }
+  });
+
+  await test('createHistoryRepo filters by type/status/search, sorts, tracks progress, and uses compound indices', async () => {
+    const SQL = await initSqlJs();
+    const db = new SQL.Database();
+    try {
+      db.run(`
+        CREATE TABLE media_items (
+          id TEXT PRIMARY KEY,
+          media_type TEXT NOT NULL,
+          title TEXT NOT NULL,
+          original_title TEXT,
+          synopsis TEXT NOT NULL,
+          year INTEGER,
+          rating REAL,
+          poster_url TEXT,
+          fanart_url TEXT,
+          genres TEXT,
+          cast TEXT,
+          recommended_folder TEXT,
+          raw_data TEXT,
+          file_size_bytes INTEGER DEFAULT 0,
+          created_at TEXT DEFAULT (datetime('now')),
+          updated_at TEXT DEFAULT (datetime('now')),
+          file_path TEXT
+        );
+        CREATE TABLE series_watch_progress (
+          id TEXT PRIMARY KEY,
+          series_id TEXT NOT NULL,
+          series_title TEXT NOT NULL,
+          season_number INTEGER NOT NULL,
+          episode_number INTEGER NOT NULL,
+          episode_title TEXT,
+          playback_position_seconds INTEGER DEFAULT 0,
+          total_duration_seconds INTEGER DEFAULT 0,
+          progress_percentage REAL DEFAULT 0,
+          is_completed INTEGER DEFAULT 0,
+          last_watched_at TEXT DEFAULT (datetime('now')),
+          notes TEXT
+        );
+        CREATE TABLE thumbnail_metadata_cache (
+          id TEXT PRIMARY KEY,
+          media_path TEXT NOT NULL UNIQUE,
+          title TEXT NOT NULL,
+          last_accessed_at INTEGER NOT NULL
+        );
+        CREATE TABLE watch_history_log (
+          id TEXT PRIMARY KEY,
+          media_id TEXT,
+          series_id TEXT,
+          media_type TEXT DEFAULT 'movie',
+          title TEXT NOT NULL,
+          season_number INTEGER,
+          episode_number INTEGER,
+          episode_title TEXT,
+          poster_url TEXT,
+          duration_seconds INTEGER DEFAULT 0,
+          playback_position_seconds INTEGER DEFAULT 0,
+          progress_percentage REAL DEFAULT 0,
+          is_completed INTEGER DEFAULT 0,
+          watched_at TEXT DEFAULT (datetime('now'))
+        );
+        CREATE TABLE user_watchlist (
+          id TEXT PRIMARY KEY,
+          media_id TEXT NOT NULL UNIQUE,
+          title TEXT NOT NULL,
+          media_type TEXT NOT NULL,
+          year INTEGER,
+          rating REAL,
+          poster_url TEXT,
+          genres TEXT,
+          synopsis TEXT,
+          added_at TEXT DEFAULT (datetime('now'))
+        );
+      `);
+
+      const mediaRepo = createMediaRepo({
+        getDatabase: async () => db,
+        persistDbToDisk: () => {},
+        hasDbInstance: () => true,
+      });
+      const historyRepo = createHistoryRepo({
+        getDatabase: async () => db,
+        persistDbToDisk: () => {},
+      });
+
+      const idxRes = await mediaRepo.ensureMediaLibraryIndexes();
+      assert.equal(idxRes.success, true);
+      assert.ok(idxRes.historyIndexes.includes('idx_watch_history_type_watched'));
+      assert.ok(idxRes.historyIndexes.includes('idx_watch_history_type_completed_watched'));
+      assert.ok(idxRes.historyIndexes.includes('idx_watch_history_completed_watched'));
+      assert.ok(idxRes.progressIndexes.includes('idx_watch_progress_series_ep'));
+
+      await historyRepo.recordWatchHistoryInDb({
+        id: 'h-beta',
+        media_id: 'm-beta',
+        media_type: 'movie',
+        title: 'Beta Completed Film',
+        duration_seconds: 6000,
+        playback_position_seconds: 5800,
+        progress_percentage: 96.7,
+        is_completed: 1,
+      });
+      await historyRepo.recordWatchHistoryInDb({
+        id: 'h-alpha',
+        media_id: 'm-alpha',
+        media_type: 'movie',
+        title: 'Alpha In-Progress Film',
+        duration_seconds: 6000,
+        playback_position_seconds: 2700,
+        progress_percentage: 45,
+        is_completed: 0,
+      });
+      await historyRepo.recordWatchHistoryInDb({
+        id: 'h-gamma',
+        series_id: 's-gamma',
+        media_type: 'series',
+        title: 'Gamma Signal',
+        season_number: 1,
+        episode_number: 2,
+        episode_title: 'The Relay',
+        duration_seconds: 3000,
+        playback_position_seconds: 2850,
+        progress_percentage: 95,
+        is_completed: 1,
+      });
+
+      const inProgressMovies = await historyRepo.getWatchHistoryFromDb({
+        mediaType: 'movie',
+        status: 'in-progress',
+      });
+      assert.deepEqual(
+        inProgressMovies.map((h) => h.id),
+        ['h-alpha']
+      );
+
+      const completedAll = await historyRepo.getWatchHistoryFromDb({
+        status: 'completed',
+        sort: 'title-asc',
+      });
+      assert.deepEqual(
+        completedAll.map((h) => h.id),
+        ['h-beta', 'h-gamma']
+      );
+
+      const sortedByProgress = await historyRepo.getWatchHistoryFromDb({
+        sort: 'progress-desc',
+      });
+      assert.deepEqual(
+        sortedByProgress.map((h) => h.id),
+        ['h-beta', 'h-gamma', 'h-alpha']
+      );
+
+      const searchMatch = await historyRepo.getWatchHistoryFromDb({
+        search: 'Relay',
+      });
+      assert.deepEqual(
+        searchMatch.map((h) => h.id),
+        ['h-gamma']
+      );
+
+      const paged = await historyRepo.getWatchHistoryFromDb({
+        sort: 'progress-desc',
+        limit: 1,
+        offset: 1,
+      });
+      assert.deepEqual(
+        paged.map((h) => h.id),
+        ['h-gamma']
+      );
+
+      const stats = await historyRepo.getWatchHistoryStats();
+      assert.equal(stats.totalWatched, 3);
+      assert.equal(stats.moviesWatched, 2);
+      assert.equal(stats.seriesEpisodesWatched, 1);
+      assert.equal(stats.completedCount, 2);
+
+      await historyRepo.updateWatchProgressInDb({
+        series_id: 's-gamma',
+        series_title: 'Gamma Signal',
+        season_number: 1,
+        episode_number: 3,
+        episode_title: 'Afterglow',
+        playback_position_seconds: 1200,
+        total_duration_seconds: 2400,
+        progress_percentage: 50,
+        is_completed: false,
+      });
+      const seriesList = await historyRepo.getAllProgressForSeries('s-gamma');
+      assert.ok(seriesList.some((p) => p.episode_number === 3 && p.progress_percentage === 50));
+      const latestSeries = await historyRepo.getSeriesProgress('s-gamma');
+      assert.equal(latestSeries?.episode_number, 3);
+
+      const explainPlan = (sql: string) => {
+        const res = db.exec(`EXPLAIN QUERY PLAN ${sql}`);
+        return JSON.stringify(res[0]?.values || []);
+      };
+
+      assert.ok(
+        explainPlan(
+          "SELECT id, title FROM watch_history_log WHERE media_type = 'movie' ORDER BY watched_at DESC"
+        ).includes('idx_watch_history_type_watched')
+      );
+      assert.ok(
+        explainPlan(
+          "SELECT id, title FROM watch_history_log WHERE media_type = 'movie' AND is_completed = 1 ORDER BY watched_at DESC"
+        ).includes('idx_watch_history_type_completed_watched')
+      );
+      assert.ok(
+        explainPlan(
+          "SELECT id, episode_number FROM series_watch_progress WHERE series_id = 's-gamma' ORDER BY season_number ASC, episode_number ASC"
+        ).includes('idx_watch_progress_series_ep')
+      );
+
+      await historyRepo.deleteWatchHistoryItemFromDb('h-alpha');
+      assert.equal((await historyRepo.getWatchHistoryFromDb()).length, 2);
+      await historyRepo.clearWatchHistoryFromDb();
+      assert.equal((await historyRepo.getWatchHistoryFromDb()).length, 0);
+    } finally {
+      db.close();
+    }
+  });
+
+  await test('createCollectionsRepo manages smart playlists and collections with prepared statements', async () => {
+    const SQL = await initSqlJs();
+    const db = new SQL.Database();
+    try {
+      db.run(`
+        CREATE TABLE smart_playlists (
+          id TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          description TEXT,
+          rules_json TEXT NOT NULL,
+          created_at TEXT DEFAULT (datetime('now'))
+        );
+        CREATE TABLE media_collections (
+          id TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          description TEXT,
+          poster_url TEXT,
+          fanart_url TEXT,
+          source TEXT DEFAULT 'custom',
+          folder_path TEXT,
+          item_ids_json TEXT NOT NULL,
+          excluded_item_ids_json TEXT DEFAULT '[]',
+          created_at TEXT DEFAULT (datetime('now')),
+          updated_at TEXT DEFAULT (datetime('now'))
+        );
+      `);
+
+      const repo = createCollectionsRepo({
+        getDatabase: async () => db,
+        persistDbToDisk: () => {},
+      });
+
+      await repo.saveSmartPlaylist({
+        id: 'sp-1',
+        name: 'Top Sci-Fi',
+        description: 'High rated sci-fi picks',
+        rules: { mediaType: 'movie', minRating: 8.5, genre: 'Sci-Fi' },
+      });
+      const playlists = await repo.getAllSmartPlaylists();
+      assert.equal(playlists.length, 1);
+      assert.equal(playlists[0].name, 'Top Sci-Fi');
+      assert.equal(playlists[0].rules.minRating, 8.5);
+      await repo.deleteSmartPlaylist('sp-1');
+      assert.equal((await repo.getAllSmartPlaylists()).length, 0);
+
+      const savedCol = await repo.saveCollectionToDb({
+        name: 'Dune Saga',
+        description: 'Arrakis universe',
+        source: 'folder',
+        folderPath: '/Movies/Collections/Dune',
+        itemIds: ['m-1', 'm-2'],
+        excludedItemIds: ['m-3'],
+      });
+      assert.ok(savedCol.id.startsWith('col-'));
+      const collections = await repo.getAllCollectionsFromDb();
+      assert.equal(collections.length, 1);
+      assert.deepEqual(collections[0].itemIds, ['m-1', 'm-2']);
+      assert.deepEqual(collections[0].excludedItemIds, ['m-3']);
+      assert.equal(collections[0].source, 'folder');
+
+      await repo.deleteCollectionFromDb(savedCol.id);
+      assert.equal((await repo.getAllCollectionsFromDb()).length, 0);
+    } finally {
+      db.close();
+    }
+  });
+
+  await test('createThumbnailRepo saves, batches, counts hits, and computes stats without db.exec', async () => {
+    const SQL = await initSqlJs();
+    const db = new SQL.Database();
+    try {
+      db.run(`
+        CREATE TABLE thumbnail_metadata_cache (
+          id TEXT PRIMARY KEY,
+          media_path TEXT NOT NULL UNIQUE,
+          title TEXT NOT NULL,
+          media_type TEXT NOT NULL,
+          thumbnail_url TEXT NOT NULL,
+          fanart_url TEXT,
+          width INTEGER DEFAULT 600,
+          height INTEGER DEFAULT 900,
+          aspect_ratio TEXT DEFAULT 'poster',
+          color_dominant TEXT DEFAULT '#1e293b',
+          source TEXT DEFAULT 'matched_media',
+          file_size_bytes INTEGER DEFAULT 0,
+          format TEXT DEFAULT 'jpg',
+          resolution_label TEXT DEFAULT '600 x 900 (2:3)',
+          cached_at INTEGER NOT NULL,
+          last_accessed_at INTEGER NOT NULL,
+          hit_count INTEGER DEFAULT 1
+        );
+      `);
+
+      const repo = createThumbnailRepo({
+        getDatabase: async () => db,
+        persistDbToDisk: () => {},
+      });
+
+      const now = Date.now();
+      await repo.saveThumbnailToDb({
+        id: 'th-1',
+        media_path: '/Movies/Dune (2021)/poster.jpg',
+        title: 'Dune',
+        media_type: 'movie',
+        thumbnail_url: 'https://image.tmdb.org/t/p/w500/dune.jpg',
+        width: 500,
+        height: 750,
+        aspect_ratio: 'poster',
+        color_dominant: '#0f172a',
+        source: 'tmdb',
+        file_size_bytes: 12000,
+        format: 'jpg',
+        resolution_label: '500 x 750',
+        cached_at: now - 1000,
+        last_accessed_at: now - 1000,
+        hit_count: 1,
+      });
+
+      const batchCount = await repo.batchSaveThumbnailsToDb([
+        {
+          id: 'th-2',
+          media_path: '/Movies/Arrival (2016)/poster.jpg',
+          title: 'Arrival',
+          media_type: 'movie',
+          thumbnail_url: 'https://image.tmdb.org/t/p/w500/arrival.jpg',
+          width: 500,
+          height: 750,
+          aspect_ratio: 'poster',
+          color_dominant: '#1e293b',
+          source: 'tmdb',
+          file_size_bytes: 10000,
+          format: 'jpg',
+          resolution_label: '500 x 750',
+          cached_at: now,
+          last_accessed_at: now,
+          hit_count: 2,
+        },
+      ]);
+      assert.equal(batchCount, 1);
+
+      await repo.incrementThumbnailHitInDb('/Movies/Dune (2021)/poster.jpg');
+      const byPath = await repo.getCachedThumbnailByPath('/Movies/Dune (2021)/poster.jpg');
+      assert.equal(byPath?.hit_count, 2);
+
+      const stats = await repo.getThumbnailCacheDbStats();
+      assert.equal(stats.totalCached, 2);
+      assert.equal(stats.totalHits, 4);
+
+      await repo.clearThumbnailCacheInDb('th-1');
+      assert.equal((await repo.getAllCachedThumbnailsFromDb()).length, 1);
+      await repo.clearThumbnailCacheInDb();
+      assert.equal((await repo.getAllCachedThumbnailsFromDb()).length, 0);
+    } finally {
+      db.close();
+    }
+  });
+
+  await test('createIntegrityService identifies broken/stale/orphaned rows and cleans them', async () => {
+    const SQL = await initSqlJs();
+    const db = new SQL.Database();
+    try {
+      db.run(`
+        CREATE TABLE media_items (
+          id TEXT PRIMARY KEY,
+          media_type TEXT NOT NULL,
+          title TEXT NOT NULL,
+          original_title TEXT,
+          synopsis TEXT NOT NULL,
+          year INTEGER,
+          rating REAL,
+          poster_url TEXT,
+          fanart_url TEXT,
+          genres TEXT,
+          cast TEXT,
+          recommended_folder TEXT,
+          raw_data TEXT,
+          file_size_bytes INTEGER DEFAULT 0,
+          created_at TEXT DEFAULT (datetime('now')),
+          updated_at TEXT DEFAULT (datetime('now')),
+          file_path TEXT
+        );
+        CREATE TABLE series_watch_progress (id TEXT PRIMARY KEY, series_id TEXT NOT NULL, series_title TEXT, season_number INTEGER, episode_number INTEGER);
+        CREATE TABLE watch_history_log (id TEXT PRIMARY KEY, media_id TEXT, series_id TEXT, title TEXT NOT NULL);
+        CREATE TABLE user_watchlist (id TEXT PRIMARY KEY, media_id TEXT NOT NULL UNIQUE, title TEXT NOT NULL, media_type TEXT NOT NULL);
+        CREATE TABLE media_playback_settings (media_id TEXT PRIMARY KEY, subtitle_offset_ms INTEGER, last_watched_seconds INTEGER);
+        CREATE TABLE media_collections (id TEXT PRIMARY KEY, name TEXT NOT NULL, item_ids_json TEXT NOT NULL, excluded_item_ids_json TEXT DEFAULT '[]', updated_at TEXT DEFAULT (datetime('now')));
+        CREATE TABLE thumbnail_metadata_cache (id TEXT PRIMARY KEY, media_path TEXT NOT NULL UNIQUE, title TEXT NOT NULL, media_type TEXT NOT NULL);
+      `);
+
+      db.run(
+        `INSERT INTO media_items (id, media_type, title, synopsis, recommended_folder, file_path, raw_data)
+         VALUES ('valid-1', 'movie', 'Valid Film', 'Overview', 'Movies/Valid Film (2024)/', 'blob:http://localhost/abc', '{"localBlobUrl":"blob:http://localhost/abc"}')`
+      );
+      db.run(
+        `INSERT INTO user_watchlist (id, media_id, title, media_type) VALUES ('w-orphan', 'missing-media', 'Ghost Title', 'movie')`
+      );
+      db.run(
+        `INSERT INTO series_watch_progress (id, series_id, series_title, season_number, episode_number) VALUES ('p-orphan', 'missing-series', 'Ghost Show', 1, 1)`
+      );
+      db.run(
+        `INSERT INTO media_collections (id, name, item_ids_json, excluded_item_ids_json) VALUES ('col-1', 'Mix', '["valid-1","missing-media"]', '[]')`
+      );
+
+      const service = createIntegrityService({
+        getDatabase: async () => db,
+        persistDbToDiskSync: () => {},
+        getVaultStateFromDisk: () => null,
+        dbPath: ':memory:',
+      });
+
+      const report = await service.runVaultIntegrityCheck();
+      assert.equal(report.summary.totalMediaItems, 1);
+      assert.equal(report.summary.staleBlobCount, 1);
+      assert.equal(report.summary.orphanedMetadataCount, 3);
+      assert.equal(report.summary.danglingCollectionRefsCount, 1);
+
+      const cleaned = await service.cleanVaultIntegrityIssues({
+        removeAllOrphans: true,
+        clearStaleBlobUrls: true,
+      });
+      assert.equal(cleaned.success, true);
+      assert.equal(cleaned.clearedBlobUrls, 1);
+      assert.equal(cleaned.removedOrphanedRows, 2);
+      assert.equal(cleaned.prunedCollectionRefs, 1);
+
+      const postReport = await service.runVaultIntegrityCheck();
+      assert.equal(postReport.summary.staleBlobCount, 0);
+      assert.equal(postReport.summary.orphanedMetadataCount, 0);
+    } finally {
+      db.close();
+    }
+  });
+
+  await test('localDbFallback handles /api/db/history filter, status, sort, search, and stats offline', async () => {
+    const store = new Map<string, string>();
+    const mockStorage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        store.set(k, String(v));
+      },
+      removeItem: (k: string) => {
+        store.delete(k);
+      },
+    };
+    const g = globalThis as { window?: unknown; localStorage?: unknown };
+    const prevWindow = g.window;
+    const prevLocalStorage = g.localStorage;
+    g.window = { localStorage: mockStorage };
+    g.localStorage = mockStorage;
+    clearOfflineCacheActive();
+
+    try {
+      localDbFallback.syncWatchHistoryFromApi([
+        {
+          id: 'hf-1',
+          media_id: 'm-beta',
+          media_type: 'movie',
+          title: 'Beta Odyssey',
+          playback_position_seconds: 5800,
+          duration_seconds: 6000,
+          progress_percentage: 97,
+          is_completed: 1,
+          watched_at: '2026-02-01T10:00:00Z',
+        },
+        {
+          id: 'hf-2',
+          media_id: 'm-alpha',
+          media_type: 'movie',
+          title: 'Alpha Horizon',
+          playback_position_seconds: 1800,
+          duration_seconds: 6000,
+          progress_percentage: 30,
+          is_completed: 0,
+          watched_at: '2026-02-02T10:00:00Z',
+        },
+        {
+          id: 'hf-3',
+          series_id: 's-gamma',
+          media_type: 'series',
+          title: 'Gamma Signal',
+          season_number: 1,
+          episode_number: 4,
+          episode_title: 'Echoes',
+          playback_position_seconds: 2400,
+          duration_seconds: 2600,
+          progress_percentage: 92,
+          is_completed: 1,
+          watched_at: '2026-02-03T10:00:00Z',
+        },
+      ]);
+
+      const inProgressRes = localDbFallback.handleDbRequestFallback(
+        '/api/db/history?type=movie&status=in-progress',
+        'GET'
+      );
+      assert.ok(inProgressRes);
+      const inProgressPayload = await inProgressRes.json();
+      assert.deepEqual(
+        inProgressPayload.history.map((h: { id: string }) => h.id),
+        ['hf-2']
+      );
+
+      const completedSortedRes = localDbFallback.handleDbRequestFallback(
+        '/api/db/history?status=completed&sort=title-asc',
+        'GET'
+      );
+      assert.ok(completedSortedRes);
+      const completedSortedPayload = await completedSortedRes.json();
+      assert.deepEqual(
+        completedSortedPayload.history.map((h: { id: string }) => h.id),
+        ['hf-1', 'hf-3']
+      );
+
+      const searchProgressRes = localDbFallback.handleDbRequestFallback(
+        '/api/db/history?search=Echoes&sort=progress-desc',
+        'GET'
+      );
+      assert.ok(searchProgressRes);
+      const searchProgressPayload = await searchProgressRes.json();
+      assert.deepEqual(
+        searchProgressPayload.history.map((h: { id: string }) => h.id),
+        ['hf-3']
+      );
+
+      const statsRes = localDbFallback.handleDbRequestFallback('/api/db/history/stats', 'GET');
+      assert.ok(statsRes);
+      const statsPayload = await statsRes.json();
+      assert.equal(statsPayload.stats.totalWatched, 3);
+      assert.equal(statsPayload.stats.moviesWatched, 2);
+      assert.equal(statsPayload.stats.seriesEpisodesWatched, 1);
+      assert.equal(statsPayload.stats.completedCount, 2);
     } finally {
       clearOfflineCacheActive();
       if (prevWindow === undefined) delete g.window;

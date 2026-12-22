@@ -1,32 +1,65 @@
+import type { SmartPlaylist, SmartPlaylistRules, MediaCollection } from '../../types';
+import { generateId } from '../../utils/idGenerator';
 import type { DbContext } from './thumbnailRepo';
+import { queryRows } from './sqlHelpers';
+
+interface SmartPlaylistRow {
+  id: string;
+  name: string;
+  description?: string | null;
+  rules_json?: string | null;
+  created_at?: string | null;
+}
+
+interface MediaCollectionRow {
+  id: string;
+  name: string;
+  description?: string | null;
+  poster_url?: string | null;
+  fanart_url?: string | null;
+  source?: string | null;
+  folder_path?: string | null;
+  item_ids_json?: string | null;
+  excluded_item_ids_json?: string | null;
+  created_at?: string | null;
+  updated_at?: string | null;
+}
+
+export type SaveSmartPlaylistInput = Pick<SmartPlaylist, 'id' | 'name'> & Partial<Omit<SmartPlaylist, 'id' | 'name'>>;
+export type SaveCollectionInput = Partial<MediaCollection> & { title?: string };
 
 export function createCollectionsRepo(ctx: DbContext) {
   const { getDatabase, persistDbToDisk } = ctx;
 
   // SMART PLAYLISTS
-  async function getAllSmartPlaylists() {
+  async function getAllSmartPlaylists(): Promise<SmartPlaylist[]> {
     const db = await getDatabase();
-    const res = db.exec('SELECT * FROM smart_playlists ORDER BY created_at DESC');
-    if (res.length === 0) return [];
+    const rows = queryRows<SmartPlaylistRow>(
+      db,
+      'SELECT id, name, description, rules_json, created_at FROM smart_playlists ORDER BY created_at DESC'
+    );
 
-    return res[0].values.map((row: any) => {
-      let rules: any = {};
+    return rows.map((row) => {
+      let rules: SmartPlaylistRules = {};
       try {
-        rules = JSON.parse(row[3] || '{}');
+        const parsed: unknown = JSON.parse(row.rules_json || '{}');
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          rules = parsed as SmartPlaylistRules;
+        }
       } catch (err) {
-        console.warn('[collectionsRepo] Failed parsing smart playlist rules for', row[0], err);
+        console.warn('[collectionsRepo] Failed parsing smart playlist rules for', row.id, err);
       }
       return {
-        id: row[0],
-        name: row[1],
-        description: row[2],
+        id: String(row.id),
+        name: String(row.name),
+        description: row.description || '',
         rules,
-        createdAt: row[4],
+        createdAt: String(row.created_at || new Date().toISOString()),
       };
     });
   }
 
-  async function saveSmartPlaylist(playlist: any) {
+  async function saveSmartPlaylist(playlist: SaveSmartPlaylistInput): Promise<void> {
     const db = await getDatabase();
     db.run(
       `INSERT OR REPLACE INTO smart_playlists (id, name, description, rules_json, created_at)
@@ -35,70 +68,75 @@ export function createCollectionsRepo(ctx: DbContext) {
         playlist.id,
         playlist.name,
         playlist.description || '',
-        JSON.stringify(playlist.rules),
+        JSON.stringify(playlist.rules || {}),
         playlist.createdAt || new Date().toISOString(),
       ]
     );
     persistDbToDisk();
   }
 
-  async function deleteSmartPlaylist(id: string) {
+  async function deleteSmartPlaylist(id: string): Promise<void> {
     const db = await getDatabase();
     db.run('DELETE FROM smart_playlists WHERE id = ?', [id]);
     persistDbToDisk();
   }
 
   // MEDIA COLLECTIONS / UNIVERSES
-  async function getAllCollectionsFromDb() {
+  async function getAllCollectionsFromDb(): Promise<MediaCollection[]> {
     const db = await getDatabase();
-    const res = db.exec(
+    const rows = queryRows<MediaCollectionRow>(
+      db,
       'SELECT id, name, description, poster_url, fanart_url, source, folder_path, item_ids_json, excluded_item_ids_json, created_at, updated_at FROM media_collections ORDER BY created_at DESC'
     );
-    if (res.length === 0) return [];
 
-    return res[0].values.map((row: any) => {
+    return rows.map((row) => {
       let itemIds: string[] = [];
       let excludedItemIds: string[] = [];
       try {
-        itemIds = JSON.parse(row[7] || '[]');
+        const parsed: unknown = JSON.parse(row.item_ids_json || '[]');
+        if (Array.isArray(parsed)) itemIds = parsed.map((entry) => String(entry));
       } catch (err) {
-        console.warn('[collectionsRepo] Failed parsing item_ids_json for collection', row[0], err);
+        console.warn('[collectionsRepo] Failed parsing item_ids_json for collection', row.id, err);
       }
       try {
-        excludedItemIds = JSON.parse(row[8] || '[]');
+        const parsed: unknown = JSON.parse(row.excluded_item_ids_json || '[]');
+        if (Array.isArray(parsed)) excludedItemIds = parsed.map((entry) => String(entry));
       } catch (err) {
-        console.warn('[collectionsRepo] Failed parsing excluded_item_ids_json for collection', row[0], err);
+        console.warn('[collectionsRepo] Failed parsing excluded_item_ids_json for collection', row.id, err);
       }
       return {
-        id: String(row[0]),
-        name: String(row[1]),
-        description: row[2] || '',
-        posterUrl: row[3] || undefined,
-        fanartUrl: row[4] || undefined,
-        source: row[5] === 'folder' ? 'folder' : 'custom',
-        folderPath: row[6] || undefined,
-        itemIds: Array.isArray(itemIds) ? itemIds : [],
-        excludedItemIds: Array.isArray(excludedItemIds) ? excludedItemIds : [],
-        createdAt: String(row[9] || new Date().toISOString()),
-        updatedAt: row[10] ? String(row[10]) : undefined,
+        id: String(row.id),
+        name: String(row.name),
+        description: row.description || '',
+        posterUrl: row.poster_url || undefined,
+        fanartUrl: row.fanart_url || undefined,
+        source: row.source === 'folder' ? 'folder' : 'custom',
+        folderPath: row.folder_path || undefined,
+        itemIds,
+        excludedItemIds,
+        createdAt: String(row.created_at || new Date().toISOString()),
+        updatedAt: row.updated_at ? String(row.updated_at) : undefined,
       };
     });
   }
 
-  async function saveCollectionToDb(collection: any) {
+  async function saveCollectionToDb(collection: SaveCollectionInput): Promise<MediaCollection> {
     const db = await getDatabase();
     const now = new Date().toISOString();
-    const id = collection.id || `col-${Date.now()}`;
-    const normalized = {
+    const id = collection.id || generateId('col');
+    const resolvedName = String(collection.name || collection.title || 'Untitled Collection').trim();
+    const normalized: MediaCollection = {
       id,
-      name: String(collection.name || 'Untitled Collection').trim(),
+      name: resolvedName,
       description: collection.description || '',
-      posterUrl: collection.posterUrl || null,
-      fanartUrl: collection.fanartUrl || null,
+      posterUrl: collection.posterUrl || undefined,
+      fanartUrl: collection.fanartUrl || undefined,
       source: collection.source === 'folder' ? 'folder' : 'custom',
-      folderPath: collection.folderPath || null,
-      itemIds: Array.isArray(collection.itemIds) ? collection.itemIds : [],
-      excludedItemIds: Array.isArray(collection.excludedItemIds) ? collection.excludedItemIds : [],
+      folderPath: collection.folderPath || undefined,
+      itemIds: Array.isArray(collection.itemIds) ? collection.itemIds.map((entry) => String(entry)) : [],
+      excludedItemIds: Array.isArray(collection.excludedItemIds)
+        ? collection.excludedItemIds.map((entry) => String(entry))
+        : [],
       createdAt: collection.createdAt || now,
       updatedAt: now,
     };
@@ -109,22 +147,22 @@ export function createCollectionsRepo(ctx: DbContext) {
       [
         normalized.id,
         normalized.name,
-        normalized.description,
-        normalized.posterUrl,
-        normalized.fanartUrl,
+        normalized.description || '',
+        normalized.posterUrl || null,
+        normalized.fanartUrl || null,
         normalized.source,
-        normalized.folderPath,
+        normalized.folderPath || null,
         JSON.stringify(normalized.itemIds),
-        JSON.stringify(normalized.excludedItemIds),
+        JSON.stringify(normalized.excludedItemIds || []),
         normalized.createdAt,
-        normalized.updatedAt,
+        normalized.updatedAt || now,
       ]
     );
     persistDbToDisk();
     return normalized;
   }
 
-  async function deleteCollectionFromDb(id: string) {
+  async function deleteCollectionFromDb(id: string): Promise<void> {
     const db = await getDatabase();
     db.run('DELETE FROM media_collections WHERE id = ?', [id]);
     persistDbToDisk();

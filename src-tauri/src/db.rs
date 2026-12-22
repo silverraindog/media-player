@@ -204,7 +204,15 @@ pub fn init_db(app_handle: &AppHandle) -> Result<()> {
         CREATE INDEX IF NOT EXISTS idx_media_items_year_rating ON media_items(year DESC, rating DESC);
         CREATE INDEX IF NOT EXISTS idx_media_items_type_year_rating_title ON media_items(media_type, year DESC, rating DESC, title COLLATE NOCASE);
         CREATE INDEX IF NOT EXISTS idx_watch_history_watched ON watch_history_log(watched_at);
+        CREATE INDEX IF NOT EXISTS idx_watch_history_watched_at ON watch_history_log(watched_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_watch_history_type_watched ON watch_history_log(media_type, watched_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_watch_history_type_completed_watched ON watch_history_log(media_type, is_completed, watched_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_watch_history_completed_watched ON watch_history_log(is_completed, watched_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_watch_history_media_id ON watch_history_log(media_id, watched_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_watch_history_series_id ON watch_history_log(series_id, watched_at DESC);
         CREATE INDEX IF NOT EXISTS idx_watch_progress_series ON series_watch_progress(series_id);
+        CREATE INDEX IF NOT EXISTS idx_watch_progress_series_ep ON series_watch_progress(series_id, season_number ASC, episode_number ASC);
+        CREATE INDEX IF NOT EXISTS idx_watch_progress_last_watched ON series_watch_progress(last_watched_at DESC);
         CREATE INDEX IF NOT EXISTS idx_request_logs_status ON request_logs(status_code);
         CREATE INDEX IF NOT EXISTS idx_request_logs_created ON request_logs(created_at);
         CREATE INDEX IF NOT EXISTS idx_updates_table ON updates(table_name);"

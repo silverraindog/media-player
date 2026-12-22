@@ -1,6 +1,7 @@
 import path from 'path';
-import type { Database, SqlValue } from 'sql.js';
+import type { SqlValue } from 'sql.js';
 import type { DbContext } from './thumbnailRepo';
+import { queryRows } from './sqlHelpers';
 import { generateId } from '../../utils/idGenerator';
 import { calculateMediaSizeBytes } from './mediaSize';
 
@@ -79,6 +80,62 @@ const REQUIRED_WATCHLIST_INDEXES = [
   'idx_watchlist_type_rating_title',
 ];
 
+const HISTORY_INDEX_SPECS: ReadonlyArray<{ name: string; columns: string[]; sql: string }> = [
+  {
+    name: 'idx_watch_history_watched',
+    columns: ['watched_at'],
+    sql: `CREATE INDEX IF NOT EXISTS idx_watch_history_watched ON watch_history_log(watched_at);`,
+  },
+  {
+    name: 'idx_watch_history_watched_at',
+    columns: ['watched_at'],
+    sql: `CREATE INDEX IF NOT EXISTS idx_watch_history_watched_at ON watch_history_log(watched_at DESC);`,
+  },
+  {
+    name: 'idx_watch_history_type_watched',
+    columns: ['media_type', 'watched_at'],
+    sql: `CREATE INDEX IF NOT EXISTS idx_watch_history_type_watched ON watch_history_log(media_type, watched_at DESC);`,
+  },
+  {
+    name: 'idx_watch_history_type_completed_watched',
+    columns: ['media_type', 'is_completed', 'watched_at'],
+    sql: `CREATE INDEX IF NOT EXISTS idx_watch_history_type_completed_watched ON watch_history_log(media_type, is_completed, watched_at DESC);`,
+  },
+  {
+    name: 'idx_watch_history_completed_watched',
+    columns: ['is_completed', 'watched_at'],
+    sql: `CREATE INDEX IF NOT EXISTS idx_watch_history_completed_watched ON watch_history_log(is_completed, watched_at DESC);`,
+  },
+  {
+    name: 'idx_watch_history_media_id',
+    columns: ['media_id', 'watched_at'],
+    sql: `CREATE INDEX IF NOT EXISTS idx_watch_history_media_id ON watch_history_log(media_id, watched_at DESC);`,
+  },
+  {
+    name: 'idx_watch_history_series_id',
+    columns: ['series_id', 'watched_at'],
+    sql: `CREATE INDEX IF NOT EXISTS idx_watch_history_series_id ON watch_history_log(series_id, watched_at DESC);`,
+  },
+];
+
+const PROGRESS_INDEX_SPECS: ReadonlyArray<{ name: string; columns: string[]; sql: string }> = [
+  {
+    name: 'idx_watch_progress_series',
+    columns: ['series_id'],
+    sql: `CREATE INDEX IF NOT EXISTS idx_watch_progress_series ON series_watch_progress(series_id);`,
+  },
+  {
+    name: 'idx_watch_progress_series_ep',
+    columns: ['series_id', 'season_number', 'episode_number'],
+    sql: `CREATE INDEX IF NOT EXISTS idx_watch_progress_series_ep ON series_watch_progress(series_id, season_number ASC, episode_number ASC);`,
+  },
+  {
+    name: 'idx_watch_progress_last_watched',
+    columns: ['last_watched_at'],
+    sql: `CREATE INDEX IF NOT EXISTS idx_watch_progress_last_watched ON series_watch_progress(last_watched_at DESC);`,
+  },
+];
+
 export type MediaSearchSortOption =
   | 'updated_at'
   | 'recently-added'
@@ -91,22 +148,6 @@ export type MediaSearchSortOption =
 
 export interface MediaRepoContext extends DbContext {
   hasDbInstance?: () => boolean;
-}
-
-function queryRows<T>(db: Database, sql: string, params: SqlValue[] = []): T[] {
-  const stmt = db.prepare(sql);
-  try {
-    if (params.length > 0) {
-      stmt.bind(params);
-    }
-    const items: T[] = [];
-    while (stmt.step()) {
-      items.push(stmt.getAsObject() as unknown as T);
-    }
-    return items;
-  } finally {
-    stmt.free();
-  }
 }
 
 export function createMediaRepo(ctx: MediaRepoContext) {
@@ -160,9 +201,13 @@ export function createMediaRepo(ctx: MediaRepoContext) {
     success: boolean;
     indexes: string[];
     watchlistIndexes: string[];
+    historyIndexes: string[];
+    progressIndexes: string[];
   }> {
     const db = await getDatabase();
-    const readTableIndexes = (tableName: 'media_items' | 'user_watchlist'): string[] => {
+    const readTableIndexes = (
+      tableName: 'media_items' | 'user_watchlist' | 'watch_history_log' | 'series_watch_progress'
+    ): string[] => {
       const rows = queryRows<{ name?: string }>(
         db,
         `SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = ? ORDER BY name`,
@@ -171,25 +216,59 @@ export function createMediaRepo(ctx: MediaRepoContext) {
       return rows.map((row) => String(row.name ?? '')).filter(Boolean);
     };
 
-    if (cachedMediaIndexes && (!hasDbInstance || hasDbInstance())) {
-      return {
-        success: true,
-        indexes: cachedMediaIndexes,
-        watchlistIndexes: readTableIndexes('user_watchlist'),
-      };
-    }
+    const readTableColumns = (tableName: 'watch_history_log' | 'series_watch_progress'): Set<string> => {
+      const rows = queryRows<{ name?: string }>(db, `PRAGMA table_info(${tableName})`);
+      return new Set(rows.map((row) => String(row.name ?? '')).filter(Boolean));
+    };
+
+    const historyCols = readTableColumns('watch_history_log');
+    const progressCols = readTableColumns('series_watch_progress');
+    const applicableHistorySpecs = HISTORY_INDEX_SPECS.filter((spec) =>
+      spec.columns.every((col) => historyCols.has(col))
+    );
+    const applicableProgressSpecs = PROGRESS_INDEX_SPECS.filter((spec) =>
+      spec.columns.every((col) => progressCols.has(col))
+    );
 
     const existing = readTableIndexes('media_items');
     const existingSet = new Set(existing);
     const existingWatchlist = readTableIndexes('user_watchlist');
     const existingWatchlistSet = new Set(existingWatchlist);
+    const existingHistory = readTableIndexes('watch_history_log');
+    const existingHistorySet = new Set(existingHistory);
+    const existingProgress = readTableIndexes('series_watch_progress');
+    const existingProgressSet = new Set(existingProgress);
+
     const missingAnyMedia = REQUIRED_MEDIA_INDEXES.some((name) => !existingSet.has(name));
     const missingAnyWatchlist = REQUIRED_WATCHLIST_INDEXES.some((name) => !existingWatchlistSet.has(name));
+    const missingAnyHistory = applicableHistorySpecs.some((spec) => !existingHistorySet.has(spec.name));
+    const missingAnyProgress = applicableProgressSpecs.some((spec) => !existingProgressSet.has(spec.name));
 
-    if (!missingAnyMedia && !missingAnyWatchlist) {
-      cachedMediaIndexes = existing;
-      return { success: true, indexes: existing, watchlistIndexes: existingWatchlist };
+    if (cachedMediaIndexes && (!hasDbInstance || hasDbInstance()) && !missingAnyHistory && !missingAnyProgress) {
+      return {
+        success: true,
+        indexes: cachedMediaIndexes,
+        watchlistIndexes: existingWatchlist,
+        historyIndexes: existingHistory,
+        progressIndexes: existingProgress,
+      };
     }
+
+    if (!missingAnyMedia && !missingAnyWatchlist && !missingAnyHistory && !missingAnyProgress) {
+      cachedMediaIndexes = existing;
+      return {
+        success: true,
+        indexes: existing,
+        watchlistIndexes: existingWatchlist,
+        historyIndexes: existingHistory,
+        progressIndexes: existingProgress,
+      };
+    }
+
+    const extraStatements = [
+      ...applicableHistorySpecs.map((spec) => spec.sql),
+      ...applicableProgressSpecs.map((spec) => spec.sql),
+    ].join('\n      ');
 
     db.run(`
       CREATE INDEX IF NOT EXISTS idx_media_items_title ON media_items(title);
@@ -206,12 +285,15 @@ export function createMediaRepo(ctx: MediaRepoContext) {
       CREATE INDEX IF NOT EXISTS idx_watchlist_type_added_at ON user_watchlist(media_type, added_at DESC);
       CREATE INDEX IF NOT EXISTS idx_watchlist_type_year_title ON user_watchlist(media_type, year DESC, title COLLATE NOCASE);
       CREATE INDEX IF NOT EXISTS idx_watchlist_type_rating_title ON user_watchlist(media_type, rating DESC, title COLLATE NOCASE);
+      ${extraStatements}
     `);
     const indexes = readTableIndexes('media_items');
     const watchlistIndexes = readTableIndexes('user_watchlist');
+    const historyIndexes = readTableIndexes('watch_history_log');
+    const progressIndexes = readTableIndexes('series_watch_progress');
     cachedMediaIndexes = indexes;
     persistDbToDisk();
-    return { success: true, indexes, watchlistIndexes };
+    return { success: true, indexes, watchlistIndexes, historyIndexes, progressIndexes };
   }
 
   function resolveMediaOrderBy(sort?: string): string {

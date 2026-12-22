@@ -7,6 +7,7 @@ import {
   saveCollectionToDb,
   deleteCollectionFromDb,
 } from '../database';
+import { getErrorMessage } from '../errorUtils';
 
 export const collectionRouter = Router();
 
@@ -15,8 +16,8 @@ collectionRouter.get('/api/playlists', async (_req: Request, res: Response) => {
   try {
     const playlists = await getAllSmartPlaylists();
     res.json({ success: true, playlists });
-  } catch (err: any) {
-    res.status(500).json({ success: false, message: err?.message });
+  } catch (err: unknown) {
+    res.status(500).json({ success: false, message: getErrorMessage(err) });
   }
 });
 
@@ -31,8 +32,8 @@ collectionRouter.post('/api/playlists', async (req: Request, res: Response) => {
     }
     await saveSmartPlaylist(playlist);
     res.json({ success: true });
-  } catch (err: any) {
-    res.status(500).json({ success: false, message: err?.message });
+  } catch (err: unknown) {
+    res.status(500).json({ success: false, message: getErrorMessage(err) });
   }
 });
 
@@ -44,8 +45,8 @@ collectionRouter.delete('/api/playlists/:id', async (req: Request, res: Response
     }
     await deleteSmartPlaylist(id);
     res.json({ success: true });
-  } catch (err: any) {
-    res.status(500).json({ success: false, message: err?.message });
+  } catch (err: unknown) {
+    res.status(500).json({ success: false, message: getErrorMessage(err) });
   }
 });
 
@@ -54,8 +55,8 @@ collectionRouter.get('/api/collections', async (_req: Request, res: Response) =>
   try {
     const collections = await getAllCollectionsFromDb();
     res.json({ success: true, collections });
-  } catch (err: any) {
-    res.status(500).json({ success: false, message: err?.message });
+  } catch (err: unknown) {
+    res.status(500).json({ success: false, message: getErrorMessage(err) });
   }
 });
 
@@ -70,8 +71,8 @@ collectionRouter.post('/api/collections', async (req: Request, res: Response) =>
     }
     const saved = await saveCollectionToDb(body);
     res.json({ success: true, collection: saved });
-  } catch (err: any) {
-    res.status(500).json({ success: false, message: err?.message });
+  } catch (err: unknown) {
+    res.status(500).json({ success: false, message: getErrorMessage(err) });
   }
 });
 
@@ -84,8 +85,8 @@ collectionRouter.put('/api/collections/:id', async (req: Request, res: Response)
     const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {};
     const saved = await saveCollectionToDb({ ...body, id });
     res.json({ success: true, collection: saved });
-  } catch (err: any) {
-    res.status(500).json({ success: false, message: err?.message });
+  } catch (err: unknown) {
+    res.status(500).json({ success: false, message: getErrorMessage(err) });
   }
 });
 
@@ -97,7 +98,7 @@ collectionRouter.delete('/api/collections/:id', async (req: Request, res: Respon
     }
     await deleteCollectionFromDb(id);
     res.json({ success: true });
-  } catch (err: any) {
-    res.status(500).json({ success: false, message: err?.message });
+  } catch (err: unknown) {
+    res.status(500).json({ success: false, message: getErrorMessage(err) });
   }
 });

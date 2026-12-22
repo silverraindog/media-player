@@ -3,6 +3,7 @@ import { randomUUID } from 'crypto';
 import { spawn } from 'child_process';
 import { Transform } from 'stream';
 import type { Request, Response } from 'express';
+import { getErrorCode, getErrorMessage } from '../errorUtils';
 
 export type TranscodeJob = {
   inputPath?: string;
@@ -21,9 +22,9 @@ export function evictTranscodeJob(token: string): void {
   transcodeJobs.delete(token);
   // Only remove server-created temporary upload files, never user source media files
   if (existing.cleanupInput && existing.inputPath) {
-    fs.promises.unlink(existing.inputPath).catch((err: any) => {
-      if (err?.code !== 'ENOENT') {
-        console.warn(`[Transcode] Failed to unlink temp upload "${existing.inputPath}":`, err?.message || err);
+    fs.promises.unlink(existing.inputPath).catch((err: unknown) => {
+      if (getErrorCode(err) !== 'ENOENT') {
+        console.warn(`[Transcode] Failed to unlink temp upload "${existing.inputPath}":`, getErrorMessage(err));
       }
     });
   }
@@ -124,8 +125,8 @@ export function streamFfmpegOutputToResponse(
       const forceTimer = setTimeout(() => {
         try {
           if (!ffmpeg.killed) ffmpeg.kill('SIGKILL');
-        } catch (err: any) {
-          console.warn('[Transcode Stream] SIGKILL cleanup failed:', err?.message || err);
+        } catch (err: unknown) {
+          console.warn('[Transcode Stream] SIGKILL cleanup failed:', getErrorMessage(err));
         }
       }, 2000);
       forceTimer.unref();
@@ -169,12 +170,12 @@ export function streamFfmpegOutputToResponse(
     res.off('drain', onDrain);
   });
 
-  ffmpeg.on('error', (error) => {
+  ffmpeg.on('error', (error: unknown) => {
     res.off('drain', onDrain);
     if (!res.headersSent) {
-      const message = (error as any).code === 'ENOENT'
+      const message = getErrorCode(error) === 'ENOENT'
         ? 'FFmpeg is not installed or FFMPEG_PATH is not configured in system PATH.'
-        : `Could not start FFmpeg: ${error.message}`;
+        : `Could not start FFmpeg: ${getErrorMessage(error)}`;
       res.status(503).json({ error: message });
     } else if (!res.writableEnded) {
       res.end();

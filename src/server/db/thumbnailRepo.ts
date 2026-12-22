@@ -1,4 +1,5 @@
 import type { Database } from 'sql.js';
+import { queryFirstRow, queryRows } from './sqlHelpers';
 
 export interface DbContext {
   getDatabase: () => Promise<Database>;
@@ -25,33 +26,31 @@ export interface ThumbnailDbRecord {
   hit_count: number;
 }
 
+interface ThumbnailStatsRow {
+  total?: number | null;
+  hits?: number | null;
+  oldest?: number | null;
+  newest?: number | null;
+}
+
 export function createThumbnailRepo(ctx: DbContext) {
   const { getDatabase, persistDbToDisk } = ctx;
 
   async function getAllCachedThumbnailsFromDb(): Promise<ThumbnailDbRecord[]> {
     const db = await getDatabase();
-    const res = db.exec(`SELECT * FROM thumbnail_metadata_cache ORDER BY last_accessed_at DESC`);
-    if (res.length === 0) return [];
-    const columns = res[0].columns;
-    return res[0].values.map((row) => {
-      const item: any = {};
-      columns.forEach((col, idx) => {
-        item[col] = row[idx];
-      });
-      return item as ThumbnailDbRecord;
-    });
+    return queryRows<ThumbnailDbRecord>(
+      db,
+      `SELECT * FROM thumbnail_metadata_cache ORDER BY last_accessed_at DESC`
+    );
   }
 
   async function getCachedThumbnailByPath(mediaPath: string): Promise<ThumbnailDbRecord | null> {
     const db = await getDatabase();
-    const stmt = db.prepare(`SELECT * FROM thumbnail_metadata_cache WHERE media_path = ? LIMIT 1`);
-    try {
-      stmt.bind([mediaPath]);
-      if (!stmt.step()) return null;
-      return stmt.getAsObject() as unknown as ThumbnailDbRecord;
-    } finally {
-      stmt.free();
-    }
+    return queryFirstRow<ThumbnailDbRecord>(
+      db,
+      `SELECT * FROM thumbnail_metadata_cache WHERE media_path = ? LIMIT 1`,
+      [mediaPath]
+    );
   }
 
   async function saveThumbnailToDb(thumb: ThumbnailDbRecord): Promise<void> {
@@ -181,23 +180,23 @@ export function createThumbnailRepo(ctx: DbContext) {
     newestTimestamp: number;
   }> {
     const db = await getDatabase();
-    const res = db.exec(`
-      SELECT
+    const row = queryFirstRow<ThumbnailStatsRow>(
+      db,
+      `SELECT
         COUNT(*) as total,
         COALESCE(SUM(hit_count), 0) as hits,
         COALESCE(MIN(cached_at), 0) as oldest,
         COALESCE(MAX(last_accessed_at), 0) as newest
-      FROM thumbnail_metadata_cache
-    `);
-    if (res.length === 0 || res[0].values.length === 0) {
+      FROM thumbnail_metadata_cache`
+    );
+    if (!row) {
       return { totalCached: 0, totalHits: 0, oldestTimestamp: 0, newestTimestamp: 0 };
     }
-    const row = res[0].values[0];
     return {
-      totalCached: Number(row[0] || 0),
-      totalHits: Number(row[1] || 0),
-      oldestTimestamp: Number(row[2] || 0),
-      newestTimestamp: Number(row[3] || 0),
+      totalCached: Number(row.total || 0),
+      totalHits: Number(row.hits || 0),
+      oldestTimestamp: Number(row.oldest || 0),
+      newestTimestamp: Number(row.newest || 0),
     };
   }
 

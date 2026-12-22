@@ -10,6 +10,7 @@ import {
   resolveHlsSegmentFilePath,
 } from '../mediaTranscoder';
 import { pushFfmpegLog } from './ffmpegLogs';
+import { getErrorCode, getErrorMessage } from '../errorUtils';
 import { resolveStreamSourceFile } from './streamResolver';
 import {
   activeHlsStreamSessions,
@@ -62,12 +63,12 @@ export function registerHlsRoutes(router: Router): void {
         reasons: probeResult.reasons,
         streamUrl: `/api/media/stream/${encodeURIComponent(req.params.id)}?path=${encodeURIComponent(resolvedPath)}`,
       });
-    } catch (err: any) {
+    } catch (err: unknown) {
       if (err instanceof SambaPathAccessError) {
         return res.status(err.statusCode).json({ error: err.message });
       }
       console.error('[FFmpeg Probe API Error]:', err);
-      res.status(500).json({ error: 'FFprobe analysis failed', details: err?.message });
+      res.status(500).json({ error: 'FFprobe analysis failed', details: getErrorMessage(err) });
     }
   });
 
@@ -100,19 +101,19 @@ export function registerHlsRoutes(router: Router): void {
             if (fs.existsSync(session.sessionDir)) {
               fs.rmSync(session.sessionDir, { recursive: true, force: true });
             }
-          } catch (err: any) {
-            console.warn(`[FFmpeg HLS Stop] Failed removing session directory "${session.sessionDir}":`, err?.message || err);
+          } catch (err: unknown) {
+            console.warn(`[FFmpeg HLS Stop] Failed removing session directory "${session.sessionDir}":`, getErrorMessage(err));
           }
           activeHlsStreamSessions.delete(key);
           stoppedCount++;
         }
       }
       res.json({ success: true, stoppedSessions: stoppedCount, message: `Terminated FFmpeg stream session for media ${id}` });
-    } catch (err: any) {
+    } catch (err: unknown) {
       if (err instanceof SambaPathAccessError) {
         return res.status(err.statusCode).json({ error: err.message });
       }
-      res.status(500).json({ error: 'Failed to stop stream', details: err?.message });
+      res.status(500).json({ error: 'Failed to stop stream', details: getErrorMessage(err) });
     }
   });
 
@@ -168,7 +169,7 @@ export function registerHlsRoutes(router: Router): void {
       let resolvedPath: string | null = null;
       try {
         resolvedPath = resolveStreamSourceFile(rawPath, req.query);
-      } catch (err: any) {
+      } catch (err: unknown) {
         if (err instanceof SambaPathAccessError) {
           return res.status(err.statusCode).json({ error: err.message });
         }
@@ -300,9 +301,9 @@ export function registerHlsRoutes(router: Router): void {
                 break;
               }
             }
-          } catch (err: any) {
-            if (err?.code !== 'ENOENT') {
-              console.warn(`[FFmpeg HLS] Poll read error on "${playlistPath}":`, err?.message || err);
+          } catch (err: unknown) {
+            if (getErrorCode(err) !== 'ENOENT') {
+              console.warn(`[FFmpeg HLS] Poll read error on "${playlistPath}":`, getErrorMessage(err));
             }
           }
         }
@@ -321,10 +322,10 @@ export function registerHlsRoutes(router: Router): void {
       res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
       setHlsCorsHeaders(res);
       res.sendFile(playlistPath);
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('[FFmpeg Master Stream Error]:', err);
       if (!res.headersSent) {
-        res.status(500).json({ error: 'Failed to start HLS stream', details: err?.message });
+        res.status(500).json({ error: 'Failed to start HLS stream', details: getErrorMessage(err) });
       }
     } finally {
       if (startupLockKey && startupLock) {
@@ -372,9 +373,9 @@ export function registerHlsRoutes(router: Router): void {
     const getFileSize = (p: string) => {
       try {
         return fs.existsSync(p) ? fs.statSync(p).size : 0;
-      } catch (err: any) {
-        if (err?.code !== 'ENOENT') {
-          console.warn(`[FFmpeg HLS Segment] Failed stat on "${p}":`, err?.message || err);
+      } catch (err: unknown) {
+        if (getErrorCode(err) !== 'ENOENT') {
+          console.warn(`[FFmpeg HLS Segment] Failed stat on "${p}":`, getErrorMessage(err));
         }
         return 0;
       }

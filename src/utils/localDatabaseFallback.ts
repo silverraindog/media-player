@@ -44,7 +44,31 @@ class LocalDatabaseFallbackService {
   }
 
   // --- Watch History ---
-  public getWatchHistory(limit = 100, mediaType?: string, search?: string): any[] {
+  public getWatchHistory(
+    limitOrOptions:
+      | number
+      | {
+          limit?: number;
+          offset?: number;
+          mediaType?: string;
+          status?: string;
+          sort?: string;
+          search?: string;
+        } = 100,
+    legacyMediaType?: string,
+    legacySearch?: string
+  ): any[] {
+    const opts =
+      typeof limitOrOptions === 'object' && limitOrOptions !== null
+        ? limitOrOptions
+        : { limit: typeof limitOrOptions === 'number' ? limitOrOptions : 100, mediaType: legacyMediaType, search: legacySearch };
+    const limit = Number.isFinite(Number(opts.limit)) ? Math.max(1, Math.min(Number(opts.limit), 5000)) : 100;
+    const offset = Number.isFinite(Number(opts.offset)) && Number(opts.offset)! > 0 ? Math.floor(Number(opts.offset)) : 0;
+    const mediaType = opts.mediaType;
+    const status = (opts.status || '').trim().toLowerCase();
+    const sort = (opts.sort || 'recent').trim().toLowerCase();
+    const search = opts.search;
+
     let history = this.getJson<any[]>(STORAGE_KEYS.WATCH_HISTORY, INITIAL_WATCH_HISTORY);
     if (!Array.isArray(history) || history.length === 0) {
       history = INITIAL_WATCH_HISTORY;
@@ -52,20 +76,46 @@ class LocalDatabaseFallbackService {
     }
 
     let filtered = [...history];
-    if (mediaType && mediaType !== 'all') {
-      filtered = filtered.filter((h) => (h.media_type || 'movie') === mediaType);
+    const lowerType = (mediaType || '').trim().toLowerCase();
+    if (lowerType && lowerType !== 'all') {
+      if (lowerType === 'movie' || lowerType === 'movies') {
+        filtered = filtered.filter((h) => String(h.media_type || 'movie').toLowerCase() === 'movie');
+      } else if (lowerType === 'series' || lowerType === 'tv' || lowerType === 'shows') {
+        filtered = filtered.filter((h) => String(h.media_type || 'movie').toLowerCase() === 'series');
+      } else if (lowerType === 'album' || lowerType === 'albums' || lowerType === 'music' || lowerType === 'audio') {
+        filtered = filtered.filter((h) => ['album', 'music', 'audio'].includes(String(h.media_type || 'movie').toLowerCase()));
+      } else {
+        filtered = filtered.filter((h) => String(h.media_type || 'movie').toLowerCase() === lowerType);
+      }
     }
+
+    if (status === 'completed') {
+      filtered = filtered.filter((h) => Number(h.is_completed || 0) === 1 || Number(h.progress_percentage || 0) >= 90);
+    } else if (status === 'in-progress') {
+      filtered = filtered.filter((h) => Number(h.is_completed || 0) === 0 && Number(h.progress_percentage || 0) < 90);
+    }
+
     if (search && search.trim().length > 0) {
       const term = search.toLowerCase().trim();
       filtered = filtered.filter(
         (h) =>
-          (h.title && h.title.toLowerCase().includes(term)) ||
-          (h.episode_title && h.episode_title.toLowerCase().includes(term))
+          (h.title && String(h.title).toLowerCase().includes(term)) ||
+          (h.episode_title && String(h.episode_title).toLowerCase().includes(term))
       );
     }
 
-    filtered.sort((a, b) => new Date(b.watched_at || 0).getTime() - new Date(a.watched_at || 0).getTime());
-    return filtered.slice(0, limit);
+    filtered.sort((a, b) => {
+      if (sort === 'progress-desc') {
+        const diff = Number(b.progress_percentage || 0) - Number(a.progress_percentage || 0);
+        if (diff !== 0) return diff;
+      } else if (sort === 'title-asc') {
+        const titleDiff = String(a.title || '').localeCompare(String(b.title || ''), undefined, { sensitivity: 'base' });
+        if (titleDiff !== 0) return titleDiff;
+      }
+      return new Date(b.watched_at || 0).getTime() - new Date(a.watched_at || 0).getTime();
+    });
+
+    return filtered.slice(offset, offset + limit);
   }
 
   public saveWatchHistoryItem(item: any): any {
@@ -263,9 +313,12 @@ class LocalDatabaseFallbackService {
       if (path === '/api/db/history') {
         if (method === 'GET') {
           const limit = Number(url.searchParams.get('limit') || '100');
+          const offset = Number(url.searchParams.get('offset') || '0');
           const mediaType = url.searchParams.get('mediaType') || undefined;
+          const status = url.searchParams.get('status') || undefined;
+          const sort = url.searchParams.get('sort') || undefined;
           const search = url.searchParams.get('search') || undefined;
-          const history = this.getWatchHistory(limit, mediaType, search);
+          const history = this.getWatchHistory({ limit, offset, mediaType, status, sort, search });
           return respondWithCache({
             success: true,
             history,
@@ -291,11 +344,26 @@ class LocalDatabaseFallbackService {
         if (id === 'stats' && method === 'GET') {
           const history = this.getWatchHistory(1000);
           const totalWatched = history.length;
-          const completedCount = history.filter((h) => h.is_completed).length;
-          const totalMinutes = history.reduce((acc, h) => acc + Math.round((h.playback_position_seconds || 0) / 60), 0);
+          const moviesWatched = history.filter((h) => (h.media_type || 'movie') === 'movie').length;
+          const seriesEpisodesWatched = history.filter((h) => h.media_type === 'series').length;
+          const albumsPlayed = history.filter((h) => ['album', 'music', 'audio'].includes(String(h.media_type || ''))).length;
+          const completedCount = history.filter((h) => Number(h.is_completed || 0) === 1 || Number(h.progress_percentage || 0) >= 90).length;
+          const totalSecondsWatched = history.reduce((acc, h) => acc + Math.max(0, Number(h.playback_position_seconds || 0)), 0);
+          const totalHoursWatched = Number((totalSecondsWatched / 3600).toFixed(1));
+          const totalMinutes = Math.round(totalSecondsWatched / 60);
           return respondWithCache({
             success: true,
-            stats: { totalWatched, completedCount, inProgressCount: totalWatched - completedCount, totalMinutesWatched: totalMinutes },
+            stats: {
+              totalWatched,
+              moviesWatched,
+              seriesEpisodesWatched,
+              albumsPlayed,
+              completedCount,
+              totalSecondsWatched,
+              totalHoursWatched,
+              inProgressCount: totalWatched - completedCount,
+              totalMinutesWatched: totalMinutes,
+            },
             source: 'local_storage_cache',
           });
         } else if (method === 'DELETE') {

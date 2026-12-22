@@ -1,10 +1,11 @@
 import React from 'react';
 import { Award, Clapperboard, Loader2, Star, Users } from 'lucide-react';
 import { MediaMetadata } from '../../types';
+import type { OmdbCastData } from './useMediaDetailActions';
 
 interface CastDirectoryTabProps {
   media: MediaMetadata;
-  omdbCastData: any;
+  omdbCastData: OmdbCastData | null;
   isLoadingCast: boolean;
 }
 

@@ -1,4 +1,4 @@
-import initSqlJs, { Database } from 'sql.js';
+import initSqlJs, { Database, type SqlValue } from 'sql.js';
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
@@ -18,6 +18,7 @@ import {
   type WatchProgressDb,
   type WatchHistoryLogDb,
   type WatchHistoryDbRecord,
+  type WatchHistoryQueryOptions,
 } from './db/historyRepo';
 import { createDistributionStatsService } from './db/distributionStats';
 import {
@@ -37,6 +38,7 @@ export type {
   WatchProgressDb,
   WatchHistoryLogDb,
   WatchHistoryDbRecord,
+  WatchHistoryQueryOptions,
   BrokenPathReason,
   BrokenPathRecord,
   OrphanedMetadataRecord,
@@ -404,6 +406,18 @@ async function initializeDatabase(initGen: number): Promise<Database> {
     }
   }
 
+  // Ensure compound indices on watch_history_log and series_watch_progress after column migrations
+  dbInstance.run(`
+    CREATE INDEX IF NOT EXISTS idx_watch_history_watched_at ON watch_history_log(watched_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_watch_history_type_watched ON watch_history_log(media_type, watched_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_watch_history_type_completed_watched ON watch_history_log(media_type, is_completed, watched_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_watch_history_completed_watched ON watch_history_log(is_completed, watched_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_watch_history_media_id ON watch_history_log(media_id, watched_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_watch_history_series_id ON watch_history_log(series_id, watched_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_watch_progress_series_ep ON series_watch_progress(series_id, season_number ASC, episode_number ASC);
+    CREATE INDEX IF NOT EXISTS idx_watch_progress_last_watched ON series_watch_progress(last_watched_at DESC);
+  `);
+
   persistDbToDisk();
   return dbInstance;
 }
@@ -461,13 +475,13 @@ export const {
 export async function executeRawSqlQuery(
   sql: string,
   options?: { allowWrite?: boolean }
-): Promise<{ columns: string[]; values: any[][] }> {
+): Promise<{ columns: string[]; values: SqlValue[][] }> {
   const readOnly = isReadOnlySql(sql);
   if (!readOnly && !options?.allowWrite) {
     const err = new Error(
       'Write, schema-changing, or multi-statement SQL is blocked in read-only mode. Only single SELECT, WITH, EXPLAIN, or read-only PRAGMA queries are allowed by default.'
-    );
-    (err as any).code = 'SQL_WRITE_FORBIDDEN';
+    ) as Error & { code?: string };
+    err.code = 'SQL_WRITE_FORBIDDEN';
     throw err;
   }
   const db = await getDatabase();
@@ -480,7 +494,7 @@ export async function executeRawSqlQuery(
   }
   return {
     columns: res[0].columns,
-    values: res[0].values
+    values: res[0].values,
   };
 }
 

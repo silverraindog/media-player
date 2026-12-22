@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState, useMemo, useCallback } from 'react';
 import type Hls from 'hls.js';
+import { motion, AnimatePresence } from 'motion/react';
 import { Play } from 'lucide-react';
 import { logger } from '../utils/loggerService';
 import { resolveBackendUrl } from '../lib/api';
@@ -9,6 +10,10 @@ import { HlsErrorOverlays } from './player/HlsErrorOverlays';
 import { HlsControlBar } from './player/HlsControlBar';
 import { HlsAudioStage } from './player/HlsAudioStage';
 import { useHlsStreamLifecycle } from './player/useHlsStreamLifecycle';
+import { WebAudioEqualizerPanel } from './player/WebAudioEqualizerPanel';
+import { ChapterMarkersModal } from './player/ChapterMarkersModal';
+import { HdrInspectorModal } from './player/HdrInspectorModal';
+import { TranscodeQueuePanel } from './player/TranscodeQueuePanel';
 
 export interface StreamProbeData {
   format: {
@@ -28,6 +33,13 @@ export interface StreamProbeData {
     r_frame_rate?: string;
     fps?: number;
     bit_rate?: number;
+    color_space?: string;
+    color_transfer?: string;
+    color_primaries?: string;
+    color_range?: string;
+    bits_per_raw_sample?: number;
+    hdr_format?: string;
+    dolby_vision_profile?: string;
   };
   audio?: {
     codec_name: string;
@@ -139,6 +151,13 @@ export const HLSPlayer: React.FC<HLSPlayerProps> = ({
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [showControls, setShowControls] = useState(true);
   const [showProbeDetails, setShowProbeDetails] = useState(false);
+  const [showEqualizer, setShowEqualizer] = useState(false);
+  const [showChaptersModal, setShowChaptersModal] = useState(false);
+  const [showHdrInspector, setShowHdrInspector] = useState(false);
+  const [showTranscodeQueue, setShowTranscodeQueue] = useState(false);
+  const [isPipActive, setIsPipActive] = useState(false);
+  const isPipSupported =
+    typeof document !== 'undefined' && Boolean(document.pictureInPictureEnabled);
 
   // Transcoding presets & HW accel & Audio Track & Subtitle Track configuration
   const [activePreset, setActivePreset] = useState<string>(initialPreset);
@@ -592,6 +611,33 @@ export const HLSPlayer: React.FC<HLSPlayerProps> = ({
     }
   };
 
+  useEffect(() => {
+    const vid = videoRef.current;
+    if (!vid) return;
+    const onEnter = () => setIsPipActive(true);
+    const onLeave = () => setIsPipActive(false);
+    vid.addEventListener('enterpictureinpicture', onEnter);
+    vid.addEventListener('leavepictureinpicture', onLeave);
+    return () => {
+      vid.removeEventListener('enterpictureinpicture', onEnter);
+      vid.removeEventListener('leavepictureinpicture', onLeave);
+    };
+  }, [forceRemount]);
+
+  const togglePiP = async () => {
+    const vid = videoRef.current;
+    if (!vid || typeof document === 'undefined' || !document.pictureInPictureEnabled) return;
+    try {
+      if (document.pictureInPictureElement) {
+        await document.exitPictureInPicture();
+      } else {
+        await vid.requestPictureInPicture();
+      }
+    } catch (err) {
+      console.warn('[HLSPlayer] Picture-in-Picture toggle failed:', err);
+    }
+  };
+
   const formatTime = (secs: number) => {
     if (!secs || isNaN(secs) || !isFinite(secs)) return '00:00';
     const hrs = Math.floor(secs / 3600);
@@ -622,7 +668,7 @@ export const HLSPlayer: React.FC<HLSPlayerProps> = ({
     >
       {/* Top Floating Badge & Status */}
       <HlsTopBar
-        showControls={showControls}
+        showControls={showControls || showEqualizer || showProbeDetails || showTranscodeQueue}
         isAudio={isAudio}
         title={title}
         filePath={filePath}
@@ -647,15 +693,17 @@ export const HLSPlayer: React.FC<HLSPlayerProps> = ({
       />
 
       {/* FFprobe Specs Overlay Panel */}
-      {showProbeDetails && (
-        <HlsProbeDetailsPanel
-          probeLoading={probeLoading}
-          probeError={probeError}
-          probeData={probeData}
-          formatTime={formatTime}
-          onClose={() => setShowProbeDetails(false)}
-        />
-      )}
+      <AnimatePresence>
+        {showProbeDetails && (
+          <HlsProbeDetailsPanel
+            probeLoading={probeLoading}
+            probeError={probeError}
+            probeData={probeData}
+            formatTime={formatTime}
+            onClose={() => setShowProbeDetails(false)}
+          />
+        )}
+      </AnimatePresence>
 
       {/* Main Video Viewport or Audio Stage */}
       <div className="relative flex-1 flex items-center justify-center bg-black overflow-hidden">
@@ -720,15 +768,25 @@ export const HLSPlayer: React.FC<HLSPlayerProps> = ({
         ) : null}
 
         {/* Central Play Watermark Button when stream is ready but paused */}
-        {!isPlaying && hlsStatus === 'streaming' && !isRecovering && (
-          <button
-            onClick={togglePlay}
-            className="absolute z-20 w-16 h-16 rounded-full bg-indigo-600/90 hover:bg-indigo-500 text-white flex items-center justify-center shadow-2xl shadow-indigo-500/50 backdrop-blur-sm transition-transform transform hover:scale-110 active:scale-95 cursor-pointer"
-            title="Click to Play"
-          >
-            <Play className="w-8 h-8 ml-1 fill-white" />
-          </button>
-        )}
+        <AnimatePresence>
+          {!isPlaying && hlsStatus === 'streaming' && !isRecovering && (
+            <motion.button
+              key="central-play-btn"
+              type="button"
+              initial={{ opacity: 0, scale: 0.78 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.85 }}
+              whileHover={{ scale: 1.12 }}
+              whileTap={{ scale: 0.93 }}
+              transition={{ type: 'spring', stiffness: 420, damping: 24 }}
+              onClick={togglePlay}
+              className="absolute z-20 w-16 h-16 rounded-full bg-indigo-600/90 hover:bg-indigo-500 text-white flex items-center justify-center shadow-2xl shadow-indigo-500/50 hover:shadow-indigo-400/60 backdrop-blur-sm cursor-pointer"
+              title="Click to Play"
+            >
+              <Play className="w-8 h-8 ml-1 fill-white" />
+            </motion.button>
+          )}
+        </AnimatePresence>
 
         {/* Underlying Video Element */}
         <video
@@ -765,9 +823,48 @@ export const HLSPlayer: React.FC<HLSPlayerProps> = ({
         />
       </div>
 
+      <WebAudioEqualizerPanel
+        mediaElement={videoRef.current}
+        isOpen={showEqualizer}
+        onClose={() => setShowEqualizer(false)}
+      />
+
+      <AnimatePresence>
+        {showTranscodeQueue && (
+          <motion.div
+            key="hls-transcode-queue-drawer"
+            initial={{ opacity: 0, y: 16, scale: 0.95 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: 12, scale: 0.96 }}
+            transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+            onClick={(e) => e.stopPropagation()}
+            className="absolute right-4 bottom-20 z-50"
+          >
+            <TranscodeQueuePanel compact onClose={() => setShowTranscodeQueue(false)} />
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      <ChapterMarkersModal
+        isOpen={showChaptersModal}
+        onClose={() => setShowChaptersModal(false)}
+        mediaId={mediaId}
+        mediaTitle={title}
+        probeChapters={probeData?.chapters}
+        currentSeconds={currentTime}
+        onSeek={handleSeek}
+      />
+
+      <HdrInspectorModal
+        isOpen={showHdrInspector}
+        onClose={() => setShowHdrInspector(false)}
+        mediaTitle={title}
+        probeData={probeData}
+      />
+
       {/* Bottom Floating Control Bar */}
       <HlsControlBar
-        showControls={showControls}
+        showControls={showControls || showEqualizer || showProbeDetails || showTranscodeQueue}
         isAudio={isAudio}
         isPlaying={isPlaying}
         currentTime={currentTime}
@@ -786,6 +883,21 @@ export const HLSPlayer: React.FC<HLSPlayerProps> = ({
         onVolumeChange={handleVolumeChange}
         onSpeedChange={handleSpeedChange}
         onToggleFullscreen={toggleFullscreen}
+        onToggleEqualizer={() => {
+          setShowTranscodeQueue(false);
+          setShowEqualizer((prev) => !prev);
+        }}
+        showEqualizer={showEqualizer}
+        onOpenChapters={() => setShowChaptersModal(true)}
+        onOpenHdrInspector={() => setShowHdrInspector(true)}
+        onToggleTranscodeQueue={() => {
+          setShowEqualizer(false);
+          setShowTranscodeQueue((prev) => !prev);
+        }}
+        showTranscodeQueue={showTranscodeQueue}
+        onTogglePiP={() => void togglePiP()}
+        isPipSupported={isPipSupported}
+        isPipActive={isPipActive}
       />
     </div>
   );

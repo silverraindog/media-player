@@ -2,6 +2,7 @@ import initSqlJs, { Database, type SqlValue } from 'sql.js';
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
+import crypto from 'crypto';
 import { createVaultStateStore, type PersistentVaultState } from './db/vaultStateStore';
 import { isReadOnlySql } from './db/sqlGuard';
 import { calculateMediaSizeBytes } from './db/mediaSize';
@@ -366,6 +367,16 @@ async function initializeDatabase(initGen: number): Promise<Database> {
     CREATE INDEX IF NOT EXISTS idx_media_items_type_year_rating_title ON media_items(media_type, year DESC, rating DESC, title COLLATE NOCASE);
     CREATE INDEX IF NOT EXISTS idx_watch_history_watched ON watch_history_log(watched_at);
     CREATE INDEX IF NOT EXISTS idx_watch_progress_series ON series_watch_progress(series_id);
+
+    CREATE TABLE IF NOT EXISTS media_chapter_bookmarks (
+      id TEXT PRIMARY KEY,
+      media_id TEXT NOT NULL,
+      title TEXT NOT NULL,
+      timestamp_seconds REAL NOT NULL,
+      created_at TEXT DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_chapter_bookmarks_media_time
+      ON media_chapter_bookmarks(media_id, timestamp_seconds ASC);
   `);
 
   // Migration: ensure file_size_bytes exists on media_items
@@ -644,6 +655,80 @@ export async function saveMediaPlaybackSettings(mediaId: string, subtitleOffsetM
   persistDbToDisk();
 }
 
+export interface ChapterBookmarkDb {
+  id: string;
+  media_id: string;
+  title: string;
+  timestamp_seconds: number;
+  created_at: string;
+}
+
+export async function getMediaChapterBookmarks(mediaId: string): Promise<ChapterBookmarkDb[]> {
+  const db = await getDatabase();
+  const stmt = db.prepare(
+    `SELECT id, media_id, title, timestamp_seconds, created_at
+     FROM media_chapter_bookmarks
+     WHERE media_id = ?
+     ORDER BY timestamp_seconds ASC`
+  );
+  const rows: ChapterBookmarkDb[] = [];
+  try {
+    stmt.bind([mediaId]);
+    while (stmt.step()) {
+      const obj = stmt.getAsObject() as unknown as ChapterBookmarkDb;
+      rows.push({
+        id: String(obj.id),
+        media_id: String(obj.media_id),
+        title: String(obj.title),
+        timestamp_seconds: Number(obj.timestamp_seconds) || 0,
+        created_at: String(obj.created_at || ''),
+      });
+    }
+  } finally {
+    stmt.free();
+  }
+  return rows;
+}
+
+export async function addMediaChapterBookmark(
+  mediaId: string,
+  title: string,
+  timestampSeconds: number
+): Promise<ChapterBookmarkDb> {
+  const db = await getDatabase();
+  const id = `bm_${crypto.randomUUID()}`;
+  const cleanTitle = title.trim().slice(0, 120);
+  const safeTs = Math.max(0, Number.isFinite(timestampSeconds) ? timestampSeconds : 0);
+  const createdAt = new Date().toISOString();
+  const stmt = db.prepare(
+    `INSERT INTO media_chapter_bookmarks (id, media_id, title, timestamp_seconds, created_at)
+     VALUES (?, ?, ?, ?, ?)`
+  );
+  try {
+    stmt.run([id, mediaId, cleanTitle, safeTs, createdAt]);
+  } finally {
+    stmt.free();
+  }
+  persistDbToDisk();
+  return { id, media_id: mediaId, title: cleanTitle, timestamp_seconds: safeTs, created_at: createdAt };
+}
+
+export async function deleteMediaChapterBookmark(mediaId: string, bookmarkId: string): Promise<boolean> {
+  const db = await getDatabase();
+  const stmt = db.prepare(
+    `DELETE FROM media_chapter_bookmarks WHERE media_id = ? AND id = ?`
+  );
+  let removed = false;
+  try {
+    stmt.run([mediaId, bookmarkId]);
+    removed = db.getRowsModified() > 0;
+  } finally {
+    stmt.free();
+  }
+  if (removed) persistDbToDisk();
+  return removed;
+}
+
 // PERSISTENT VAULT STATE STORAGE extracted to ./db/vaultStateStore.ts
 const vaultStateStore = createVaultStateStore({
   dataDir: DATA_DIR,
@@ -702,6 +787,7 @@ export async function hardResetAndDeleteDatabaseFiles(): Promise<{
         DROP TABLE IF EXISTS media_collections;
         DROP TABLE IF EXISTS user_watchlist;
         DROP TABLE IF EXISTS media_playback_settings;
+        DROP TABLE IF EXISTS media_chapter_bookmarks;
       `);
     } catch (e) {
       console.warn('Error dropping tables during hard reset:', e);

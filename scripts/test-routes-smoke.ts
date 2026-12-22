@@ -1146,6 +1146,46 @@ async function main() {
       {}
     );
 
+    await check(
+      'POST /api/media/settings/:id/bookmarks rejects missing title',
+      'POST',
+      '/api/media/settings/bm-smoke-media/bookmarks',
+      400,
+      undefined,
+      { title: '   ', timestampSeconds: 12 }
+    );
+    let createdBookmarkId = '';
+    await check(
+      'POST /api/media/settings/:id/bookmarks persists bookmark',
+      'POST',
+      '/api/media/settings/bm-smoke-media/bookmarks',
+      201,
+      (j) => {
+        if (j?.success === true && j?.bookmark?.id && j?.bookmark?.title === 'Opening Scene') {
+          createdBookmarkId = String(j.bookmark.id);
+          return null;
+        }
+        return `unexpected bookmark response: ${JSON.stringify(j)}`;
+      },
+      { title: 'Opening Scene', timestampSeconds: 42 }
+    );
+    await check(
+      'GET /api/media/settings/:id/bookmarks returns saved bookmark',
+      'GET',
+      '/api/media/settings/bm-smoke-media/bookmarks',
+      200,
+      (j) => {
+        const found = Array.isArray(j?.bookmarks) && j.bookmarks.some((b: { id?: string }) => b.id === createdBookmarkId);
+        return j?.success === true && found ? null : `bookmark ${createdBookmarkId} not found in ${JSON.stringify(j)}`;
+      }
+    );
+    await check(
+      'DELETE /api/media/settings/:id/bookmarks/:bookmarkId removes bookmark',
+      'DELETE',
+      `/api/media/settings/bm-smoke-media/bookmarks/${encodeURIComponent(createdBookmarkId)}`,
+      200,
+      (j) => (j?.success === true ? null : `failed deleting bookmark ${createdBookmarkId}`)
+    );
     await check('DELETE /api/db/reset cleans up seeded filter test rows', 'DELETE', '/api/db/reset', 200);
   } finally {
     streaming.cleanupHlsSessions();

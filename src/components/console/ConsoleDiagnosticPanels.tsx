@@ -17,6 +17,8 @@ import type { ScanDiscoveredPathRecord } from '../../utils/scanPathDebugger';
 import type { ScannerProgressLogItem } from './ConsoleScanVisualizers';
 import { PathInspectorView } from '../PathInspectorView';
 import { PathIntegrityDiagnosticPanel } from '../PathIntegrityDiagnosticPanel';
+import { LibrarySelfHealingDaemon } from '../vault/LibrarySelfHealingDaemon';
+import { TranscodeQueuePanel } from '../player/TranscodeQueuePanel';
 
 const D3SambaTreeVisualizer = lazy(() =>
   import('./ConsoleScanVisualizers').then((m) => ({ default: m.D3SambaTreeVisualizer }))
@@ -396,32 +398,41 @@ export const ConsoleDiagnosticPanels: React.FC<ConsoleDiagnosticPanelsProps> = (
   }
 
   if (activeDiagnosticTab === 'integrity-check') {
-    return <PathIntegrityDiagnosticPanel />;
+    return (
+      <div className="space-y-4">
+        <LibrarySelfHealingDaemon />
+        <PathIntegrityDiagnosticPanel />
+      </div>
+    );
   }
 
   if (activeDiagnosticTab === 'info') {
     return (
-      <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-5 shadow-xl space-y-4">
-        <h4 className="text-sm font-bold text-white">System &amp; Samba Environment Status</h4>
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs font-mono">
-          <div className="p-3 bg-slate-950 rounded-xl border border-slate-800 space-y-1.5">
-            <span className="text-slate-400 font-bold block">Current Samba Path Config:</span>
-            <p className="text-cyan-300 break-all">{actualUserPath}</p>
-            <span className="text-slate-500 text-[10px]">Server: {sambaConfig?.server || 'Not configured'}</span>
-          </div>
+      <div className="space-y-4">
+        <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-5 shadow-xl space-y-4">
+          <h4 className="text-sm font-bold text-white">System &amp; Samba Environment Status</h4>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs font-mono">
+            <div className="p-3 bg-slate-950 rounded-xl border border-slate-800 space-y-1.5">
+              <span className="text-slate-400 font-bold block">Current Samba Path Config:</span>
+              <p className="text-cyan-300 break-all">{actualUserPath}</p>
+              <span className="text-slate-500 text-[10px]">Server: {sambaConfig?.server || 'Not configured'}</span>
+            </div>
 
-          <div className="p-3 bg-slate-950 rounded-xl border border-slate-800 space-y-1.5">
-            <span className="text-slate-400 font-bold block">macOS Full Disk Access (TCC):</span>
-            <p className="text-emerald-400">Protection active. Requires FDA in System Settings.</p>
-            <button
-              type="button"
-              onClick={onOpenHelpModal}
-              className="text-indigo-400 hover:text-indigo-300 underline text-[11px] cursor-pointer"
-            >
-              View Setup Guide
-            </button>
+            <div className="p-3 bg-slate-950 rounded-xl border border-slate-800 space-y-1.5">
+              <span className="text-slate-400 font-bold block">macOS Full Disk Access (TCC):</span>
+              <p className="text-emerald-400">Protection active. Requires FDA in System Settings.</p>
+              <button
+                type="button"
+                onClick={onOpenHelpModal}
+                className="text-indigo-400 hover:text-indigo-300 underline text-[11px] cursor-pointer"
+              >
+                View Setup Guide
+              </button>
+            </div>
           </div>
         </div>
+        <TranscodeQueuePanel />
+        <LibrarySelfHealingDaemon />
       </div>
     );
   }

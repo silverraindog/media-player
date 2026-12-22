@@ -1,4 +1,5 @@
 import React from 'react';
+import { motion, useReducedMotion } from 'motion/react';
 import {
   Play,
   Pause,
@@ -7,6 +8,11 @@ import {
   Maximize,
   Minimize,
   RotateCcw,
+  SlidersHorizontal,
+  Bookmark,
+  Sparkles,
+  Activity,
+  PictureInPicture2,
 } from 'lucide-react';
 import type { StreamProbeData } from '../HLSPlayer';
 
@@ -30,6 +36,15 @@ export interface HlsControlBarProps {
   onVolumeChange: (vol: number) => void;
   onSpeedChange: (speed: number) => void;
   onToggleFullscreen: () => void;
+  onToggleEqualizer?: () => void;
+  showEqualizer?: boolean;
+  onOpenChapters?: () => void;
+  onOpenHdrInspector?: () => void;
+  onToggleTranscodeQueue?: () => void;
+  showTranscodeQueue?: boolean;
+  onTogglePiP?: () => void;
+  isPipSupported?: boolean;
+  isPipActive?: boolean;
 }
 
 export const HlsControlBar: React.FC<HlsControlBarProps> = ({
@@ -52,30 +67,50 @@ export const HlsControlBar: React.FC<HlsControlBarProps> = ({
   onVolumeChange,
   onSpeedChange,
   onToggleFullscreen,
+  onToggleEqualizer,
+  showEqualizer,
+  onOpenChapters,
+  onOpenHdrInspector,
+  onToggleTranscodeQueue,
+  showTranscodeQueue,
+  onTogglePiP,
+  isPipSupported,
+  isPipActive,
 }) => {
+  const prefersReducedMotion = useReducedMotion();
+
   return (
-    <div
-      className={`absolute bottom-0 inset-x-0 z-30 bg-gradient-to-t from-slate-950/95 via-slate-950/85 to-transparent px-4 py-3 flex flex-col gap-2 transition-opacity duration-300 ${
-        showControls ? 'opacity-100' : 'opacity-0 pointer-events-none'
-      }`}
+    <motion.div
+      initial={false}
+      animate={{
+        opacity: showControls ? 1 : 0,
+        y: prefersReducedMotion ? 0 : showControls ? 0 : 18,
+      }}
+      transition={{ duration: prefersReducedMotion ? 0.12 : 0.24, ease: [0.22, 1, 0.36, 1] }}
+      style={{ pointerEvents: showControls ? 'auto' : 'none' }}
+      className="absolute bottom-0 inset-x-0 z-30 bg-gradient-to-t from-slate-950/95 via-slate-950/85 to-transparent px-4 py-3 flex flex-col gap-2"
     >
       {probeData?.chapters && probeData.chapters.length > 0 && (
-        <div className="flex gap-1 overflow-x-auto pb-1 scrollbar-hide">
+        <div className="flex gap-1.5 overflow-x-auto pb-1 scrollbar-hide">
           {probeData.chapters.map((c) => (
-            <button
+            <motion.button
               key={c.id}
+              type="button"
+              whileHover={prefersReducedMotion ? undefined : { y: -1, scale: 1.03 }}
+              whileTap={prefersReducedMotion ? undefined : { scale: 0.96 }}
+              transition={{ duration: 0.14 }}
               onClick={() => onSeek(c.start_time)}
-              className="px-2 py-1 rounded bg-slate-800 hover:bg-indigo-600 text-[10px] text-slate-300 hover:text-white truncate whitespace-nowrap min-w-max"
+              className="px-2 py-1 rounded bg-slate-800/90 hover:bg-indigo-600 text-[10px] text-slate-300 hover:text-white truncate whitespace-nowrap min-w-max border border-slate-700/60 hover:border-indigo-400/50 transition-colors"
               title={c.tags?.title || `Chapter ${c.id}`}
             >
               {c.tags?.title || `Chapter ${c.id}`}
-            </button>
+            </motion.button>
           ))}
         </div>
       )}
 
-      <div className="relative w-full group/scrub py-1 cursor-pointer">
-        <div className="relative w-full h-1.5 bg-slate-800 rounded-full overflow-hidden">
+      <div className="relative w-full group/scrub py-1.5 cursor-pointer">
+        <div className="relative w-full h-1.5 group-hover/scrub:h-2.5 bg-slate-800 rounded-full overflow-hidden transition-all duration-150">
           {probeData?.chapters?.map((c) => (
             <div
               key={c.id}
@@ -109,9 +144,13 @@ export const HlsControlBar: React.FC<HlsControlBarProps> = ({
 
       <div className="flex items-center justify-between gap-4">
         <div className="flex items-center gap-3">
-          <button
+          <motion.button
+            type="button"
+            whileHover={prefersReducedMotion ? undefined : { scale: 1.08 }}
+            whileTap={prefersReducedMotion ? undefined : { scale: 0.92 }}
+            transition={{ type: 'spring', stiffness: 450, damping: 24 }}
             onClick={onTogglePlay}
-            className="p-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white transition-colors shadow-lg shadow-indigo-600/30"
+            className="p-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white transition-colors shadow-lg shadow-indigo-600/30 hover:shadow-indigo-500/50 cursor-pointer"
             title={isPlaying ? 'Pause (Space)' : 'Play (Space)'}
           >
             {isPlaying ? (
@@ -119,15 +158,19 @@ export const HlsControlBar: React.FC<HlsControlBarProps> = ({
             ) : (
               <Play className="w-4 h-4 fill-current ml-0.5" />
             )}
-          </button>
+          </motion.button>
 
-          <button
+          <motion.button
+            type="button"
+            whileHover={prefersReducedMotion ? undefined : { scale: 1.12, rotate: -18 }}
+            whileTap={prefersReducedMotion ? undefined : { scale: 0.9 }}
+            transition={{ type: 'spring', stiffness: 420, damping: 22 }}
             onClick={() => onSeek(Math.max(0, currentTime - 10))}
-            className="p-1.5 text-slate-400 hover:text-white rounded-lg transition-colors hidden sm:inline"
+            className="p-1.5 text-slate-400 hover:text-white hover:bg-slate-800/70 rounded-lg transition-colors hidden sm:inline cursor-pointer"
             title="Rewind 10 seconds"
           >
             <RotateCcw className="w-4 h-4" />
-          </button>
+          </motion.button>
 
           <div className="text-xs font-mono text-slate-300">
             <span className="text-white font-semibold">{formatTime(currentTime)}</span>
@@ -143,9 +186,12 @@ export const HlsControlBar: React.FC<HlsControlBarProps> = ({
 
         <div className="flex items-center gap-3">
           <div className="flex items-center gap-1.5 group/vol">
-            <button
+            <motion.button
+              type="button"
+              whileHover={prefersReducedMotion ? undefined : { scale: 1.12 }}
+              whileTap={prefersReducedMotion ? undefined : { scale: 0.9 }}
               onClick={onToggleMute}
-              className="p-1.5 text-slate-400 hover:text-white rounded-lg transition-colors"
+              className="p-1.5 text-slate-400 hover:text-white hover:bg-slate-800/70 rounded-lg transition-colors cursor-pointer"
               title={isMuted ? 'Unmute' : 'Mute'}
             >
               {isMuted || volume === 0 ? (
@@ -153,7 +199,7 @@ export const HlsControlBar: React.FC<HlsControlBarProps> = ({
               ) : (
                 <Volume2 className="w-4 h-4" />
               )}
-            </button>
+            </motion.button>
             <input
               type="range"
               min={0}
@@ -161,14 +207,90 @@ export const HlsControlBar: React.FC<HlsControlBarProps> = ({
               step={0.05}
               value={isMuted ? 0 : volume}
               onChange={(e) => onVolumeChange(parseFloat(e.target.value))}
-              className="w-16 sm:w-20 h-1 bg-slate-700 rounded-lg appearance-none cursor-pointer accent-indigo-500"
+              className="w-16 sm:w-20 h-1 group-hover/vol:h-1.5 bg-slate-700 rounded-lg appearance-none cursor-pointer accent-indigo-500 transition-all duration-150"
             />
           </div>
+
+          {onOpenChapters && (
+            <motion.button
+              type="button"
+              whileHover={prefersReducedMotion ? undefined : { scale: 1.1 }}
+              whileTap={prefersReducedMotion ? undefined : { scale: 0.92 }}
+              onClick={onOpenChapters}
+              className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800/70 transition-colors cursor-pointer"
+              title="Chapters & Bookmarks"
+            >
+              <Bookmark className="w-4 h-4" />
+            </motion.button>
+          )}
+
+          {!isAudio && onOpenHdrInspector && (
+            <motion.button
+              type="button"
+              whileHover={prefersReducedMotion ? undefined : { scale: 1.1 }}
+              whileTap={prefersReducedMotion ? undefined : { scale: 0.92 }}
+              onClick={onOpenHdrInspector}
+              className="p-1.5 rounded-lg text-slate-400 hover:text-amber-300 hover:bg-slate-800/70 transition-colors cursor-pointer"
+              title="HDR & Color Inspector"
+            >
+              <Sparkles className="w-4 h-4" />
+            </motion.button>
+          )}
+
+          {onToggleTranscodeQueue && (
+            <motion.button
+              type="button"
+              whileHover={prefersReducedMotion ? undefined : { scale: 1.1 }}
+              whileTap={prefersReducedMotion ? undefined : { scale: 0.92 }}
+              onClick={onToggleTranscodeQueue}
+              className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
+                showTranscodeQueue
+                  ? 'bg-cyan-600 text-white shadow-md shadow-cyan-500/40'
+                  : 'text-slate-400 hover:text-white hover:bg-slate-800/70'
+              }`}
+              title="Transcode Queue & FFmpeg Status"
+            >
+              <Activity className="w-4 h-4" />
+            </motion.button>
+          )}
+
+          <motion.button
+            type="button"
+            whileHover={prefersReducedMotion ? undefined : { scale: 1.1 }}
+            whileTap={prefersReducedMotion ? undefined : { scale: 0.92 }}
+            transition={{ type: 'spring', stiffness: 420, damping: 22 }}
+            onClick={onToggleEqualizer}
+            className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
+              showEqualizer
+                ? 'bg-indigo-600 text-white shadow-md shadow-indigo-500/40'
+                : 'text-slate-400 hover:text-white hover:bg-slate-800/70'
+            }`}
+            title="Web Audio Equalizer & Boost"
+          >
+            <SlidersHorizontal className="w-4 h-4" />
+          </motion.button>
+
+          {!isAudio && isPipSupported && onTogglePiP && (
+            <motion.button
+              type="button"
+              whileHover={prefersReducedMotion ? undefined : { scale: 1.1 }}
+              whileTap={prefersReducedMotion ? undefined : { scale: 0.92 }}
+              onClick={onTogglePiP}
+              className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
+                isPipActive
+                  ? 'bg-emerald-600 text-white shadow-md shadow-emerald-500/40'
+                  : 'text-slate-400 hover:text-white hover:bg-slate-800/70'
+              }`}
+              title={isPipActive ? 'Exit Picture-in-Picture' : 'Picture-in-Picture'}
+            >
+              <PictureInPicture2 className="w-4 h-4" />
+            </motion.button>
+          )}
 
           <select
             value={playbackSpeed}
             onChange={(e) => onSpeedChange(parseFloat(e.target.value))}
-            className="bg-slate-900 text-slate-300 border border-slate-700 rounded-lg px-2 py-0.5 text-xs font-mono focus:outline-none hidden sm:inline"
+            className="bg-slate-900 text-slate-300 border border-slate-700 hover:border-indigo-500/60 rounded-lg px-2 py-0.5 text-xs font-mono focus:outline-none transition-colors hidden sm:inline cursor-pointer"
           >
             <option value="0.5">0.5x</option>
             <option value="0.75">0.75x</option>
@@ -179,16 +301,19 @@ export const HlsControlBar: React.FC<HlsControlBarProps> = ({
           </select>
 
           {!isAudio && (
-            <button
+            <motion.button
+              type="button"
+              whileHover={prefersReducedMotion ? undefined : { scale: 1.12 }}
+              whileTap={prefersReducedMotion ? undefined : { scale: 0.9 }}
               onClick={onToggleFullscreen}
-              className="p-1.5 text-slate-400 hover:text-white rounded-lg transition-colors"
+              className="p-1.5 text-slate-400 hover:text-white hover:bg-slate-800/70 rounded-lg transition-colors cursor-pointer"
               title="Toggle Fullscreen"
             >
               {isFullscreen ? <Minimize className="w-4 h-4" /> : <Maximize className="w-4 h-4" />}
-            </button>
+            </motion.button>
           )}
         </div>
       </div>
-    </div>
+    </motion.div>
   );
 };

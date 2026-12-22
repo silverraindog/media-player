@@ -1,5 +1,6 @@
 import React from 'react';
-import { Layers, RefreshCw, Info } from 'lucide-react';
+import { motion, useReducedMotion } from 'motion/react';
+import { Layers, RefreshCw, Info, X } from 'lucide-react';
 import type { StreamProbeData } from '../HLSPlayer';
 
 export interface HlsProbeDetailsPanelProps {
@@ -17,16 +18,32 @@ export const HlsProbeDetailsPanel: React.FC<HlsProbeDetailsPanelProps> = ({
   formatTime,
   onClose,
 }) => {
+  const prefersReducedMotion = useReducedMotion();
+
   return (
-    <div className="absolute top-14 right-4 z-40 w-96 max-w-[90vw] bg-slate-900/95 border border-slate-700 rounded-xl p-4 shadow-2xl backdrop-blur-md text-xs space-y-3 animate-in fade-in slide-in-from-top-2">
+    <motion.div
+      initial={{ opacity: 0, y: prefersReducedMotion ? 0 : -12, scale: prefersReducedMotion ? 1 : 0.96 }}
+      animate={{ opacity: 1, y: 0, scale: 1 }}
+      exit={{ opacity: 0, y: prefersReducedMotion ? 0 : -8, scale: prefersReducedMotion ? 1 : 0.97 }}
+      transition={{ duration: prefersReducedMotion ? 0.12 : 0.22, ease: [0.22, 1, 0.36, 1] }}
+      className="absolute top-14 right-4 z-40 w-96 max-w-[90vw] bg-slate-900/95 border border-slate-700 rounded-xl p-4 shadow-2xl backdrop-blur-md text-xs space-y-3"
+    >
       <div className="flex items-center justify-between border-b border-slate-800 pb-2">
         <div className="flex items-center gap-2 font-semibold text-white">
           <Layers className="w-4 h-4 text-indigo-400" />
           <span>FFmpeg Stream Detection</span>
         </div>
-        <button onClick={onClose} className="text-slate-400 hover:text-white">
-          ✕
-        </button>
+        <motion.button
+          type="button"
+          whileHover={prefersReducedMotion ? undefined : { scale: 1.12, rotate: 90 }}
+          whileTap={prefersReducedMotion ? undefined : { scale: 0.9 }}
+          transition={{ type: 'spring', stiffness: 420, damping: 22 }}
+          onClick={onClose}
+          className="text-slate-400 hover:text-white p-1 rounded hover:bg-slate-800 transition-colors cursor-pointer"
+          title="Close stream specs"
+        >
+          <X className="w-3.5 h-3.5" />
+        </motion.button>
       </div>
 
       {probeLoading ? (
@@ -99,6 +116,6 @@ export const HlsProbeDetailsPanel: React.FC<HlsProbeDetailsPanelProps> = ({
           )}
         </div>
       ) : null}
-    </div>
+    </motion.div>
   );
 };

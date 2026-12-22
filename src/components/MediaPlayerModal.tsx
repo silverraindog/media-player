@@ -20,6 +20,11 @@ import { MediaPlayerPlaylistSidebar } from './player/MediaPlayerPlaylistSidebar'
 import { MediaPlayerFooter } from './player/MediaPlayerFooter';
 import { MediaPlayerOverlays } from './player/MediaPlayerOverlays';
 import { usePlayerDiagnostics } from './player/usePlayerDiagnostics';
+import { motion, AnimatePresence } from 'motion/react';
+import { SlidersHorizontal, Bookmark, PictureInPicture2, Activity } from 'lucide-react';
+import { WebAudioEqualizerPanel } from './player/WebAudioEqualizerPanel';
+import { ChapterMarkersModal } from './player/ChapterMarkersModal';
+import { TranscodeQueuePanel } from './player/TranscodeQueuePanel';
 const MediaPlayerDiagnosticOverlay = lazy(() =>
   import('./player/MediaPlayerDiagnosticOverlay').then((m) => ({ default: m.MediaPlayerDiagnosticOverlay }))
 );
@@ -132,6 +137,12 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
   const [showDiagnosticOverlay, setShowDiagnosticOverlay] = useState(false);
   const [diagView, setDiagView] = useState<'stats' | 'protocol' | 'network' | 'videosrc' | 'buffer'>('stats');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [showEqualizer, setShowEqualizer] = useState(false);
+  const [showChaptersModal, setShowChaptersModal] = useState(false);
+  const [showTranscodeQueue, setShowTranscodeQueue] = useState(false);
+  const [directCurrentTime, setDirectCurrentTime] = useState(0);
+  const isPipSupported =
+    typeof document !== 'undefined' && Boolean(document.pictureInPictureEnabled);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -469,9 +480,17 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-md p-2 sm:p-4">
-      <div
+    <motion.div
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      transition={{ duration: 0.2 }}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-md p-2 sm:p-4"
+    >
+      <motion.div
         ref={playerContainerRef}
+        initial={{ opacity: 0, scale: 0.96, y: 12 }}
+        animate={{ opacity: 1, scale: 1, y: 0 }}
+        transition={{ type: 'spring', stiffness: 360, damping: 30 }}
         className="relative w-full max-w-6xl max-h-[92vh] flex flex-col bg-slate-950 border border-slate-800 rounded-2xl shadow-2xl overflow-hidden text-slate-100"
       >
         <MediaPlayerHeader
@@ -613,10 +632,45 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
                     poster={media.fanartUrl || media.posterUrl}
                     onPlay={() => setIsPlaying(true)}
                     onPause={() => setIsPlaying(false)}
-                    onTimeUpdate={(e) => handleTimeUpdate(e.currentTarget.currentTime)}
+                    onTimeUpdate={(e) => {
+                      setDirectCurrentTime(e.currentTarget.currentTime);
+                      handleTimeUpdate(e.currentTarget.currentTime);
+                    }}
                   />
                 </div>
-                <div className="mt-3 flex items-center gap-3 text-xs text-slate-400">
+                <WebAudioEqualizerPanel
+                  mediaElement={videoRef.current}
+                  isOpen={showEqualizer}
+                  onClose={() => setShowEqualizer(false)}
+                />
+                <AnimatePresence>
+                  {showTranscodeQueue && (
+                    <motion.div
+                      key="direct-transcode-queue-drawer"
+                      initial={{ opacity: 0, y: 16, scale: 0.95 }}
+                      animate={{ opacity: 1, y: 0, scale: 1 }}
+                      exit={{ opacity: 0, y: 12, scale: 0.96 }}
+                      transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+                      className="absolute right-4 bottom-20 z-50"
+                    >
+                      <TranscodeQueuePanel compact onClose={() => setShowTranscodeQueue(false)} />
+                    </motion.div>
+                  )}
+                </AnimatePresence>
+                <ChapterMarkersModal
+                  isOpen={showChaptersModal}
+                  onClose={() => setShowChaptersModal(false)}
+                  mediaId={media.id}
+                  mediaTitle={media.title}
+                  currentSeconds={directCurrentTime}
+                  onSeek={(secs) => {
+                    if (videoRef.current) {
+                      videoRef.current.currentTime = secs;
+                      setDirectCurrentTime(secs);
+                    }
+                  }}
+                />
+                <div className="mt-3 flex flex-wrap items-center justify-center gap-2.5 text-xs text-slate-400">
                   <span className="flex items-center gap-1.5 text-emerald-400 font-medium">
                     <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
                     <span>
@@ -630,7 +684,76 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
                     </span>
                   </span>
                   <span>•</span>
-                  <button
+                  <motion.button
+                    type="button"
+                    whileHover={{ scale: 1.05, y: -1 }}
+                    whileTap={{ scale: 0.95 }}
+                    transition={{ type: 'spring', stiffness: 420, damping: 24 }}
+                    onClick={() => {
+                      setShowTranscodeQueue(false);
+                      setShowEqualizer((prev) => !prev);
+                    }}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-medium transition-colors cursor-pointer ${
+                      showEqualizer
+                        ? 'bg-indigo-600 text-white shadow-md shadow-indigo-500/40'
+                        : 'bg-slate-800 text-slate-300 hover:bg-slate-700 hover:text-white'
+                    }`}
+                  >
+                    <SlidersHorizontal className="w-3.5 h-3.5" />
+                    <span>Equalizer</span>
+                  </motion.button>
+                  <motion.button
+                    type="button"
+                    whileHover={{ scale: 1.05, y: -1 }}
+                    whileTap={{ scale: 0.95 }}
+                    onClick={() => setShowChaptersModal(true)}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-medium bg-slate-800 text-slate-300 hover:bg-slate-700 hover:text-white transition-colors cursor-pointer"
+                  >
+                    <Bookmark className="w-3.5 h-3.5" />
+                    <span>Bookmarks</span>
+                  </motion.button>
+                  <motion.button
+                    type="button"
+                    whileHover={{ scale: 1.05, y: -1 }}
+                    whileTap={{ scale: 0.95 }}
+                    onClick={() => {
+                      setShowEqualizer(false);
+                      setShowTranscodeQueue((prev) => !prev);
+                    }}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-medium transition-colors cursor-pointer ${
+                      showTranscodeQueue
+                        ? 'bg-cyan-600 text-white shadow-md shadow-cyan-500/40'
+                        : 'bg-slate-800 text-slate-300 hover:bg-slate-700 hover:text-white'
+                    }`}
+                  >
+                    <Activity className="w-3.5 h-3.5" />
+                    <span>Queue</span>
+                  </motion.button>
+                  {isPipSupported && (
+                    <motion.button
+                      type="button"
+                      whileHover={{ scale: 1.05, y: -1 }}
+                      whileTap={{ scale: 0.95 }}
+                      onClick={() => {
+                        const vid = videoRef.current;
+                        if (!vid) return;
+                        if (document.pictureInPictureElement) {
+                          document.exitPictureInPicture().catch(() => {});
+                        } else {
+                          vid.requestPictureInPicture().catch(() => {});
+                        }
+                      }}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-medium bg-slate-800 text-slate-300 hover:bg-slate-700 hover:text-white transition-colors cursor-pointer"
+                    >
+                      <PictureInPicture2 className="w-3.5 h-3.5" />
+                      <span>PiP</span>
+                    </motion.button>
+                  )}
+                  <span>•</span>
+                  <motion.button
+                    type="button"
+                    whileHover={{ scale: 1.03 }}
+                    whileTap={{ scale: 0.96 }}
                     onClick={() => {
                       setPlayerEngine('hls');
                       setPlaybackError(null);
@@ -638,7 +761,7 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
                     className="text-indigo-400 hover:text-indigo-300 font-semibold underline underline-offset-2 transition-colors cursor-pointer"
                   >
                     Switch to FFmpeg HLS Transcoder
-                  </button>
+                  </motion.button>
                 </div>
               </div>
             ) : (
@@ -700,7 +823,7 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
               : undefined
           }
         />
-      </div>
-    </div>
+      </motion.div>
+    </motion.div>
   );
 };

@@ -2,12 +2,12 @@ import initSqlJs, { Database, type SqlValue } from 'sql.js';
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
-import crypto from 'crypto';
 import { createVaultStateStore, type PersistentVaultState } from './db/vaultStateStore';
 import { isReadOnlySql } from './db/sqlGuard';
 import { calculateMediaSizeBytes } from './db/mediaSize';
 import { createThumbnailRepo, type ThumbnailDbRecord } from './db/thumbnailRepo';
 import { createCollectionsRepo } from './db/collectionsRepo';
+import { createBookmarksRepo, type ChapterBookmarkDb } from './db/bookmarksRepo';
 import {
   createMediaRepo,
   type MediaItemDb,
@@ -45,6 +45,7 @@ export type {
   OrphanedMetadataRecord,
   VaultIntegrityReport,
   PersistentVaultState,
+  ChapterBookmarkDb,
 };
 
 let dbInstance: Database | null = null;
@@ -655,79 +656,17 @@ export async function saveMediaPlaybackSettings(mediaId: string, subtitleOffsetM
   persistDbToDisk();
 }
 
-export interface ChapterBookmarkDb {
-  id: string;
-  media_id: string;
-  title: string;
-  timestamp_seconds: number;
-  created_at: string;
-}
+// Chapter bookmarks repository extracted to ./db/bookmarksRepo.ts
+const bookmarksRepo = createBookmarksRepo({
+  getDatabase,
+  persistDbToDisk,
+});
 
-export async function getMediaChapterBookmarks(mediaId: string): Promise<ChapterBookmarkDb[]> {
-  const db = await getDatabase();
-  const stmt = db.prepare(
-    `SELECT id, media_id, title, timestamp_seconds, created_at
-     FROM media_chapter_bookmarks
-     WHERE media_id = ?
-     ORDER BY timestamp_seconds ASC`
-  );
-  const rows: ChapterBookmarkDb[] = [];
-  try {
-    stmt.bind([mediaId]);
-    while (stmt.step()) {
-      const obj = stmt.getAsObject() as unknown as ChapterBookmarkDb;
-      rows.push({
-        id: String(obj.id),
-        media_id: String(obj.media_id),
-        title: String(obj.title),
-        timestamp_seconds: Number(obj.timestamp_seconds) || 0,
-        created_at: String(obj.created_at || ''),
-      });
-    }
-  } finally {
-    stmt.free();
-  }
-  return rows;
-}
-
-export async function addMediaChapterBookmark(
-  mediaId: string,
-  title: string,
-  timestampSeconds: number
-): Promise<ChapterBookmarkDb> {
-  const db = await getDatabase();
-  const id = `bm_${crypto.randomUUID()}`;
-  const cleanTitle = title.trim().slice(0, 120);
-  const safeTs = Math.max(0, Number.isFinite(timestampSeconds) ? timestampSeconds : 0);
-  const createdAt = new Date().toISOString();
-  const stmt = db.prepare(
-    `INSERT INTO media_chapter_bookmarks (id, media_id, title, timestamp_seconds, created_at)
-     VALUES (?, ?, ?, ?, ?)`
-  );
-  try {
-    stmt.run([id, mediaId, cleanTitle, safeTs, createdAt]);
-  } finally {
-    stmt.free();
-  }
-  persistDbToDisk();
-  return { id, media_id: mediaId, title: cleanTitle, timestamp_seconds: safeTs, created_at: createdAt };
-}
-
-export async function deleteMediaChapterBookmark(mediaId: string, bookmarkId: string): Promise<boolean> {
-  const db = await getDatabase();
-  const stmt = db.prepare(
-    `DELETE FROM media_chapter_bookmarks WHERE media_id = ? AND id = ?`
-  );
-  let removed = false;
-  try {
-    stmt.run([mediaId, bookmarkId]);
-    removed = db.getRowsModified() > 0;
-  } finally {
-    stmt.free();
-  }
-  if (removed) persistDbToDisk();
-  return removed;
-}
+export const {
+  getMediaChapterBookmarks,
+  addMediaChapterBookmark,
+  deleteMediaChapterBookmark,
+} = bookmarksRepo;
 
 // PERSISTENT VAULT STATE STORAGE extracted to ./db/vaultStateStore.ts
 const vaultStateStore = createVaultStateStore({

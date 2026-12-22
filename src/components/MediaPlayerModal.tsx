@@ -8,7 +8,6 @@ import {
 } from '../types';
 import { MatroskaPlayer } from './MatroskaPlayer';
 import { HLSPlayer } from './HLSPlayer';
-import { getDirectMediaPlayUrl } from '../utils/directMediaPlay';
 import { getMountedDisplayPath, extractCleanLocalPath } from '../utils/pathSanitizer';
 import { transcodeService, TranscodeStatusInfo } from '../services/TranscodeService';
 import { resolveBackendUrl } from '../lib/api';
@@ -19,12 +18,11 @@ import { MediaPlayerErrorBanner } from './player/MediaPlayerErrorBanner';
 import { MediaPlayerPlaylistSidebar } from './player/MediaPlayerPlaylistSidebar';
 import { MediaPlayerFooter } from './player/MediaPlayerFooter';
 import { MediaPlayerOverlays } from './player/MediaPlayerOverlays';
+import { DirectStreamPlayerStage } from './player/DirectStreamPlayerStage';
+import { resolveMediaStreamUrl, resolveNativeFallbackUrl } from './player/mediaStreamUrl';
 import { usePlayerDiagnostics } from './player/usePlayerDiagnostics';
-import { motion, AnimatePresence } from 'motion/react';
-import { SlidersHorizontal, Bookmark, PictureInPicture2, Activity } from 'lucide-react';
-import { WebAudioEqualizerPanel } from './player/WebAudioEqualizerPanel';
-import { ChapterMarkersModal } from './player/ChapterMarkersModal';
-import { TranscodeQueuePanel } from './player/TranscodeQueuePanel';
+import { motion } from 'motion/react';
+
 const MediaPlayerDiagnosticOverlay = lazy(() =>
   import('./player/MediaPlayerDiagnosticOverlay').then((m) => ({ default: m.MediaPlayerDiagnosticOverlay }))
 );
@@ -102,7 +100,7 @@ export interface MediaPlayerModalProps {
   mediaLibrary?: MediaMetadata[];
   onSelectMedia?: (m: MediaMetadata) => void;
   onNavigateToMountHub?: () => void;
-  onTestConnection?: (sambaConfig?: SambaConfig) => Promise<any> | any;
+  onTestConnection?: (sambaConfig?: SambaConfig) => Promise<unknown> | unknown;
   transcodeConfig?: TranscodeConfig;
 }
 
@@ -153,7 +151,6 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
   const [selectedCodec, setSelectedCodec] = useState<'h264' | 'hevc' | 'av1'>(transcodeConfig?.codec || 'h264');
   const [pipelineHealth, setPipelineHealth] = useState({ fps: 60, latency: 0 });
   const [lastPruneTime, setLastPruneTime] = useState(0);
-  const [isForceStreamViaPipe, setIsForceStreamViaPipe] = useState(false);
   const [fallbackPlaybackUrl, setFallbackPlaybackUrl] = useState<string | null>(null);
   const [isBufferingCache, setIsBufferingCache] = useState(false);
   const [bufferSecondsRemaining, setBufferSecondsRemaining] = useState(10);
@@ -295,88 +292,34 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
     setPlaybackError(null);
     try {
       await transcodeService.transcode(activeFilePath, media.type === 'album' ? 'audio' : 'video');
-    } catch (err: any) {
-      setPlaybackError(err?.message || 'Transcoding failed');
+    } catch (err: unknown) {
+      setPlaybackError(err instanceof Error ? err.message : 'Transcoding failed');
     }
   };
 
   const handleNativeFallback = async (pathOverride?: string) => {
     try {
-      const pathToUse = extractCleanLocalPath(pathOverride || activeFilePath, sambaConfig?.share || 'media');
-      const isNetwork =
-        pathToUse.toLowerCase().startsWith('/volumes/') || pathToUse.startsWith('//') || pathToUse.startsWith('\\\\');
-      if (isNetwork) {
-        const streamEndpoint = `/api/samba/stream?path=${encodeURIComponent(pathToUse)}`;
-        const isTauriContainer =
-          typeof window !== 'undefined' &&
-          (window.location.protocol === 'tauri:' ||
-            window.location.origin.includes('tauri.localhost') ||
-            window.location.origin.includes('localhost:1420') ||
-            Boolean((window as any).__TAURI__) ||
-            Boolean((window as any).__TAURI_IPC__));
-        const backendPort = (window as any).__EXPRESS_PORT__ || 3000;
-        setFallbackPlaybackUrl(isTauriContainer ? `http://localhost:${backendPort}${streamEndpoint}` : streamEndpoint);
-        setPlayerEngine('direct');
-        setPlaybackError(null);
-        return;
-      }
-
-      const url = getDirectMediaPlayUrl(pathToUse, sambaConfig);
-      if (!url) throw new Error('Could not resolve a playable URL for the local media file');
+      const url = resolveNativeFallbackUrl(pathOverride || activeFilePath, sambaConfig);
       setFallbackPlaybackUrl(url);
       setPlayerEngine('direct');
       setPlaybackError(null);
-    } catch (err) {
+    } catch (err: unknown) {
       console.error('[MediaPlayerModal] Native fallback failed:', err);
-      setPlaybackError('Native fallback failed: ' + (err as Error).message);
+      setPlaybackError('Native fallback failed: ' + (err instanceof Error ? err.message : String(err)));
     }
   };
 
-  const streamUrl = useMemo(() => {
-    if (!activeFilePath) return '';
-    if (/^(blob|data|https?):/i.test(activeFilePath)) return activeFilePath;
-
-    const cleanLocalPath = extractCleanLocalPath(activeFilePath, sambaConfig?.share || 'media');
-    const hwParam = hardwareAccel ? '&hwaccel=true' : '';
-    if (useTranscode || transcodeStatus.state === 'ready') {
-      const readyOut = transcodeStatus.outputPath;
-      if (readyOut) {
-        if (/^(https?|blob|data):/i.test(readyOut) || readyOut.startsWith('/api/')) {
-          return resolveBackendUrl(readyOut);
-        }
-        if (readyOut.includes('sambavault-transcode-')) {
-          const convert =
-            (window as any).__TAURI__?.convertFileSrc ||
-            (window as any).__TAURI_IPC__?.convertFileSrc ||
-            (window as any).convertFileSrc;
-          if (typeof convert === 'function') {
-            try {
-              return convert(readyOut);
-            } catch (err) {
-              console.warn('[MediaPlayerModal] convertFileSrc failed for transcoded output:', err);
-            }
-          }
-          return getDirectMediaPlayUrl(readyOut, sambaConfig);
-        }
-      }
-      const targetPath = readyOut || cleanLocalPath || activeFilePath;
-      return resolveBackendUrl(`/api/samba/transcode?path=${encodeURIComponent(targetPath)}${hwParam}`);
-    }
-
-    const relativeProxy = `/api/samba/stream?path=${encodeURIComponent(cleanLocalPath)}`;
-    const isTauriContainer =
-      typeof window !== 'undefined' &&
-      (window.location.protocol === 'tauri:' ||
-        window.location.origin.includes('tauri.localhost') ||
-        window.location.origin.includes('localhost:1420') ||
-        Boolean((window as any).__TAURI__) ||
-        Boolean((window as any).__TAURI_IPC__));
-    if (isTauriContainer && !isForceStreamViaPipe) {
-      const backendPort = (window as any).__EXPRESS_PORT__ || 3000;
-      return `http://localhost:${backendPort}${relativeProxy}`;
-    }
-    return isTauriContainer ? `http://localhost:${(window as any).__EXPRESS_PORT__ || 3000}${relativeProxy}` : relativeProxy;
-  }, [activeFilePath, sambaConfig, useTranscode, isForceStreamViaPipe, transcodeStatus, hardwareAccel]);
+  const streamUrl = useMemo(
+    () =>
+      resolveMediaStreamUrl({
+        activeFilePath,
+        sambaConfig,
+        useTranscode,
+        transcodeStatus,
+        hardwareAccel,
+      }),
+    [activeFilePath, sambaConfig, useTranscode, transcodeStatus, hardwareAccel]
+  );
 
   useEffect(() => {
     setPlaybackError(null);
@@ -589,7 +532,6 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
                 sambaShare={sambaConfig?.share}
                 onNativeFallback={(pathOverride) => handleNativeFallback(pathOverride)}
                 onForcePipeStreaming={() => {
-                  setIsForceStreamViaPipe(true);
                   setPlayerEngine('direct');
                   setPlaybackError(null);
                 }}
@@ -620,150 +562,41 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
                 />
               </div>
             ) : playerEngine === 'direct' ? (
-              <div className="relative w-full h-full flex flex-col items-center justify-center bg-black p-4">
-                <div className="w-full max-w-5xl aspect-video bg-black rounded-xl overflow-hidden shadow-2xl relative flex items-center justify-center border border-slate-800">
-                  <video
-                    ref={videoRef}
-                    src={fallbackPlaybackUrl || streamUrl}
-                    controls
-                    autoPlay
-                    playsInline
-                    className="w-full h-full object-contain bg-black"
-                    poster={media.fanartUrl || media.posterUrl}
-                    onPlay={() => setIsPlaying(true)}
-                    onPause={() => setIsPlaying(false)}
-                    onTimeUpdate={(e) => {
-                      setDirectCurrentTime(e.currentTarget.currentTime);
-                      handleTimeUpdate(e.currentTarget.currentTime);
-                    }}
-                  />
-                </div>
-                <WebAudioEqualizerPanel
-                  mediaElement={videoRef.current}
-                  isOpen={showEqualizer}
-                  onClose={() => setShowEqualizer(false)}
-                />
-                <AnimatePresence>
-                  {showTranscodeQueue && (
-                    <motion.div
-                      key="direct-transcode-queue-drawer"
-                      initial={{ opacity: 0, y: 16, scale: 0.95 }}
-                      animate={{ opacity: 1, y: 0, scale: 1 }}
-                      exit={{ opacity: 0, y: 12, scale: 0.96 }}
-                      transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
-                      className="absolute right-4 bottom-20 z-50"
-                    >
-                      <TranscodeQueuePanel compact onClose={() => setShowTranscodeQueue(false)} />
-                    </motion.div>
-                  )}
-                </AnimatePresence>
-                <ChapterMarkersModal
-                  isOpen={showChaptersModal}
-                  onClose={() => setShowChaptersModal(false)}
-                  mediaId={media.id}
-                  mediaTitle={media.title}
-                  currentSeconds={directCurrentTime}
-                  onSeek={(secs) => {
-                    if (videoRef.current) {
-                      videoRef.current.currentTime = secs;
-                      setDirectCurrentTime(secs);
-                    }
-                  }}
-                />
-                <div className="mt-3 flex flex-wrap items-center justify-center gap-2.5 text-xs text-slate-400">
-                  <span className="flex items-center gap-1.5 text-emerald-400 font-medium">
-                    <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-                    <span>
-                      Direct Stream (
-                      {fallbackPlaybackUrl?.startsWith('http')
-                        ? 'Express Async Stream'
-                        : fallbackPlaybackUrl
-                        ? 'Tauri Asset Protocol'
-                        : 'Express Async Stream'}
-                      )
-                    </span>
-                  </span>
-                  <span>•</span>
-                  <motion.button
-                    type="button"
-                    whileHover={{ scale: 1.05, y: -1 }}
-                    whileTap={{ scale: 0.95 }}
-                    transition={{ type: 'spring', stiffness: 420, damping: 24 }}
-                    onClick={() => {
-                      setShowTranscodeQueue(false);
-                      setShowEqualizer((prev) => !prev);
-                    }}
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-medium transition-colors cursor-pointer ${
-                      showEqualizer
-                        ? 'bg-indigo-600 text-white shadow-md shadow-indigo-500/40'
-                        : 'bg-slate-800 text-slate-300 hover:bg-slate-700 hover:text-white'
-                    }`}
-                  >
-                    <SlidersHorizontal className="w-3.5 h-3.5" />
-                    <span>Equalizer</span>
-                  </motion.button>
-                  <motion.button
-                    type="button"
-                    whileHover={{ scale: 1.05, y: -1 }}
-                    whileTap={{ scale: 0.95 }}
-                    onClick={() => setShowChaptersModal(true)}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-medium bg-slate-800 text-slate-300 hover:bg-slate-700 hover:text-white transition-colors cursor-pointer"
-                  >
-                    <Bookmark className="w-3.5 h-3.5" />
-                    <span>Bookmarks</span>
-                  </motion.button>
-                  <motion.button
-                    type="button"
-                    whileHover={{ scale: 1.05, y: -1 }}
-                    whileTap={{ scale: 0.95 }}
-                    onClick={() => {
-                      setShowEqualizer(false);
-                      setShowTranscodeQueue((prev) => !prev);
-                    }}
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-medium transition-colors cursor-pointer ${
-                      showTranscodeQueue
-                        ? 'bg-cyan-600 text-white shadow-md shadow-cyan-500/40'
-                        : 'bg-slate-800 text-slate-300 hover:bg-slate-700 hover:text-white'
-                    }`}
-                  >
-                    <Activity className="w-3.5 h-3.5" />
-                    <span>Queue</span>
-                  </motion.button>
-                  {isPipSupported && (
-                    <motion.button
-                      type="button"
-                      whileHover={{ scale: 1.05, y: -1 }}
-                      whileTap={{ scale: 0.95 }}
-                      onClick={() => {
-                        const vid = videoRef.current;
-                        if (!vid) return;
-                        if (document.pictureInPictureElement) {
-                          document.exitPictureInPicture().catch(() => {});
-                        } else {
-                          vid.requestPictureInPicture().catch(() => {});
-                        }
-                      }}
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-medium bg-slate-800 text-slate-300 hover:bg-slate-700 hover:text-white transition-colors cursor-pointer"
-                    >
-                      <PictureInPicture2 className="w-3.5 h-3.5" />
-                      <span>PiP</span>
-                    </motion.button>
-                  )}
-                  <span>•</span>
-                  <motion.button
-                    type="button"
-                    whileHover={{ scale: 1.03 }}
-                    whileTap={{ scale: 0.96 }}
-                    onClick={() => {
-                      setPlayerEngine('hls');
-                      setPlaybackError(null);
-                    }}
-                    className="text-indigo-400 hover:text-indigo-300 font-semibold underline underline-offset-2 transition-colors cursor-pointer"
-                  >
-                    Switch to FFmpeg HLS Transcoder
-                  </motion.button>
-                </div>
-              </div>
+              <DirectStreamPlayerStage
+                videoRef={videoRef}
+                src={fallbackPlaybackUrl || streamUrl}
+                poster={media.fanartUrl || media.posterUrl}
+                mediaId={media.id}
+                mediaTitle={media.title}
+                fallbackPlaybackUrl={fallbackPlaybackUrl}
+                directCurrentTime={directCurrentTime}
+                onDirectTimeUpdate={(secs) => {
+                  setDirectCurrentTime(secs);
+                  handleTimeUpdate(secs);
+                }}
+                onPlay={() => setIsPlaying(true)}
+                onPause={() => setIsPlaying(false)}
+                showEqualizer={showEqualizer}
+                onToggleEqualizer={() => {
+                  setShowTranscodeQueue(false);
+                  setShowEqualizer((prev) => !prev);
+                }}
+                onCloseEqualizer={() => setShowEqualizer(false)}
+                showTranscodeQueue={showTranscodeQueue}
+                onToggleTranscodeQueue={() => {
+                  setShowEqualizer(false);
+                  setShowTranscodeQueue((prev) => !prev);
+                }}
+                onCloseTranscodeQueue={() => setShowTranscodeQueue(false)}
+                showChaptersModal={showChaptersModal}
+                onOpenChaptersModal={() => setShowChaptersModal(true)}
+                onCloseChaptersModal={() => setShowChaptersModal(false)}
+                isPipSupported={isPipSupported}
+                onSwitchToHls={() => {
+                  setPlayerEngine('hls');
+                  setPlaybackError(null);
+                }}
+              />
             ) : (
               <HLSPlayer
                 mediaId={media.id}

@@ -123,6 +123,57 @@ export interface StreamProbeResult {
   reasons: string[];
 }
 
+export interface VideoHdrMetadata {
+  color_space?: string;
+  color_transfer?: string;
+  color_primaries?: string;
+  color_range?: string;
+  bits_per_raw_sample?: number;
+  hdr_format?: string;
+  dolby_vision_profile?: string;
+}
+
+export function extractVideoHdrInfo(videoStream: Record<string, unknown>): VideoHdrMetadata {
+  const sideDataList = Array.isArray(videoStream.side_data_list)
+    ? (videoStream.side_data_list as Array<Record<string, unknown>>)
+    : [];
+  const doviData = sideDataList.find(
+    (sd) => typeof sd.side_data_type === 'string' && sd.side_data_type.toLowerCase().includes('dovi')
+  );
+  const colorTransfer = typeof videoStream.color_transfer === 'string' ? videoStream.color_transfer : undefined;
+  let hdrFormat: string | undefined;
+  if (doviData) {
+    hdrFormat = 'Dolby Vision';
+  } else if (colorTransfer === 'smpte2084') {
+    hdrFormat = 'HDR10 (PQ)';
+  } else if (colorTransfer === 'arib-std-b67') {
+    hdrFormat = 'HLG';
+  }
+  const doviProfile =
+    doviData && doviData.dv_profile !== undefined
+      ? `Profile ${String(doviData.dv_profile)}${
+          doviData.dv_bl_signal_compatibility_id ? `.${String(doviData.dv_bl_signal_compatibility_id)}` : ''
+        }`
+      : undefined;
+
+  const rawBits =
+    typeof videoStream.bits_per_raw_sample === 'number'
+      ? videoStream.bits_per_raw_sample
+      : typeof videoStream.bits_per_raw_sample === 'string'
+      ? parseInt(videoStream.bits_per_raw_sample, 10)
+      : NaN;
+
+  return {
+    color_space: typeof videoStream.color_space === 'string' ? videoStream.color_space : undefined,
+    color_transfer: colorTransfer,
+    color_primaries: typeof videoStream.color_primaries === 'string' ? videoStream.color_primaries : undefined,
+    color_range: typeof videoStream.color_range === 'string' ? videoStream.color_range : undefined,
+    bits_per_raw_sample: Number.isFinite(rawBits) && rawBits > 0 ? rawBits : undefined,
+    hdr_format: hdrFormat,
+    dolby_vision_profile: doviProfile,
+  };
+}
+
 const PROBE_CACHE_MAX_ENTRIES = 120;
 const PROBE_CACHE_TTL_MS = 10 * 60 * 1000;
 const probeResultCache = new Map<string, { result: StreamProbeResult; expiresAt: number }>();
@@ -290,25 +341,7 @@ function runProbeMediaFile(filePath: string): Promise<StreamProbeResult> {
               fps = Math.round(parseFloat(parts[0]) / parseFloat(parts[1]));
             }
           }
-          const sideDataList: Array<Record<string, unknown>> = Array.isArray(videoStream.side_data_list)
-            ? videoStream.side_data_list
-            : [];
-          const doviData = sideDataList.find((sd) =>
-            typeof sd.side_data_type === 'string' && sd.side_data_type.toLowerCase().includes('dovi')
-          );
-          const colorTransfer = typeof videoStream.color_transfer === 'string' ? videoStream.color_transfer : undefined;
-          let hdrFormat: string | undefined;
-          if (doviData) {
-            hdrFormat = 'Dolby Vision';
-          } else if (colorTransfer === 'smpte2084') {
-            hdrFormat = 'HDR10 (PQ)';
-          } else if (colorTransfer === 'arib-std-b67') {
-            hdrFormat = 'HLG';
-          }
-          const doviProfile =
-            doviData && doviData.dv_profile !== undefined
-              ? `Profile ${doviData.dv_profile}${doviData.dv_bl_signal_compatibility_id ? `.${doviData.dv_bl_signal_compatibility_id}` : ''}`
-              : undefined;
+          const hdrInfo = extractVideoHdrInfo(videoStream as Record<string, unknown>);
 
           videoInfo = {
             codec_name: videoStream.codec_name,
@@ -320,13 +353,7 @@ function runProbeMediaFile(filePath: string): Promise<StreamProbeResult> {
             r_frame_rate: videoStream.r_frame_rate,
             fps,
             bit_rate: videoStream.bit_rate ? parseInt(videoStream.bit_rate, 10) : undefined,
-            color_space: typeof videoStream.color_space === 'string' ? videoStream.color_space : undefined,
-            color_transfer: colorTransfer,
-            color_primaries: typeof videoStream.color_primaries === 'string' ? videoStream.color_primaries : undefined,
-            color_range: typeof videoStream.color_range === 'string' ? videoStream.color_range : undefined,
-            bits_per_raw_sample: videoStream.bits_per_raw_sample ? parseInt(videoStream.bits_per_raw_sample, 10) : undefined,
-            hdr_format: hdrFormat,
-            dolby_vision_profile: doviProfile,
+            ...hdrInfo,
           };
 
           const isHevc = vCodec === 'hevc' || vCodec === 'h265' || vCodec.includes('hevc');

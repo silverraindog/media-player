@@ -4,6 +4,23 @@ import fs from 'fs';
 import net from 'net';
 import path from 'path';
 import { pipeline, Readable, Transform } from 'stream';
+import type { ReadableStream as NodeWebReadableStream } from 'stream/web';
+import { getErrorMessage } from '../errorUtils';
+
+interface TvMazeSearchEntry {
+  show?: {
+    image?: {
+      original?: string;
+      medium?: string;
+    };
+  };
+}
+
+interface ItunesSearchResponse {
+  results?: Array<{
+    artworkUrl100?: string;
+  }>;
+}
 
 export interface MediaArtRouterDeps {
   fetchMediaArt: (title: string, type?: string, year?: number) => Promise<any>;
@@ -325,7 +342,7 @@ export function createMediaArtRouter(deps: MediaArtRouterDeps) {
         },
       });
 
-      const nodeStream = Readable.fromWeb(response.body as any);
+      const nodeStream = Readable.fromWeb(response.body as unknown as NodeWebReadableStream<Uint8Array>);
       await new Promise<void>((resolve, reject) => {
         pipeline(nodeStream, limiter, res, (err) => {
           if (err) reject(err);
@@ -333,18 +350,20 @@ export function createMediaArtRouter(deps: MediaArtRouterDeps) {
         });
       });
       return;
-    } catch (err: any) {
-      if (err?.name === 'AbortError' && req.destroyed) {
+    } catch (err: unknown) {
+      const errName = err instanceof Error ? err.name : '';
+      const errMsg = getErrorMessage(err);
+      if (errName === 'AbortError' && req.destroyed) {
         return;
       }
       if (!res.headersSent) {
         if (err instanceof ExternalUrlValidationError) {
           return res.status(400).json({ error: err.message });
         }
-        if (err?.message === 'IMAGE_TOO_LARGE') {
+        if (errMsg === 'IMAGE_TOO_LARGE') {
           return res.status(413).json({ error: 'Remote image exceeds maximum allowed proxy size (20 MB)' });
         }
-        if (err?.name === 'AbortError') {
+        if (errName === 'AbortError') {
           return res.status(504).json({ error: 'Timed out fetching remote image' });
         }
         console.error('Image proxy error:', err);
@@ -418,11 +437,11 @@ export function createMediaArtRouter(deps: MediaArtRouterDeps) {
       res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('Content-Type', contentType);
       return res.send(Buffer.from(buffer));
-    } catch (err: any) {
+    } catch (err: unknown) {
       if (err instanceof ExternalUrlValidationError) {
         return res.status(400).json({ error: err.message });
       }
-      if (err?.name === 'AbortError') {
+      if (err instanceof Error && err.name === 'AbortError') {
         return res.status(504).json({ error: 'Timed out downloading artwork file' });
       }
       console.error('Download art error:', err);
@@ -450,9 +469,9 @@ export function createMediaArtRouter(deps: MediaArtRouterDeps) {
         if (type === 'series' || type === 'tv' || type === 'anime') {
           const tvmazeSearch = await fetch(`https://api.tvmaze.com/search/shows?q=${encodeURIComponent(cleanTitle)}`);
           if (tvmazeSearch.ok) {
-            const list: any = await tvmazeSearch.json();
+            const list: unknown = await tvmazeSearch.json();
             if (Array.isArray(list)) {
-              list.slice(0, 5).forEach((item: any) => {
+              (list as TvMazeSearchEntry[]).slice(0, 5).forEach((item) => {
                 if (item?.show?.image?.original) postersSet.add(item.show.image.original);
                 if (item?.show?.image?.medium) postersSet.add(item.show.image.medium);
               });
@@ -461,9 +480,9 @@ export function createMediaArtRouter(deps: MediaArtRouterDeps) {
         } else if (type === 'album') {
           const itunesRes = await fetch(`https://itunes.apple.com/search?term=${encodeURIComponent(cleanTitle)}&entity=album&limit=5`);
           if (itunesRes.ok) {
-            const itunesData: any = await itunesRes.json();
+            const itunesData = (await itunesRes.json()) as ItunesSearchResponse;
             if (Array.isArray(itunesData?.results)) {
-              itunesData.results.forEach((item: any) => {
+              itunesData.results.forEach((item) => {
                 if (item?.artworkUrl100) {
                   postersSet.add(item.artworkUrl100.replace('/100x100bb.jpg', '/1000x1000bb.jpg'));
                 }
@@ -473,9 +492,9 @@ export function createMediaArtRouter(deps: MediaArtRouterDeps) {
         } else {
           const itunesMovie = await fetch(`https://itunes.apple.com/search?term=${encodeURIComponent(cleanTitle)}&entity=movie&limit=5`);
           if (itunesMovie.ok) {
-            const itunesData: any = await itunesMovie.json();
+            const itunesData = (await itunesMovie.json()) as ItunesSearchResponse;
             if (Array.isArray(itunesData?.results)) {
-              itunesData.results.forEach((item: any) => {
+              itunesData.results.forEach((item) => {
                 if (item?.artworkUrl100) {
                   postersSet.add(item.artworkUrl100.replace('/100x100bb.jpg', '/1000x1000bb.jpg'));
                 }
@@ -500,7 +519,7 @@ export function createMediaArtRouter(deps: MediaArtRouterDeps) {
         rating: art.rating,
         cast: art.cast,
       });
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('Fetch art error:', err);
       return res.status(500).json({ error: 'Failed to fetch art' });
     }
@@ -538,9 +557,9 @@ export function createMediaArtRouter(deps: MediaArtRouterDeps) {
         imdbVotes: omdbData.imdbVotes,
         castMembers: [...directors, ...writers, ...actors],
       });
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('OMDb cast fetch error:', err);
-      res.status(500).json({ success: false, error: err.message });
+      res.status(500).json({ success: false, error: getErrorMessage(err) });
     }
   });
 
@@ -662,9 +681,9 @@ Do NOT include any text, logos, or titles in the image. High-contrast, vibrant l
         source: 'curated-cinematic-fallback',
         verified: false,
       });
-    } catch (error: any) {
+    } catch (error: unknown) {
       console.error('Fanart generation error:', error);
-      return res.status(500).json({ error: error?.message || 'Failed to generate fanart' });
+      return res.status(500).json({ error: getErrorMessage(error) || 'Failed to generate fanart' });
     }
   });
 

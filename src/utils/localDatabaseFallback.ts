@@ -18,6 +18,7 @@ const STORAGE_KEYS = {
   MEDIA_ITEMS: 'media_vault_media_items_cache',
   PROGRESS: 'media_vault_progress_cache',
   COLLECTIONS: 'media_vault_collections_cache',
+  CHAPTER_BOOKMARKS: 'media_vault_chapter_bookmarks_cache',
 };
 
 // Seed default watch history if cache is completely empty
@@ -189,6 +190,7 @@ class LocalDatabaseFallbackService {
     this.setJson(STORAGE_KEYS.MEDIA_ITEMS, []);
     this.setJson(STORAGE_KEYS.PROGRESS, []);
     this.setJson(STORAGE_KEYS.COLLECTIONS, []);
+    this.setJson(STORAGE_KEYS.CHAPTER_BOOKMARKS, []);
     try {
       if (typeof window !== 'undefined' && window.localStorage) {
         localStorage.removeItem('sambavault_media_library_v2');
@@ -292,6 +294,68 @@ class LocalDatabaseFallbackService {
   public deleteCollection(id: string): boolean {
     const list = this.getCollections().filter((c) => c.id !== id);
     this.setJson(STORAGE_KEYS.COLLECTIONS, list);
+    return true;
+  }
+
+  // --- Chapter Bookmarks ---
+  public getChapterBookmarks(mediaId: string): Array<{
+    id: string;
+    media_id: string;
+    title: string;
+    timestamp_seconds: number;
+    created_at: string;
+  }> {
+    const all = this.getJson<
+      Array<{
+        id: string;
+        media_id: string;
+        title: string;
+        timestamp_seconds: number;
+        created_at: string;
+      }>
+    >(STORAGE_KEYS.CHAPTER_BOOKMARKS, []);
+    return all
+      .filter((b) => b.media_id === mediaId)
+      .sort((a, b) => a.timestamp_seconds - b.timestamp_seconds);
+  }
+
+  public addChapterBookmark(mediaId: string, title: string, timestampSeconds: number) {
+    const all = this.getJson<
+      Array<{
+        id: string;
+        media_id: string;
+        title: string;
+        timestamp_seconds: number;
+        created_at: string;
+      }>
+    >(STORAGE_KEYS.CHAPTER_BOOKMARKS, []);
+    const cleanTitle = title.trim().slice(0, 120);
+    const safeTs = Math.max(0, Number.isFinite(timestampSeconds) ? timestampSeconds : 0);
+    const bookmark = {
+      id: generateId('bm'),
+      media_id: mediaId,
+      title: cleanTitle,
+      timestamp_seconds: safeTs,
+      created_at: new Date().toISOString(),
+    };
+    all.push(bookmark);
+    this.setJson(STORAGE_KEYS.CHAPTER_BOOKMARKS, all);
+    return bookmark;
+  }
+
+  public deleteChapterBookmark(mediaId: string, bookmarkId: string): boolean {
+    const all = this.getJson<
+      Array<{
+        id: string;
+        media_id: string;
+        title: string;
+        timestamp_seconds: number;
+        created_at: string;
+      }>
+    >(STORAGE_KEYS.CHAPTER_BOOKMARKS, []);
+    const next = all.filter((b) => !(b.media_id === mediaId && b.id === bookmarkId));
+    if (next.length === all.length) return false;
+    this.setJson(STORAGE_KEYS.CHAPTER_BOOKMARKS, next);
     return true;
   }
 
@@ -482,6 +546,41 @@ class LocalDatabaseFallbackService {
           this.deleteCollection(id);
           return respondWithCache({ success: true, source: 'local_storage_cache' });
         }
+      }
+
+      const bookmarkCollectionMatch = path.match(/^\/api\/media\/settings\/([^/]+)\/bookmarks$/);
+      if (bookmarkCollectionMatch) {
+        const mediaId = decodeURIComponent(bookmarkCollectionMatch[1]).trim();
+        if (!mediaId) {
+          return respondWithCache({ error: 'Media id is required' }, 400);
+        }
+        if (method === 'GET') {
+          const bookmarks = this.getChapterBookmarks(mediaId);
+          return respondWithCache({ success: true, bookmarks, source: 'local_storage_cache' });
+        }
+        if (method === 'POST') {
+          const title = typeof bodyObj?.title === 'string' ? bodyObj.title.trim() : '';
+          if (!title) {
+            return respondWithCache({ error: 'Bookmark title is required' }, 400);
+          }
+          const parsedTs = Number(bodyObj?.timestampSeconds);
+          if (!Number.isFinite(parsedTs) || parsedTs < 0) {
+            return respondWithCache({ error: 'Valid non-negative timestampSeconds is required' }, 400);
+          }
+          const bookmark = this.addChapterBookmark(mediaId, title, parsedTs);
+          return respondWithCache({ success: true, bookmark, source: 'local_storage_cache' }, 201);
+        }
+      }
+
+      const bookmarkItemMatch = path.match(/^\/api\/media\/settings\/([^/]+)\/bookmarks\/([^/]+)$/);
+      if (bookmarkItemMatch && method === 'DELETE') {
+        const mediaId = decodeURIComponent(bookmarkItemMatch[1]).trim();
+        const bookmarkId = decodeURIComponent(bookmarkItemMatch[2]).trim();
+        const removed = this.deleteChapterBookmark(mediaId, bookmarkId);
+        if (!removed) {
+          return respondWithCache({ error: 'Bookmark not found' }, 404);
+        }
+        return respondWithCache({ success: true, id: bookmarkId, source: 'local_storage_cache' });
       }
 
       if (path === '/api/db/schema/ensure-indexes') {

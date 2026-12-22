@@ -30,6 +30,7 @@ export interface OrphanedMetadataRecord {
     | 'watch_history_log'
     | 'user_watchlist'
     | 'media_playback_settings'
+    | 'media_chapter_bookmarks'
     | 'thumbnail_metadata_cache'
     | 'media_collections';
   referencedId: string;
@@ -58,6 +59,7 @@ export interface VaultIntegrityReport {
     watch_history_log: number;
     user_watchlist: number;
     media_playback_settings: number;
+    media_chapter_bookmarks: number;
     thumbnail_metadata_cache: number;
     media_collections: number;
   };
@@ -139,6 +141,12 @@ interface PlaybackSettingsIntegrityRow {
   media_id: string;
   subtitle_offset_ms?: number | null;
   last_watched_seconds?: number | null;
+}
+
+interface BookmarkIntegrityRow {
+  id: string;
+  media_id?: string | null;
+  title?: string | null;
 }
 
 interface CollectionIntegrityRow {
@@ -514,6 +522,25 @@ export function createIntegrityService(deps: IntegrityServiceDeps) {
       }
     }
 
+    const bookmarkRows = queryRows<BookmarkIntegrityRow>(
+      db,
+      `SELECT id, media_id, title FROM media_chapter_bookmarks`
+    );
+    for (const row of bookmarkRows) {
+      const id = String(row.id || '');
+      const mediaId = String(row.media_id || '');
+      const title = String(row.title || 'Untitled Bookmark');
+      if (!mediaId || !mediaIdSet.has(mediaId)) {
+        orphanedRecords.push({
+          id,
+          table: 'media_chapter_bookmarks',
+          referencedId: mediaId,
+          label: title,
+          details: `Chapter bookmark references missing media_id "${mediaId}"`,
+        });
+      }
+    }
+
     const collectionsRows = queryRows<CollectionIntegrityRow>(
       db,
       `SELECT id, name, item_ids_json, excluded_item_ids_json FROM media_collections`
@@ -620,6 +647,7 @@ export function createIntegrityService(deps: IntegrityServiceDeps) {
         watch_history_log: historyRows.length,
         user_watchlist: watchlistRows.length,
         media_playback_settings: playbackRows.length,
+        media_chapter_bookmarks: bookmarkRows.length,
         thumbnail_metadata_cache: thumbRows.length,
         media_collections: collectionsRows.length,
       },
@@ -741,6 +769,9 @@ export function createIntegrityService(deps: IntegrityServiceDeps) {
             removedOrphanedRows++;
           } else if (orphan.table === 'media_playback_settings') {
             db.run(`DELETE FROM media_playback_settings WHERE media_id = ?`, [orphan.id]);
+            removedOrphanedRows++;
+          } else if (orphan.table === 'media_chapter_bookmarks') {
+            db.run(`DELETE FROM media_chapter_bookmarks WHERE id = ?`, [orphan.id]);
             removedOrphanedRows++;
           } else if (orphan.table === 'thumbnail_metadata_cache') {
             db.run(`DELETE FROM thumbnail_metadata_cache WHERE id = ?`, [orphan.id]);

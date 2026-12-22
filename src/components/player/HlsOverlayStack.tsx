@@ -1,0 +1,82 @@
+import React from 'react';
+import { motion, AnimatePresence } from 'motion/react';
+import type { StreamProbeData } from '../HLSPlayer';
+import { WebAudioEqualizerPanel } from './WebAudioEqualizerPanel';
+import { ChapterMarkersModal } from './ChapterMarkersModal';
+import { HdrInspectorModal } from './HdrInspectorModal';
+import { TranscodeQueuePanel } from './TranscodeQueuePanel';
+
+interface HlsOverlayStackProps {
+  mediaElement: HTMLVideoElement | null;
+  mediaId: string;
+  mediaTitle: string;
+  probeData: StreamProbeData | null;
+  currentTime: number;
+  showEqualizer: boolean;
+  onCloseEqualizer: () => void;
+  showTranscodeQueue: boolean;
+  onCloseTranscodeQueue: () => void;
+  showChaptersModal: boolean;
+  onCloseChaptersModal: () => void;
+  showHdrInspector: boolean;
+  onCloseHdrInspector: () => void;
+  onSeek: (targetSeconds: number) => void;
+}
+
+export const HlsOverlayStack: React.FC<HlsOverlayStackProps> = ({
+  mediaElement,
+  mediaId,
+  mediaTitle,
+  probeData,
+  currentTime,
+  showEqualizer,
+  onCloseEqualizer,
+  showTranscodeQueue,
+  onCloseTranscodeQueue,
+  showChaptersModal,
+  onCloseChaptersModal,
+  showHdrInspector,
+  onCloseHdrInspector,
+  onSeek,
+}) => (
+  <>
+    <WebAudioEqualizerPanel
+      mediaElement={mediaElement}
+      isOpen={showEqualizer}
+      onClose={onCloseEqualizer}
+    />
+
+    <AnimatePresence>
+      {showTranscodeQueue && (
+        <motion.div
+          key="hls-transcode-queue-drawer"
+          initial={{ opacity: 0, y: 16, scale: 0.95 }}
+          animate={{ opacity: 1, y: 0, scale: 1 }}
+          exit={{ opacity: 0, y: 12, scale: 0.96 }}
+          transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+          onClick={(e) => e.stopPropagation()}
+          className="absolute right-4 bottom-20 z-50"
+        >
+          <TranscodeQueuePanel compact onClose={onCloseTranscodeQueue} />
+        </motion.div>
+      )}
+    </AnimatePresence>
+
+    <ChapterMarkersModal
+      isOpen={showChaptersModal}
+      onClose={onCloseChaptersModal}
+      mediaId={mediaId}
+      mediaTitle={mediaTitle}
+      probeChapters={probeData?.chapters}
+      currentSeconds={currentTime}
+      onSeek={onSeek}
+    />
+
+    <HdrInspectorModal
+      isOpen={showHdrInspector}
+      onClose={onCloseHdrInspector}
+      mediaTitle={mediaTitle}
+      probeData={probeData}
+    />
+  </>
+);

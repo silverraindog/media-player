@@ -168,6 +168,14 @@ pub fn init_db(app_handle: &AppHandle) -> Result<()> {
             last_watched_at TEXT DEFAULT (datetime('now'))
         );
 
+        CREATE TABLE IF NOT EXISTS media_chapter_bookmarks (
+            id TEXT PRIMARY KEY,
+            media_id TEXT NOT NULL,
+            title TEXT NOT NULL,
+            timestamp_seconds REAL NOT NULL,
+            created_at TEXT DEFAULT (datetime('now'))
+        );
+
         CREATE TABLE IF NOT EXISTS request_logs (
             id TEXT PRIMARY KEY,
             request_id TEXT UNIQUE NOT NULL,
@@ -213,6 +221,7 @@ pub fn init_db(app_handle: &AppHandle) -> Result<()> {
         CREATE INDEX IF NOT EXISTS idx_watch_progress_series ON series_watch_progress(series_id);
         CREATE INDEX IF NOT EXISTS idx_watch_progress_series_ep ON series_watch_progress(series_id, season_number ASC, episode_number ASC);
         CREATE INDEX IF NOT EXISTS idx_watch_progress_last_watched ON series_watch_progress(last_watched_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_chapter_bookmarks_media_time ON media_chapter_bookmarks(media_id, timestamp_seconds ASC);
         CREATE INDEX IF NOT EXISTS idx_request_logs_status ON request_logs(status_code);
         CREATE INDEX IF NOT EXISTS idx_request_logs_created ON request_logs(created_at);
         CREATE INDEX IF NOT EXISTS idx_updates_table ON updates(table_name);"

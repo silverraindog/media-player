@@ -8,6 +8,7 @@ import {
   cleanVaultIntegrityIssues,
 } from '../database';
 import { isVaultStatePatch } from '../../utils/vaultStateDiff';
+import { getErrorMessage } from '../errorUtils';
 
 export const vaultRouter = Router();
 
@@ -16,8 +17,8 @@ vaultRouter.get('/api/vault/storage-info', (_req: Request, res: Response) => {
   try {
     const info = getPersistentStorageInfo();
     res.json({ success: true, ...info });
-  } catch (err: any) {
-    res.status(500).json({ error: 'Failed to read storage info', message: err?.message });
+  } catch (err: unknown) {
+    res.status(500).json({ error: 'Failed to read storage info', message: getErrorMessage(err) });
   }
 });
 
@@ -32,9 +33,9 @@ vaultRouter.get('/api/vault/state', (_req: Request, res: Response) => {
       state: state || null,
       storageInfo,
     });
-  } catch (err: any) {
+  } catch (err: unknown) {
     console.error('Error reading vault state:', err);
-    res.status(500).json({ error: 'Failed to load vault state', message: err?.message });
+    res.status(500).json({ error: 'Failed to load vault state', message: getErrorMessage(err) });
   }
 });
 
@@ -52,9 +53,9 @@ const handleSaveVaultState = (req: Request, res: Response) => {
       version: saved.version,
       incremental: isVaultStatePatch(payload),
     });
-  } catch (err: any) {
+  } catch (err: unknown) {
     console.error('Error saving vault state:', err);
-    res.status(500).json({ error: 'Failed to save vault state', message: err?.message });
+    res.status(500).json({ error: 'Failed to save vault state', message: getErrorMessage(err) });
   }
 };
 
@@ -79,8 +80,8 @@ vaultRouter.get('/api/vault/backup/export', (_req: Request, res: Response) => {
       `attachment; filename="sambavault-backup-${new Date().toISOString().slice(0, 10)}.json"`
     );
     res.send(JSON.stringify(backupSnapshot, null, 2));
-  } catch (err: any) {
-    res.status(500).json({ error: 'Failed to export backup snapshot', message: err?.message });
+  } catch (err: unknown) {
+    res.status(500).json({ error: 'Failed to export backup snapshot', message: getErrorMessage(err) });
   }
 });
 
@@ -99,8 +100,8 @@ vaultRouter.post('/api/vault/backup/restore', (req: Request, res: Response) => {
       restoredAt: restored.lastSavedAt,
       state: restored,
     });
-  } catch (err: any) {
-    res.status(500).json({ error: 'Failed to restore vault backup', message: err?.message });
+  } catch (err: unknown) {
+    res.status(500).json({ error: 'Failed to restore vault backup', message: getErrorMessage(err) });
   }
 });
 
@@ -109,9 +110,9 @@ vaultRouter.post('/api/vault/sanitize-paths', async (_req: Request, res: Respons
   try {
     const result = await globalSanitizeVaultPaths();
     res.json(result);
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error('Error in global path sanitization:', error);
-    res.status(500).json({ error: 'Failed to sanitize paths', message: error?.message });
+    res.status(500).json({ error: 'Failed to sanitize paths', message: getErrorMessage(error) });
   }
 });
 
@@ -123,9 +124,9 @@ vaultRouter.post('/api/vault/integrity-check', async (req: Request, res: Respons
       mountPath: typeof mountPath === 'string' ? mountPath : undefined,
     });
     res.json({ success: true, report });
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error('Error running SQLite vault integrity check:', error);
-    res.status(500).json({ error: 'Failed to run library integrity check', message: error?.message });
+    res.status(500).json({ error: 'Failed to run library integrity check', message: getErrorMessage(error) });
   }
 });
 
@@ -139,9 +140,9 @@ vaultRouter.post('/api/vault/integrity-cleanup', async (req: Request, res: Respo
       clearStaleBlobUrls: Boolean(clearStaleBlobUrls),
     });
     res.json(result);
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error('Error cleaning SQLite vault integrity issues:', error);
-    res.status(500).json({ error: 'Failed to clean integrity issues', message: error?.message });
+    res.status(500).json({ error: 'Failed to clean integrity issues', message: getErrorMessage(error) });
   }
 });
 

@@ -3,6 +3,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { APP_VERSION, APP_RELEASE_TAG } from '../../version';
+import { getErrorMessage } from '../errorUtils';
 
 export const systemRouter = Router();
 
@@ -81,8 +82,8 @@ systemRouter.post('/api/system/open-security-privacy', async (_req: Request, res
       success: true,
       message: 'Triggered macOS Security & Privacy pane (Privacy_AllFiles).',
     });
-  } catch (error: any) {
-    res.status(500).json({ error: 'Failed to open Security & Privacy', message: error?.message });
+  } catch (error: unknown) {
+    res.status(500).json({ error: 'Failed to open Security & Privacy', message: getErrorMessage(error) });
   }
 });
 
@@ -120,7 +121,7 @@ systemRouter.post('/api/system/request-full-disk-access', async (_req: Request, 
         message: 'Permission requested. App registered in macOS TCC and opened System Settings > Full Disk Access.',
       });
     });
-  } catch (error: any) {
-    res.status(500).json({ error: 'Failed to request Full Disk Access', message: error?.message });
+  } catch (error: unknown) {
+    res.status(500).json({ error: 'Failed to request Full Disk Access', message: getErrorMessage(error) });
   }
 });

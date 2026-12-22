@@ -32,6 +32,23 @@ import {
 } from '../streaming/hlsSessionManager';
 import { registerSambaStreamRoutes } from '../streaming/sambaStreamRoutes';
 import { registerHlsRoutes } from '../streaming/hlsRoutes';
+import { getErrorMessage } from '../errorUtils';
+
+interface TranscodeQueueItem {
+  sessionId: string;
+  mediaId: string;
+  fileName: string;
+  filePath: string;
+  preset: string;
+  hwaccel: string;
+  priority: string;
+  segmentCount: number;
+  encodedSeconds: number;
+  totalDuration: number;
+  progressPercent: number;
+  createdAt: number;
+  status: 'transcoding' | 'idle';
+}
 
 export {
   resolveFfmpegBinary,
@@ -72,8 +89,8 @@ export function createStreamingRouter(deps: StreamingRouterDeps): StreamingRoute
           const stat = fs.statSync(filePath);
           return stat.isFile() && stat.size > 256;
         }
-      } catch (err: any) {
-        console.warn(`[Transcode] Failed to stat candidate media "${filePath}":`, err?.message || err);
+      } catch (err: unknown) {
+        console.warn(`[Transcode] Failed to stat candidate media "${filePath}":`, getErrorMessage(err));
       }
       return false;
     };
@@ -140,7 +157,7 @@ export function createStreamingRouter(deps: StreamingRouterDeps): StreamingRoute
           const validated = await validateExternalImageUrl(rawUrl);
           return res.json({ token: saveTranscodeJob({ inputUrl: validated.toString() }) });
         }
-      } catch (err: any) {
+      } catch (err: unknown) {
         if (err instanceof ExternalUrlValidationError) {
           return res.status(400).json({ error: err.message });
         }
@@ -162,9 +179,10 @@ export function createStreamingRouter(deps: StreamingRouterDeps): StreamingRoute
 
     const cleanupFailedUpload = () => {
       output.destroy();
-      fs.promises.unlink(inputPath).catch((err: any) => {
-        if (err?.code !== 'ENOENT') {
-          console.warn(`[Transcode Upload] Failed to unlink aborted temp file "${inputPath}":`, err?.message || err);
+      fs.promises.unlink(inputPath).catch((err: unknown) => {
+        const code = (err as NodeJS.ErrnoException | null)?.code;
+        if (code !== 'ENOENT') {
+          console.warn(`[Transcode Upload] Failed to unlink aborted temp file "${inputPath}":`, getErrorMessage(err));
         }
       });
     };
@@ -237,14 +255,14 @@ export function createStreamingRouter(deps: StreamingRouterDeps): StreamingRoute
               }
               prunedCount++;
             }
-          } catch (err: any) {
-            console.warn(`[Transcode Prune] Failed pruning "${fullPath}":`, err?.message || err);
+          } catch (err: unknown) {
+            console.warn(`[Transcode Prune] Failed pruning "${fullPath}":`, getErrorMessage(err));
           }
         }
       }
       res.json({ success: true, prunedCount, message: `Sliding-window buffer successfully pruned ${prunedCount} stale transcode artifacts at playback time ${currentTime || 0}s.` });
-    } catch (err: any) {
-      res.status(500).json({ error: 'Failed to prune buffer cache', message: err?.message });
+    } catch (err: unknown) {
+      res.status(500).json({ error: 'Failed to prune buffer cache', message: getErrorMessage(err) });
     }
   });
 
@@ -306,9 +324,9 @@ export function createStreamingRouter(deps: StreamingRouterDeps): StreamingRoute
         () => stderr,
         'HEVC/H.265 transcode'
       );
-    } catch (err: any) {
+    } catch (err: unknown) {
       if (!res.headersSent) {
-        res.status(500).json({ error: 'Transcode streaming failed', details: err?.message });
+        res.status(500).json({ error: 'Transcode streaming failed', details: getErrorMessage(err) });
       }
     }
   });
@@ -381,7 +399,7 @@ export function createStreamingRouter(deps: StreamingRouterDeps): StreamingRoute
 
   router.get('/api/media/transcode/queue', (_req: Request, res: Response) => {
     try {
-      const queueItems: any[] = [];
+      const queueItems: TranscodeQueueItem[] = [];
       for (const [sessionId, session] of activeHlsStreamSessions.entries()) {
         let segmentCount = 0;
         const totalDuration = session.probeResult?.format?.duration || 0;
@@ -390,8 +408,8 @@ export function createStreamingRouter(deps: StreamingRouterDeps): StreamingRoute
             const files = fs.readdirSync(session.sessionDir);
             segmentCount = files.filter((f) => f.endsWith('.ts')).length;
           }
-        } catch (err: any) {
-          console.warn(`[Transcode Queue] Failed reading HLS session directory "${session.sessionDir}":`, err?.message || err);
+        } catch (err: unknown) {
+          console.warn(`[Transcode Queue] Failed reading HLS session directory "${session.sessionDir}":`, getErrorMessage(err));
         }
 
         // Estimate current encoded time (each segment is ~2s)
@@ -422,8 +440,8 @@ export function createStreamingRouter(deps: StreamingRouterDeps): StreamingRoute
         queue: queueItems,
         activeCount: queueItems.length,
       });
-    } catch (err: any) {
-      res.status(500).json({ error: 'Failed to fetch transcode queue', details: err?.message });
+    } catch (err: unknown) {
+      res.status(500).json({ error: 'Failed to fetch transcode queue', details: getErrorMessage(err) });
     }
   });
 
@@ -438,8 +456,8 @@ export function createStreamingRouter(deps: StreamingRouterDeps): StreamingRoute
       session.priority = 'high';
       pushFfmpegLog(`[Transcode Queue] Prioritized session ${sessionId} (${path.basename(session.filePath)})`);
       res.json({ success: true, sessionId, priority: 'high', message: 'Task priority set to High.' });
-    } catch (err: any) {
-      res.status(500).json({ error: 'Failed to prioritize task', details: err?.message });
+    } catch (err: unknown) {
+      res.status(500).json({ error: 'Failed to prioritize task', details: getErrorMessage(err) });
     }
   });
 
@@ -458,15 +476,15 @@ export function createStreamingRouter(deps: StreamingRouterDeps): StreamingRoute
         if (fs.existsSync(session.sessionDir)) {
           fs.rmSync(session.sessionDir, { recursive: true, force: true });
         }
-      } catch (err: any) {
-        console.warn(`[Transcode Queue] Cleanup error while cancelling session ${sessionId}:`, err?.message || err);
+      } catch (err: unknown) {
+        console.warn(`[Transcode Queue] Cleanup error while cancelling session ${sessionId}:`, getErrorMessage(err));
       }
 
       activeHlsStreamSessions.delete(sessionId);
       pushFfmpegLog(`[Transcode Queue] Cancelled & terminated session ${sessionId}`);
       res.json({ success: true, sessionId, message: 'Transcode task cancelled and process terminated.' });
-    } catch (err: any) {
-      res.status(500).json({ error: 'Failed to cancel task', details: err?.message });
+    } catch (err: unknown) {
+      res.status(500).json({ error: 'Failed to cancel task', details: getErrorMessage(err) });
     }
   });
 

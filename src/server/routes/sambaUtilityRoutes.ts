@@ -3,6 +3,30 @@ import fs from 'fs';
 import net from 'net';
 import path from 'path';
 import { containsUnsafeTraversal, isAllowedSambaPath } from '../sambaPaths';
+import { getErrorMessage } from '../errorUtils';
+
+interface FolderClassificationRule {
+  id?: string;
+  name: string;
+  targetType: string;
+  pattern: string;
+  confidence?: number;
+}
+
+interface FolderClassification {
+  id: string;
+  folderName: string;
+  relativePath: string;
+  itemCount: number;
+  detectedType: string;
+  targetType: string;
+  confidence: number;
+  isConfident: boolean;
+  matchedRuleName: string;
+  matchedRegexPattern: string;
+  sampleFiles: string[];
+  selectedForImport: boolean;
+}
 
 export const sambaUtilityRouter = Router();
 
@@ -156,7 +180,7 @@ sambaUtilityRouter.post('/api/samba/test-connection', async (req: Request, res: 
       latencyMs,
       message: `Connected to Samba share //${cleanServer}${portStr}/${cleanShare} successfully!`,
     });
-  } catch (err: any) {
+  } catch (err: unknown) {
     console.error(`Samba connection failed to ${cleanServer}:${targetPort}:`, err);
     return res.json({
       success: false,
@@ -164,7 +188,7 @@ sambaUtilityRouter.post('/api/samba/test-connection', async (req: Request, res: 
       server: cleanServer,
       share: cleanShare,
       port: targetPort,
-      error: err.message || 'Connection refused or unreachable',
+      error: getErrorMessage(err) || 'Connection refused or unreachable',
       message: `Could not reach ${cleanServer}:${targetPort}. Check IP address, port (${targetPort}), and firewall / local network settings.`,
     });
   }
@@ -230,7 +254,8 @@ sambaUtilityRouter.post('/api/samba/classify-folders', async (req: Request, res:
       },
     ];
 
-    const activeRules = rules && Array.isArray(rules) && rules.length > 0 ? rules : defaultRules;
+    const activeRules: FolderClassificationRule[] =
+      rules && Array.isArray(rules) && rules.length > 0 ? (rules as FolderClassificationRule[]) : defaultRules;
     const folderGroups = new Map<string, string[]>();
 
     items.forEach((p: string) => {
@@ -242,10 +267,10 @@ sambaUtilityRouter.post('/api/samba/classify-folders', async (req: Request, res:
       folderGroups.set(top, existing);
     });
 
-    const classifications: any[] = [];
+    const classifications: FolderClassification[] = [];
 
     folderGroups.forEach((files, folderName) => {
-      const matchedRule = activeRules.find((r: any) => {
+      const matchedRule = activeRules.find((r) => {
         try {
           return new RegExp(r.pattern, 'i').test(folderName);
         } catch {
@@ -294,9 +319,9 @@ sambaUtilityRouter.post('/api/samba/classify-folders', async (req: Request, res:
       totalFolders: classifications.length,
       confidentFolders: classifications.filter((c) => c.isConfident).length,
     });
-  } catch (err: any) {
+  } catch (err: unknown) {
     console.error('Folder classification error:', err);
-    return res.status(500).json({ error: 'Failed to classify folders', message: err.message });
+    return res.status(500).json({ error: 'Failed to classify folders', message: getErrorMessage(err) });
   }
 });
 
@@ -362,9 +387,9 @@ sambaUtilityRouter.post('/api/samba/verify-paths', (req: Request, res: Response)
       exists: false,
       verifiedPath: null,
     });
-  } catch (err: any) {
+  } catch (err: unknown) {
     console.error('[Samba Path Verifier] Error checking paths:', err);
-    res.status(500).json({ success: false, error: err?.message || String(err) });
+    res.status(500).json({ success: false, error: getErrorMessage(err) });
   }
 });
 
@@ -461,14 +486,14 @@ sambaUtilityRouter.post('/api/samba/fix-permissions', async (req: Request, res: 
                       fs.chmodSync(full, fileMode);
                       fixedFiles++;
                     }
-                  } catch (e: any) {
+                  } catch (e: unknown) {
                     pathSkipped++;
-                    logs.push(`  [WARN] Skipping ${entry.name}: ${e?.message}`);
+                    logs.push(`  [WARN] Skipping ${entry.name}: ${getErrorMessage(e)}`);
                   }
                 }
-              } catch (e: any) {
+              } catch (e: unknown) {
                 pathSkipped++;
-                logs.push(`  [WARN] Could not read directory ${dir}: ${e?.message}`);
+                logs.push(`  [WARN] Could not read directory ${dir}: ${getErrorMessage(e)}`);
               }
             };
 
@@ -487,11 +512,11 @@ sambaUtilityRouter.post('/api/samba/fix-permissions', async (req: Request, res: 
           } else {
             logs.push(`  [SUCCESS] Updated ${fixedDirs} directories and ${fixedFiles} files.`);
           }
-        } catch (err: any) {
+        } catch (err: unknown) {
           failedPaths++;
           fixedDirs = 0;
           fixedFiles = 0;
-          logs.push(`  [ERROR] Direct OS chmod failed: ${err?.message || 'Permission denied'}. No permissions were modified.`);
+          logs.push(`  [ERROR] Direct OS chmod failed: ${getErrorMessage(err) || 'Permission denied'}. No permissions were modified.`);
           logs.push(`  [HINT] If elevated privileges are required, run manually on the host:`);
           logs.push(`  [HINT]   sudo chmod -R ${rawMode} "${cleanPath}"`);
           logs.push(`  [HINT]   sudo chown -R "$USER" "${cleanPath}"`);
@@ -556,12 +581,12 @@ sambaUtilityRouter.post('/api/samba/fix-permissions', async (req: Request, res: 
       logs,
       message,
     });
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error('Error fixing permissions:', error);
     return res.status(500).json({
       success: false,
       error: 'Failed to execute permission fix',
-      message: error?.message,
+      message: getErrorMessage(error),
       fixedDirs: 0,
       fixedFiles: 0,
     });
@@ -785,8 +810,8 @@ sambaUtilityRouter.post('/api/samba/network-diagnostics', async (req: Request, r
       timestamp: new Date().toISOString(),
       logs,
     });
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error('Error running network diagnostics:', error);
-    res.status(500).json({ error: 'Failed to execute network diagnostics', message: error?.message });
+    res.status(500).json({ error: 'Failed to execute network diagnostics', message: getErrorMessage(error) });
   }
 });

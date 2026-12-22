@@ -8,6 +8,7 @@ import {
   clearThumbnailCacheInDb,
   getThumbnailCacheDbStats,
 } from '../database';
+import { getErrorMessage } from '../errorUtils';
 
 export const thumbnailRouter = Router();
 
@@ -26,9 +27,9 @@ thumbnailRouter.get('/api/thumbnails/cache', async (req: Request, res: Response)
     const items = await getAllCachedThumbnailsFromDb();
     const stats = await getThumbnailCacheDbStats();
     res.json({ success: true, count: items.length, items, stats });
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error('Error fetching thumbnail cache:', error);
-    res.status(500).json({ error: 'Failed to fetch thumbnail cache', message: error?.message });
+    res.status(500).json({ error: 'Failed to fetch thumbnail cache', message: getErrorMessage(error) });
   }
 });
 
@@ -47,9 +48,9 @@ thumbnailRouter.post('/api/thumbnails/cache', async (req: Request, res: Response
 
     await saveThumbnailToDb(body);
     res.json({ success: true, message: `Cached thumbnail metadata for ${body.media_path}` });
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error('Error saving thumbnail metadata to SQLite cache:', error);
-    res.status(500).json({ error: 'Failed to save thumbnail metadata', message: error?.message });
+    res.status(500).json({ error: 'Failed to save thumbnail metadata', message: getErrorMessage(error) });
   }
 });
 
@@ -62,8 +63,8 @@ thumbnailRouter.post('/api/thumbnails/cache/hit', async (req: Request, res: Resp
     }
     await incrementThumbnailHitInDb(mediaPath || id);
     res.json({ success: true });
-  } catch (error: any) {
-    res.status(500).json({ error: 'Failed to increment hit', message: error?.message });
+  } catch (error: unknown) {
+    res.status(500).json({ error: 'Failed to increment hit', message: getErrorMessage(error) });
   }
 });
 
@@ -77,9 +78,9 @@ thumbnailRouter.delete('/api/thumbnails/cache', async (req: Request, res: Respon
       success: true,
       message: target ? `Evicted thumbnail ${target} from cache` : 'Thumbnail cache cleared successfully',
     });
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error('Error clearing thumbnail cache:', error);
-    res.status(500).json({ error: 'Failed to clear thumbnail cache', message: error?.message });
+    res.status(500).json({ error: 'Failed to clear thumbnail cache', message: getErrorMessage(error) });
   }
 });
 
@@ -88,8 +89,8 @@ thumbnailRouter.get('/api/thumbnails/stats', async (_req: Request, res: Response
   try {
     const stats = await getThumbnailCacheDbStats();
     res.json({ success: true, stats });
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error('Error fetching thumbnail cache stats:', error);
-    res.status(500).json({ error: 'Failed to fetch cache stats', message: error?.message });
+    res.status(500).json({ error: 'Failed to fetch cache stats', message: getErrorMessage(error) });
   }
 });

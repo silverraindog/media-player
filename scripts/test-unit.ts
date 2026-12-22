@@ -4,7 +4,9 @@ import { createMediaRepo } from '../src/server/db/mediaRepo';
 import { createHistoryRepo } from '../src/server/db/historyRepo';
 import { createCollectionsRepo } from '../src/server/db/collectionsRepo';
 import { createThumbnailRepo } from '../src/server/db/thumbnailRepo';
+import { createBookmarksRepo } from '../src/server/db/bookmarksRepo';
 import { createIntegrityService } from '../src/server/db/integrityService';
+import { extractVideoHdrInfo } from '../src/server/mediaTranscoder';
 import { runPathSanitizerTests } from '../src/utils/pathSanitizer.test';
 import { isReadOnlySql } from '../src/server/db/sqlGuard';
 import { calculateMediaSizeBytes } from '../src/server/db/mediaSize';
@@ -1505,6 +1507,7 @@ async function main() {
         CREATE TABLE watch_history_log (id TEXT PRIMARY KEY, media_id TEXT, series_id TEXT, title TEXT NOT NULL);
         CREATE TABLE user_watchlist (id TEXT PRIMARY KEY, media_id TEXT NOT NULL UNIQUE, title TEXT NOT NULL, media_type TEXT NOT NULL);
         CREATE TABLE media_playback_settings (media_id TEXT PRIMARY KEY, subtitle_offset_ms INTEGER, last_watched_seconds INTEGER);
+        CREATE TABLE media_chapter_bookmarks (id TEXT PRIMARY KEY, media_id TEXT NOT NULL, title TEXT NOT NULL, timestamp_seconds REAL NOT NULL, created_at TEXT DEFAULT (datetime('now')));
         CREATE TABLE media_collections (id TEXT PRIMARY KEY, name TEXT NOT NULL, item_ids_json TEXT NOT NULL, excluded_item_ids_json TEXT DEFAULT '[]', updated_at TEXT DEFAULT (datetime('now')));
         CREATE TABLE thumbnail_metadata_cache (id TEXT PRIMARY KEY, media_path TEXT NOT NULL UNIQUE, title TEXT NOT NULL, media_type TEXT NOT NULL);
       `);
@@ -1520,6 +1523,9 @@ async function main() {
         `INSERT INTO series_watch_progress (id, series_id, series_title, season_number, episode_number) VALUES ('p-orphan', 'missing-series', 'Ghost Show', 1, 1)`
       );
       db.run(
+        `INSERT INTO media_chapter_bookmarks (id, media_id, title, timestamp_seconds) VALUES ('bm-valid', 'valid-1', 'Opening', 15), ('bm-orphan', 'missing-media', 'Ghost Scene', 90)`
+      );
+      db.run(
         `INSERT INTO media_collections (id, name, item_ids_json, excluded_item_ids_json) VALUES ('col-1', 'Mix', '["valid-1","missing-media"]', '[]')`
       );
 
@@ -1533,8 +1539,9 @@ async function main() {
       const report = await service.runVaultIntegrityCheck();
       assert.equal(report.summary.totalMediaItems, 1);
       assert.equal(report.summary.staleBlobCount, 1);
-      assert.equal(report.summary.orphanedMetadataCount, 3);
+      assert.equal(report.summary.orphanedMetadataCount, 4);
       assert.equal(report.summary.danglingCollectionRefsCount, 1);
+      assert.equal(report.tableCounts.media_chapter_bookmarks, 2);
 
       const cleaned = await service.cleanVaultIntegrityIssues({
         removeAllOrphans: true,
@@ -1542,12 +1549,13 @@ async function main() {
       });
       assert.equal(cleaned.success, true);
       assert.equal(cleaned.clearedBlobUrls, 1);
-      assert.equal(cleaned.removedOrphanedRows, 2);
+      assert.equal(cleaned.removedOrphanedRows, 3);
       assert.equal(cleaned.prunedCollectionRefs, 1);
 
       const postReport = await service.runVaultIntegrityCheck();
       assert.equal(postReport.summary.staleBlobCount, 0);
       assert.equal(postReport.summary.orphanedMetadataCount, 0);
+      assert.equal(postReport.tableCounts.media_chapter_bookmarks, 1);
     } finally {
       db.close();
     }
@@ -1651,6 +1659,163 @@ async function main() {
       assert.equal(statsPayload.stats.moviesWatched, 2);
       assert.equal(statsPayload.stats.seriesEpisodesWatched, 1);
       assert.equal(statsPayload.stats.completedCount, 2);
+    } finally {
+      clearOfflineCacheActive();
+      if (prevWindow === undefined) delete g.window;
+      else g.window = prevWindow;
+      if (prevLocalStorage === undefined) delete g.localStorage;
+      else g.localStorage = prevLocalStorage;
+    }
+  });
+
+  await test('createBookmarksRepo adds, sorts ascending, deletes, and handles missing rows', async () => {
+    const SQL = await initSqlJs();
+    const db = new SQL.Database();
+    let persistCount = 0;
+    try {
+      db.run(`
+        CREATE TABLE media_chapter_bookmarks (
+          id TEXT PRIMARY KEY,
+          media_id TEXT NOT NULL,
+          title TEXT NOT NULL,
+          timestamp_seconds REAL NOT NULL,
+          created_at TEXT DEFAULT (datetime('now'))
+        );
+      `);
+      const repo = createBookmarksRepo({
+        getDatabase: async () => db,
+        persistDbToDisk: () => {
+          persistCount++;
+        },
+      });
+
+      const bmLate = await repo.addMediaChapterBookmark('mov-1', 'Finale', 3600);
+      const bmEarly = await repo.addMediaChapterBookmark('mov-1', '  Intro  ', 12.5);
+      const bmNeg = await repo.addMediaChapterBookmark('mov-1', 'Zero Clamp', -15);
+      await repo.addMediaChapterBookmark('mov-2', 'Other Title', 45);
+
+      assert.ok(bmLate.id.startsWith('bm_'));
+      assert.equal(bmEarly.title, 'Intro');
+      assert.equal(bmNeg.timestamp_seconds, 0);
+      assert.equal(persistCount, 4);
+
+      const list = await repo.getMediaChapterBookmarks('mov-1');
+      assert.deepEqual(
+        list.map((b) => b.title),
+        ['Zero Clamp', 'Intro', 'Finale']
+      );
+
+      assert.equal(await repo.deleteMediaChapterBookmark('mov-1', bmEarly.id), true);
+      assert.equal(persistCount, 5);
+      assert.equal(await repo.deleteMediaChapterBookmark('mov-1', 'bm_does_not_exist'), false);
+      assert.equal(persistCount, 5);
+      assert.equal(await repo.deleteMediaChapterBookmark('mov-2', bmLate.id), false);
+
+      const remaining = await repo.getMediaChapterBookmarks('mov-1');
+      assert.equal(remaining.length, 2);
+    } finally {
+      db.close();
+    }
+  });
+
+  await test('extractVideoHdrInfo parses Dolby Vision, HDR10 PQ, HLG, SDR, and bit depth', async () => {
+    const dv = extractVideoHdrInfo({
+      color_space: 'bt2020nc',
+      color_transfer: 'smpte2084',
+      color_primaries: 'bt2020',
+      color_range: 'tv',
+      bits_per_raw_sample: '10',
+      side_data_list: [
+        { side_data_type: 'DOVI configuration record', dv_profile: 8, dv_bl_signal_compatibility_id: 1 },
+      ],
+    });
+    assert.equal(dv.hdr_format, 'Dolby Vision');
+    assert.equal(dv.dolby_vision_profile, 'Profile 8.1');
+    assert.equal(dv.bits_per_raw_sample, 10);
+    assert.equal(dv.color_primaries, 'bt2020');
+
+    const hdr10 = extractVideoHdrInfo({
+      color_transfer: 'smpte2084',
+      bits_per_raw_sample: 10,
+    });
+    assert.equal(hdr10.hdr_format, 'HDR10 (PQ)');
+    assert.equal(hdr10.dolby_vision_profile, undefined);
+    assert.equal(hdr10.bits_per_raw_sample, 10);
+
+    const hlg = extractVideoHdrInfo({ color_transfer: 'arib-std-b67' });
+    assert.equal(hlg.hdr_format, 'HLG');
+
+    const sdr = extractVideoHdrInfo({ color_transfer: 'bt709', bits_per_raw_sample: '0' });
+    assert.equal(sdr.hdr_format, undefined);
+    assert.equal(sdr.bits_per_raw_sample, undefined);
+  });
+
+  await test('localDbFallback handles /api/media/settings/:id/bookmarks GET, POST, DELETE offline', async () => {
+    const store = new Map<string, string>();
+    const mockStorage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        store.set(k, String(v));
+      },
+      removeItem: (k: string) => {
+        store.delete(k);
+      },
+    };
+    const g = globalThis as { window?: unknown; localStorage?: unknown };
+    const prevWindow = g.window;
+    const prevLocalStorage = g.localStorage;
+    g.window = { localStorage: mockStorage };
+    g.localStorage = mockStorage;
+    clearOfflineCacheActive();
+
+    try {
+      const badPost = localDbFallback.handleDbRequestFallback('/api/media/settings/mov-off/bookmarks', 'POST', {
+        title: '',
+        timestampSeconds: 10,
+      });
+      assert.equal(badPost?.status, 400);
+
+      const post1 = localDbFallback.handleDbRequestFallback('/api/media/settings/mov-off/bookmarks', 'POST', {
+        title: 'Act II',
+        timestampSeconds: 1200,
+      });
+      assert.equal(post1?.status, 201);
+      const created1 = await post1!.json();
+      assert.equal(created1.success, true);
+
+      const post2 = localDbFallback.handleDbRequestFallback('/api/media/settings/mov-off/bookmarks', 'POST', {
+        title: 'Cold Open',
+        timestampSeconds: 30,
+      });
+      assert.equal(post2?.status, 201);
+      const created2 = await post2!.json();
+
+      const getRes = localDbFallback.handleDbRequestFallback('/api/media/settings/mov-off/bookmarks', 'GET');
+      assert.equal(getRes?.status, 200);
+      const listed = await getRes!.json();
+      assert.deepEqual(
+        listed.bookmarks.map((b: { title: string }) => b.title),
+        ['Cold Open', 'Act II']
+      );
+
+      const delRes = localDbFallback.handleDbRequestFallback(
+        `/api/media/settings/mov-off/bookmarks/${encodeURIComponent(created2.bookmark.id)}`,
+        'DELETE'
+      );
+      assert.equal(delRes?.status, 200);
+
+      const missingDel = localDbFallback.handleDbRequestFallback(
+        `/api/media/settings/mov-off/bookmarks/${encodeURIComponent(created2.bookmark.id)}`,
+        'DELETE'
+      );
+      assert.equal(missingDel?.status, 404);
+
+      const finalGet = localDbFallback.handleDbRequestFallback('/api/media/settings/mov-off/bookmarks', 'GET');
+      const finalPayload = await finalGet!.json();
+      assert.deepEqual(
+        finalPayload.bookmarks.map((b: { id: string }) => b.id),
+        [created1.bookmark.id]
+      );
     } finally {
       clearOfflineCacheActive();
       if (prevWindow === undefined) delete g.window;

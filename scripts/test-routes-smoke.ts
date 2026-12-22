@@ -814,6 +814,123 @@ async function main() {
           : `expected ['idx-2', 'idx-3'], got ${JSON.stringify(ids)}`;
       }
     );
+
+    await check(
+      'EXPLAIN QUERY PLAN uses idx_watchlist_type_added_at for watchlist type+added_at query',
+      'POST',
+      '/api/db/query',
+      200,
+      (j) => {
+        const plan = JSON.stringify(j?.result?.values || []);
+        return j?.success === true && plan.includes('idx_watchlist_type_added_at')
+          ? null
+          : `expected plan to use idx_watchlist_type_added_at, got ${plan}`;
+      },
+      {
+        sql: "EXPLAIN QUERY PLAN SELECT id, title FROM user_watchlist WHERE media_type = 'movie' ORDER BY added_at DESC",
+      }
+    );
+    await check(
+      'EXPLAIN QUERY PLAN uses idx_watchlist_type_year_title for watchlist type+year+title query',
+      'POST',
+      '/api/db/query',
+      200,
+      (j) => {
+        const plan = JSON.stringify(j?.result?.values || []);
+        return j?.success === true && plan.includes('idx_watchlist_type_year_title')
+          ? null
+          : `expected plan to use idx_watchlist_type_year_title, got ${plan}`;
+      },
+      {
+        sql: "EXPLAIN QUERY PLAN SELECT id, title FROM user_watchlist WHERE media_type = 'movie' AND year = 2024 ORDER BY title COLLATE NOCASE",
+      }
+    );
+
+    // Seed 3 watchlist entries to verify indexed GET /api/db/watchlist filtering & sorting
+    for (const seed of [
+      {
+        mediaId: 'wl-idx-1',
+        title: 'Beta Watch Movie',
+        mediaType: 'movie',
+        year: 2020,
+        rating: 7.2,
+        genres: ['Drama'],
+        synopsis: 'Drama seed',
+      },
+      {
+        mediaId: 'wl-idx-2',
+        title: 'Alpha Watch Movie',
+        mediaType: 'movie',
+        year: 2024,
+        rating: 9.1,
+        genres: ['Sci-Fi'],
+        synopsis: 'Sci-Fi seed',
+      },
+      {
+        mediaId: 'wl-idx-3',
+        title: 'Gamma Watch Show',
+        mediaType: 'series',
+        year: 2024,
+        rating: 8.5,
+        genres: ['Mystery'],
+        synopsis: 'Series seed',
+      },
+    ]) {
+      await check(`POST /api/db/watchlist/toggle seeds ${seed.mediaId}`, 'POST', '/api/db/watchlist/toggle', 200, (j) =>
+        j?.success === true && j?.inWatchlist === true ? null : `failed seeding watchlist ${seed.mediaId}`,
+        seed
+      );
+    }
+
+    await check(
+      'GET /api/db/watchlist filters by type, minRating, and sorts by rating-desc',
+      'GET',
+      '/api/db/watchlist?type=movie&minRating=8.0&sort=rating-desc',
+      200,
+      (j) => {
+        const ids = Array.isArray(j?.watchlist) ? j.watchlist.map((x: any) => x.media_id) : [];
+        return j?.success === true && ids.length === 1 && ids[0] === 'wl-idx-2'
+          ? null
+          : `expected ['wl-idx-2'], got ${JSON.stringify(ids)}`;
+      }
+    );
+    await check(
+      'GET /api/db/watchlist sorts movies by title-asc',
+      'GET',
+      '/api/db/watchlist?type=movie&sort=title-asc',
+      200,
+      (j) => {
+        const ids = Array.isArray(j?.watchlist) ? j.watchlist.map((x: any) => x.media_id) : [];
+        return j?.success === true && ids[0] === 'wl-idx-2' && ids[1] === 'wl-idx-1'
+          ? null
+          : `expected ['wl-idx-2', 'wl-idx-1'], got ${JSON.stringify(ids)}`;
+      }
+    );
+    await check(
+      'GET /api/db/watchlist filters exact year=2024 sorted by rating-desc',
+      'GET',
+      '/api/db/watchlist?year=2024&sort=rating-desc',
+      200,
+      (j) => {
+        const ids = Array.isArray(j?.watchlist) ? j.watchlist.map((x: any) => x.media_id) : [];
+        return j?.success === true && ids[0] === 'wl-idx-2' && ids[1] === 'wl-idx-3'
+          ? null
+          : `expected ['wl-idx-2', 'wl-idx-3'], got ${JSON.stringify(ids)}`;
+      }
+    );
+    await check(
+      'GET /api/db/watchlist supports search and limit/offset pagination',
+      'GET',
+      '/api/db/watchlist?search=Sci-Fi&sort=title-asc&limit=5&offset=0',
+      200,
+      (j) => {
+        const ids = Array.isArray(j?.watchlist) ? j.watchlist.map((x: any) => x.media_id) : [];
+        return j?.success === true && ids.length === 1 && ids[0] === 'wl-idx-2'
+          ? null
+          : `expected ['wl-idx-2'], got ${JSON.stringify(ids)}`;
+      }
+    );
+
     await check('DELETE /api/db/reset cleans up seeded filter test rows', 'DELETE', '/api/db/reset', 200);
   } finally {
     streaming.cleanupHlsSessions();

@@ -45,28 +45,54 @@ export const WatchlistTab: React.FC<WatchlistTabProps> = React.memo(({
   onWatchlistCountChange,
 }) => {
   const [watchlist, setWatchlist] = useState<WatchlistItem[]>([]);
+  const [counts, setCounts] = useState({ all: 0, series: 0, movie: 0, album: 0 });
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedType, setSelectedType] = useState<'all' | MediaType>('all');
+  const [minRating, setMinRating] = useState<number>(0);
+  const [sortBy, setSortBy] = useState<
+    'added_at' | 'rating-desc' | 'rating-asc' | 'year-desc' | 'year-asc' | 'title-asc' | 'title-desc'
+  >('added_at');
   const [pushedIds, setPushedIds] = useState<Record<string, boolean>>({});
   const [removingId, setRemovingId] = useState<string | null>(null);
+
+  const hasActiveFilters =
+    selectedType !== 'all' || searchQuery.trim().length > 0 || minRating > 0 || sortBy !== 'added_at';
 
   const fetchWatchlist = async () => {
     setIsLoading(true);
     setError(null);
     try {
-      const res = await fetch('/api/db/watchlist');
+      const params = new URLSearchParams();
+      if (selectedType !== 'all') params.set('type', selectedType);
+      if (searchQuery.trim()) params.set('search', searchQuery.trim());
+      if (minRating > 0) params.set('minRating', String(minRating));
+      if (sortBy !== 'added_at') params.set('sort', sortBy);
+
+      const queryString = params.toString();
+      const url = queryString ? `/api/db/watchlist?${queryString}` : '/api/db/watchlist';
+      const res = await fetch(url);
       const data = await res.json().catch(() => null);
       if (!res.ok || !data?.success || !Array.isArray(data.watchlist)) {
         throw new Error(data?.error || data?.message || `Failed to load watchlist (HTTP ${res.status}).`);
       }
       setWatchlist(data.watchlist);
-      if (onWatchlistCountChange) {
-        onWatchlistCountChange(data.watchlist.length);
+
+      if (!queryString) {
+        const list = data.watchlist as WatchlistItem[];
+        setCounts({
+          all: list.length,
+          series: list.filter((w) => w.media_type === 'series').length,
+          movie: list.filter((w) => w.media_type === 'movie').length,
+          album: list.filter((w) => w.media_type === 'album').length,
+        });
+        if (onWatchlistCountChange) {
+          onWatchlistCountChange(list.length);
+        }
       }
-    } catch (err: any) {
-      const message = err?.message || 'Failed to load watchlist from SQLite.';
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'Failed to load watchlist from SQLite.';
       console.error('Failed to load watchlist from SQLite:', err);
       setError(message);
     } finally {
@@ -75,8 +101,11 @@ export const WatchlistTab: React.FC<WatchlistTabProps> = React.memo(({
   };
 
   useEffect(() => {
-    fetchWatchlist();
-  }, []);
+    const timer = setTimeout(() => {
+      void fetchWatchlist();
+    }, searchQuery.trim() ? 150 : 0);
+    return () => clearTimeout(timer);
+  }, [selectedType, minRating, sortBy, searchQuery]);
 
   const handleRemove = async (mediaId: string, e: React.MouseEvent) => {
     e.stopPropagation();
@@ -90,15 +119,22 @@ export const WatchlistTab: React.FC<WatchlistTabProps> = React.memo(({
         const data = await res.json().catch(() => null);
         throw new Error(data?.error || data?.message || `Failed to remove item (HTTP ${res.status}).`);
       }
-      setWatchlist((prev) => {
-        const next = prev.filter((item) => item.media_id !== mediaId);
+      const removed = watchlist.find((item) => item.media_id === mediaId);
+      setWatchlist((prev) => prev.filter((item) => item.media_id !== mediaId));
+      setCounts((prev) => {
+        const next = {
+          all: Math.max(0, prev.all - 1),
+          series: removed?.media_type === 'series' ? Math.max(0, prev.series - 1) : prev.series,
+          movie: removed?.media_type === 'movie' ? Math.max(0, prev.movie - 1) : prev.movie,
+          album: removed?.media_type === 'album' ? Math.max(0, prev.album - 1) : prev.album,
+        };
         if (onWatchlistCountChange) {
-          onWatchlistCountChange(next.length);
+          onWatchlistCountChange(next.all);
         }
         return next;
       });
-    } catch (err: any) {
-      const message = err?.message || 'Failed to remove item from watchlist.';
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'Failed to remove item from watchlist.';
       console.error('Failed to remove from watchlist:', err);
       setError(message);
     } finally {
@@ -165,26 +201,11 @@ export const WatchlistTab: React.FC<WatchlistTabProps> = React.memo(({
     onOpenDetails(media);
   };
 
-  // Filter watchlist items
-  const filteredItems = useMemo(() => {
-    return watchlist.filter((item) => {
-      if (selectedType !== 'all' && item.media_type !== selectedType) {
-        return false;
-      }
-      if (searchQuery.trim()) {
-        const q = searchQuery.toLowerCase().trim();
-        const matchesTitle = item.title.toLowerCase().includes(q);
-        const matchesSynopsis = (item.synopsis || '').toLowerCase().includes(q);
-        const matchesGenre = (item.genres || '').toLowerCase().includes(q);
-        return matchesTitle || matchesSynopsis || matchesGenre;
-      }
-      return true;
-    });
-  }, [watchlist, selectedType, searchQuery]);
+  const filteredItems = useMemo(() => watchlist, [watchlist]);
 
-  const seriesCount = watchlist.filter((w) => w.media_type === 'series').length;
-  const moviesCount = watchlist.filter((w) => w.media_type === 'movie').length;
-  const albumsCount = watchlist.filter((w) => w.media_type === 'album').length;
+  const seriesCount = counts.series;
+  const moviesCount = counts.movie;
+  const albumsCount = counts.album;
 
   return (
     <div className="space-y-6">
@@ -199,7 +220,7 @@ export const WatchlistTab: React.FC<WatchlistTabProps> = React.memo(({
             <h1 className="text-2xl sm:text-3xl font-bold text-white tracking-tight flex items-center gap-3">
               <span>My Watchlist</span>
               <span className="px-2.5 py-0.5 rounded-full bg-amber-500/20 border border-amber-500/40 text-amber-300 text-sm font-mono font-bold">
-                {watchlist.length} {watchlist.length === 1 ? 'item' : 'items'}
+                {counts.all} {counts.all === 1 ? 'item' : 'items'}
               </span>
             </h1>
             <p className="mt-1 text-sm text-slate-300">
@@ -274,7 +295,7 @@ export const WatchlistTab: React.FC<WatchlistTabProps> = React.memo(({
             }`}
           >
             <Layers className="w-3.5 h-3.5" />
-            <span>All ({watchlist.length})</span>
+            <span>All ({counts.all})</span>
           </button>
           <button
             onClick={() => setSelectedType('series')}
@@ -311,16 +332,73 @@ export const WatchlistTab: React.FC<WatchlistTabProps> = React.memo(({
           </button>
         </div>
 
-        {/* Search within watchlist */}
-        <div className="relative flex-1 max-w-md">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search within your watchlist..."
-            className="w-full bg-slate-900 border border-slate-800 rounded-xl pl-9 pr-4 py-2 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-amber-500 focus:ring-1 focus:ring-amber-500"
-          />
+        {/* Rating, Sort, and Search Controls */}
+        <div className="flex flex-wrap items-center gap-2 flex-1 sm:justify-end">
+          <div className="relative flex-1 min-w-[180px] max-w-xs">
+            <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search within your watchlist..."
+              className="w-full bg-slate-900 border border-slate-800 rounded-xl pl-9 pr-4 py-2 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-amber-500 focus:ring-1 focus:ring-amber-500"
+            />
+          </div>
+
+          <select
+            aria-label="Minimum rating filter"
+            value={minRating}
+            onChange={(e) => setMinRating(Number(e.target.value))}
+            className="bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-xs text-slate-200 focus:outline-none focus:border-amber-500 cursor-pointer"
+          >
+            <option value={0}>Any Rating</option>
+            <option value={6}>6.0+ Rating</option>
+            <option value={7}>7.0+ Rating</option>
+            <option value={8}>8.0+ Rating</option>
+            <option value={9}>9.0+ Rating</option>
+          </select>
+
+          <select
+            aria-label="Sort watchlist"
+            value={sortBy}
+            onChange={(e) =>
+              setSortBy(
+                e.target.value as
+                  | 'added_at'
+                  | 'rating-desc'
+                  | 'rating-asc'
+                  | 'year-desc'
+                  | 'year-asc'
+                  | 'title-asc'
+                  | 'title-desc'
+              )
+            }
+            className="bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-xs text-slate-200 focus:outline-none focus:border-amber-500 cursor-pointer"
+          >
+            <option value="added_at">Recently Added</option>
+            <option value="rating-desc">Highest Rated</option>
+            <option value="rating-asc">Lowest Rated</option>
+            <option value="year-desc">Newest Year</option>
+            <option value="year-asc">Oldest Year</option>
+            <option value="title-asc">Title (A–Z)</option>
+            <option value="title-desc">Title (Z–A)</option>
+          </select>
+
+          {hasActiveFilters && (
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedType('all');
+                setSearchQuery('');
+                setMinRating(0);
+                setSortBy('added_at');
+              }}
+              className="flex items-center gap-1 px-2.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 text-xs font-medium transition cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+              <span>Clear</span>
+            </button>
+          )}
         </div>
       </div>
 

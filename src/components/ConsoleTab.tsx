@@ -2,134 +2,33 @@ import React, { useState, useEffect, useRef, useMemo, Suspense, lazy } from 'rea
 import { generateId } from '../utils/idGenerator';
 import {
   Terminal,
-  Search,
-  Trash2,
-  Download,
-  Copy,
-  Pause,
-  Play,
   CheckCircle2,
-  AlertTriangle,
-  AlertCircle,
   AlertOctagon,
-  Info,
-  Bug,
-  Filter,
-  ArrowDown,
-  Sparkles,
   Zap,
-  RotateCw,
-  RefreshCw,
   X,
-  ChevronDown,
-  ChevronUp,
-  Flame,
   Code,
-  ExternalLink,
-  HardDrive,
-  ShieldCheck,
   ShieldAlert,
-  Check,
-  PlayCircle,
-  Eye,
-  HelpCircle,
-  FolderLock,
-  Layers,
-  Activity,
-  FileText,
-  Folder,
-  TrendingUp,
-  Gauge,
+  Trash2,
   Film,
 } from 'lucide-react';
 import { ConsoleLogEntry, ConsoleLogLevel, ConsoleLogCategory, SyncIncident, SambaConfig } from '../types';
-import { logger, LOG_LEVEL_RANKS } from '../utils/loggerService';
+import { logger } from '../utils/loggerService';
 import type { ScannerProgressLogItem } from './console/ConsoleScanVisualizers';
 import { ConsoleScannerLogsTab } from './console/ConsoleScannerLogsTab';
 import { ConsoleFfmpegMonitorTab } from './console/ConsoleFfmpegMonitorTab';
 import { ConsoleSystemLogStream } from './console/ConsoleSystemLogStream';
-export type { ScannerProgressLogItem };
-
-const D3SambaTreeVisualizer = lazy(() =>
-  import('./console/ConsoleScanVisualizers').then((m) => ({ default: m.D3SambaTreeVisualizer }))
-);
-const ScanErrorsChart = lazy(() =>
-  import('./console/ConsoleScanVisualizers').then((m) => ({ default: m.ScanErrorsChart }))
-);
-const ScanDiscoveryRatioChart = lazy(() =>
-  import('./console/ConsoleScanVisualizers').then((m) => ({ default: m.ScanDiscoveryRatioChart }))
-);
-
-// Helpers for classifying and highlighting FFmpeg transcode logs
-export const isFfmpegErrorLine = (text: string): boolean => {
-  if (!text) return false;
-  const lower = text.toLowerCase();
-  const errorPatterns = [
-    'error',
-    'failed',
-    'invalid data found',
-    'non-monotonic dts',
-    'non-monotonous',
-    'hwaccel_init_failed',
-    'conversion failed',
-    'broken pipe',
-    'sigterm',
-    'exited with code',
-    'decoder',
-    'cannot find',
-    'unsupported',
-    'fatal',
-    'corrupt',
-    'stalled',
-    'buffer full',
-    'transcode failed',
-    'interruption',
-  ];
-  return errorPatterns.some((pattern) => lower.includes(pattern));
-};
-
-export const isFfmpegWarnLine = (text: string): boolean => {
-  if (!text) return false;
-  const lower = text.toLowerCase();
-  const warnPatterns = [
-    'warn',
-    'warning',
-    'dropped',
-    'frame dropped',
-    'retry',
-    'recovering',
-    'past duration',
-    'missing keyframe',
-    'restarting ffmpeg',
-  ];
-  return warnPatterns.some((pattern) => lower.includes(pattern));
-};
-
-export const isFfmpegLog = (entry: ConsoleLogEntry | string): boolean => {
-  const text = typeof entry === 'string'
-    ? entry
-    : `${entry.category} ${entry.message} ${JSON.stringify(entry.details || '')}`;
-  const lower = text.toLowerCase();
-  return (
-    lower.includes('ffmpeg') ||
-    lower.includes('transcode') ||
-    lower.includes('hls') ||
-    lower.includes('ffprobe') ||
-    lower.includes('libx264') ||
-    lower.includes('videotoolbox') ||
-    lower.includes('nvenc') ||
-    lower.includes('vaapi') ||
-    lower.includes('mpegts') ||
-    (typeof entry !== 'string' && entry.category === 'Transcode')
-  );
-};
 import {
-  resolveSambaPathToLocalMount,
+  ConsoleDiagnosticPanels,
+  ConsoleDiagnosticTabBar,
+  type ConsoleDiagnosticTabId,
+  type ConsoleTreeNode,
+} from './console/ConsoleDiagnosticPanels';
+import { isFfmpegErrorLine, isFfmpegWarnLine, isFfmpegLog } from './console/consoleLogHelpers';
+import {
   PathAnalysisRecord,
   getPathAnalysisHistory,
   subscribePathAnalysis,
   clearPathAnalysisHistory,
-  verifyPath,
 } from '../utils/tauriBridge';
 import {
   ScanDiscoveredPathRecord,
@@ -137,15 +36,16 @@ import {
   subscribeScanDebug,
   clearScanDebugHistory,
 } from '../utils/scanPathDebugger';
-import { PathInspectorView } from './PathInspectorView';
-import { PathIntegrityDiagnosticPanel } from './PathIntegrityDiagnosticPanel';
 import { ErrorBoundary } from './ErrorBoundary';
+import { ScanPerformanceDashboard } from './ScanPerformanceDashboard';
+import { PermissionHelpModal } from './PermissionHelpModal';
+
+export type { ScannerProgressLogItem };
+export { isFfmpegErrorLine, isFfmpegWarnLine, isFfmpegLog };
+
 const PathDiagnosticsHubModal = lazy(() =>
   import('./PathDiagnosticsHubModal').then((m) => ({ default: m.PathDiagnosticsHubModal }))
 );
-import { ScanPerformanceDashboard } from './ScanPerformanceDashboard';
-import { PermissionHelpModal } from './PermissionHelpModal';
-import { permissionsManager } from '../utils/permissionsManager';
 
 
 
@@ -245,10 +145,6 @@ export const ConsoleTab: React.FC<ConsoleTabProps> = ({
     (sambaConfig?.server ? `//${sambaConfig.server}/${sambaConfig?.share || 'media'}` : '/Volumes/media')
   );
 
-  const [diagnosticPath, setDiagnosticPath] = useState(actualUserPath);
-  const [diagnosticLoading, setDiagnosticLoading] = useState(false);
-  const [diagnosticResult, setDiagnosticResult] = useState<any>(null);
-
   // Path Analysis History
   const [pathAnalysisRecords, setPathAnalysisRecords] = useState<PathAnalysisRecord[]>(() => getPathAnalysisHistory());
 
@@ -268,9 +164,7 @@ export const ConsoleTab: React.FC<ConsoleTabProps> = ({
   const [barrierErrorForModal, setBarrierErrorForModal] = useState<string | null>(null);
 
   // Diagnostic Tab Toggles
-  const [activeDiagnosticTab, setActiveDiagnosticTab] = useState<
-    'performance' | 'scanner-logs' | 'ffmpeg-transcode' | 'tree' | 'analysis' | 'scan-debug' | 'folder-inspector' | 'info' | 'scan-errors-chart' | 'discovery-ratio' | 'integrity-check'
-  >('scanner-logs');
+  const [activeDiagnosticTab, setActiveDiagnosticTab] = useState<ConsoleDiagnosticTabId>('scanner-logs');
 
   const logsEndRef = useRef<HTMLDivElement | null>(null);
   const scannerLogsEndRef = useRef<HTMLDivElement | null>(null);
@@ -540,15 +434,15 @@ export const ConsoleTab: React.FC<ConsoleTabProps> = ({
   }, [scannerLogs]);
 
   // Tree data structure
-  const treeData = useMemo(() => {
-    const root: any = { name: 'Samba Root', isDir: true, children: [] };
+  const treeData = useMemo<ConsoleTreeNode>(() => {
+    const root: ConsoleTreeNode = { name: 'Samba Root', isDir: true, children: [] };
     const sampleItems = scannerLogs.slice(0, 80);
 
     sampleItems.forEach((item) => {
       const parts = item.sanitizedPath.split('/').filter(Boolean);
       let curr = root;
       parts.forEach((p, idx) => {
-        let child = curr.children?.find((c: any) => c.name === p);
+        let child = curr.children.find((c) => c.name === p);
         if (!child) {
           child = {
             name: p,
@@ -556,7 +450,6 @@ export const ConsoleTab: React.FC<ConsoleTabProps> = ({
             error: item.systemErrorCode,
             children: [],
           };
-          if (!curr.children) curr.children = [];
           curr.children.push(child);
         }
         curr = child;
@@ -565,19 +458,6 @@ export const ConsoleTab: React.FC<ConsoleTabProps> = ({
 
     return root;
   }, [scannerLogs]);
-
-  // Run Path Diagnostic
-  const handleRunDiagnostic = async () => {
-    setDiagnosticLoading(true);
-    try {
-      const res = await verifyPath(diagnosticPath);
-      setDiagnosticResult(res);
-    } catch (e: any) {
-      setDiagnosticResult({ exists: false, error: e?.message || String(e) });
-    } finally {
-      setDiagnosticLoading(false);
-    }
-  };
 
   const handleCopyLogs = () => {
     const text = filteredLogs
@@ -799,162 +679,16 @@ export const ConsoleTab: React.FC<ConsoleTabProps> = ({
       )}
 
       {/* Diagnostic Tab Navigation Buttons */}
-      <div className="flex items-center gap-2 border-b border-slate-800 pb-3 overflow-x-auto">
-        <button
-          type="button"
-          onClick={() => setActiveDiagnosticTab('scanner-logs')}
-          className={`px-3.5 py-2 rounded-xl text-xs font-bold transition flex items-center gap-2 cursor-pointer shrink-0 ${
-            activeDiagnosticTab === 'scanner-logs'
-              ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/20'
-              : 'bg-slate-900 text-slate-400 hover:bg-slate-800 hover:text-slate-200 border border-slate-800'
-          }`}
-        >
-          <Activity className="w-3.5 h-3.5" />
-          <span>Real-Time Scanner Logs</span>
-          <span className="px-1.5 py-0.2 rounded-full bg-slate-950/60 text-[10px] font-mono">
-            {totalScannedCounter > 0 ? totalScannedCounter : scannerLogs.length}
-          </span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveDiagnosticTab('ffmpeg-transcode')}
-          className={`px-3.5 py-2 rounded-xl text-xs font-bold transition flex items-center gap-2 cursor-pointer shrink-0 ${
-            activeDiagnosticTab === 'ffmpeg-transcode'
-              ? 'bg-rose-600 text-white shadow-lg shadow-rose-600/25 ring-1 ring-rose-400/50'
-              : 'bg-slate-900 text-slate-400 hover:bg-slate-800 hover:text-slate-200 border border-slate-800'
-          }`}
-        >
-          <Film className={`w-3.5 h-3.5 ${totalFfmpegErrorsCount > 0 ? 'text-rose-300 animate-pulse' : 'text-rose-400'}`} />
-          <span>FFmpeg Transcode Session</span>
-          {totalFfmpegErrorsCount > 0 ? (
-            <span className="px-1.5 py-0.2 rounded-full bg-rose-950 text-rose-200 border border-rose-500 font-bold text-[10px] font-mono animate-pulse">
-              {totalFfmpegErrorsCount} ERR
-            </span>
-          ) : (
-            <span className="px-1.5 py-0.2 rounded-full bg-slate-950/60 text-[10px] font-mono text-slate-400">
-              {ffmpegLogs.length}
-            </span>
-          )}
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveDiagnosticTab('performance')}
-          className={`px-3.5 py-2 rounded-xl text-xs font-bold transition flex items-center gap-2 cursor-pointer shrink-0 ${
-            activeDiagnosticTab === 'performance'
-              ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/20'
-              : 'bg-slate-900 text-slate-400 hover:bg-slate-800 hover:text-slate-200 border border-slate-800'
-          }`}
-        >
-          <Flame className="w-3.5 h-3.5 text-amber-400" />
-          <span>Scan Performance</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveDiagnosticTab('tree')}
-          className={`px-3.5 py-2 rounded-xl text-xs font-bold transition flex items-center gap-2 cursor-pointer shrink-0 ${
-            activeDiagnosticTab === 'tree'
-              ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/20'
-              : 'bg-slate-900 text-slate-400 hover:bg-slate-800 hover:text-slate-200 border border-slate-800'
-          }`}
-        >
-          <Layers className="w-3.5 h-3.5 text-emerald-400" />
-          <span>D3 Tree Visualizer</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveDiagnosticTab('analysis')}
-          className={`px-3.5 py-2 rounded-xl text-xs font-bold transition flex items-center gap-2 cursor-pointer shrink-0 ${
-            activeDiagnosticTab === 'analysis'
-              ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/20'
-              : 'bg-slate-900 text-slate-400 hover:bg-slate-800 hover:text-slate-200 border border-slate-800'
-          }`}
-        >
-          <Sparkles className="w-3.5 h-3.5 text-cyan-400" />
-          <span>Path Analysis ({pathAnalysisRecords.length})</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveDiagnosticTab('scan-debug')}
-          className={`px-3.5 py-2 rounded-xl text-xs font-bold transition flex items-center gap-2 cursor-pointer shrink-0 ${
-            activeDiagnosticTab === 'scan-debug'
-              ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/20'
-              : 'bg-slate-900 text-slate-400 hover:bg-slate-800 hover:text-slate-200 border border-slate-800'
-          }`}
-        >
-          <Bug className="w-3.5 h-3.5 text-purple-400" />
-          <span>Scan Debug History ({scanDebugRecords.length})</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveDiagnosticTab('scan-errors-chart')}
-          className={`px-3.5 py-2 rounded-xl text-xs font-bold transition flex items-center gap-2 cursor-pointer shrink-0 ${
-            activeDiagnosticTab === 'scan-errors-chart'
-              ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/20'
-              : 'bg-slate-900 text-slate-400 hover:bg-slate-800 hover:text-slate-200 border border-slate-800'
-          }`}
-        >
-          <Activity className="w-3.5 h-3.5 text-rose-400" />
-          <span>Scan Errors Chart</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveDiagnosticTab('discovery-ratio')}
-          className={`px-3.5 py-2 rounded-xl text-xs font-bold transition flex items-center gap-2 cursor-pointer shrink-0 ${
-            activeDiagnosticTab === 'discovery-ratio'
-              ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/20'
-              : 'bg-slate-900 text-slate-400 hover:bg-slate-800 hover:text-slate-200 border border-slate-800'
-          }`}
-        >
-          <TrendingUp className="w-3.5 h-3.5 text-emerald-400" />
-          <span>Files vs Media Ratio</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveDiagnosticTab('folder-inspector')}
-          className={`px-3.5 py-2 rounded-xl text-xs font-bold transition flex items-center gap-2 cursor-pointer shrink-0 ${
-            activeDiagnosticTab === 'folder-inspector'
-              ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/20'
-              : 'bg-slate-900 text-slate-400 hover:bg-slate-800 hover:text-slate-200 border border-slate-800'
-          }`}
-        >
-          <Eye className="w-3.5 h-3.5 text-pink-400" />
-          <span>Folder Inspector</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveDiagnosticTab('info')}
-          className={`px-3.5 py-2 rounded-xl text-xs font-bold transition flex items-center gap-2 cursor-pointer shrink-0 ${
-            activeDiagnosticTab === 'info'
-              ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/20'
-              : 'bg-slate-900 text-slate-400 hover:bg-slate-800 hover:text-slate-200 border border-slate-800'
-          }`}
-        >
-          <Info className="w-3.5 h-3.5 text-blue-400" />
-          <span>System Environment</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveDiagnosticTab('integrity-check')}
-          className={`px-3.5 py-2 rounded-xl text-xs font-bold transition flex items-center gap-2 cursor-pointer shrink-0 ${
-            activeDiagnosticTab === 'integrity-check'
-              ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/20'
-              : 'bg-slate-900 text-slate-400 hover:bg-slate-800 hover:text-slate-200 border border-slate-800'
-          }`}
-        >
-          <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
-          <span>Integrity Check</span>
-        </button>
-      </div>
+      <ConsoleDiagnosticTabBar
+        activeDiagnosticTab={activeDiagnosticTab}
+        onSelectTab={setActiveDiagnosticTab}
+        totalScannedCounter={totalScannedCounter}
+        scannerLogsLength={scannerLogs.length}
+        totalFfmpegErrorsCount={totalFfmpegErrorsCount}
+        ffmpegLogsLength={ffmpegLogs.length}
+        pathAnalysisCount={pathAnalysisRecords.length}
+        scanDebugCount={scanDebugRecords.length}
+      />
 
       {/* TAB CONTENT 1: REAL-TIME SCANNER LOGS */}
       {activeDiagnosticTab === 'scanner-logs' && (
@@ -1007,163 +741,24 @@ export const ConsoleTab: React.FC<ConsoleTabProps> = ({
         <ScanPerformanceDashboard onTriggerSync={onTriggerSync} />
       )}
 
-      {/* TAB CONTENT 3: D3 TREE VISUALIZER */}
-      {activeDiagnosticTab === 'tree' && (
-        <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-5 shadow-xl space-y-4">
-          <div className="flex items-center justify-between pb-3 border-b border-slate-800">
-            <div>
-              <h4 className="text-sm font-bold text-white">Hierarchical Directory Tree</h4>
-              <p className="text-xs text-slate-400">Interactive D3 node layout of traversed Samba structure</p>
-            </div>
-          </div>
-          <Suspense fallback={<div className="p-8 text-center text-xs text-slate-400">Loading tree visualizer...</div>}>
-            <D3SambaTreeVisualizer data={treeData} scannedCount={totalScannedCounter} isActive={!isScannerPaused} />
-          </Suspense>
-        </div>
-      )}
-
-      {/* TAB CONTENT 4: PATH ANALYSIS */}
-      {activeDiagnosticTab === 'analysis' && (
-        <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-5 shadow-xl space-y-4">
-          <div className="flex items-center justify-between pb-3 border-b border-slate-800">
-            <div>
-              <h4 className="text-sm font-bold text-white">Path Resolution &amp; Traversability Records</h4>
-              <p className="text-xs text-slate-400">Bridge audit history of UNC, POSIX, and local mount mappings</p>
-            </div>
-            <button
-              type="button"
-              onClick={() => clearPathAnalysisHistory()}
-              className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-400 text-xs rounded-xl transition"
-            >
-              Clear Analysis
-            </button>
-          </div>
-
-          <div className="space-y-2">
-            {pathAnalysisRecords.length === 0 ? (
-              <div className="p-8 text-center text-slate-500 font-mono text-xs">No analysis records yet.</div>
-            ) : (
-              pathAnalysisRecords.map((rec) => (
-                <div key={rec.id} className="p-3 bg-slate-950 rounded-xl border border-slate-800 font-mono text-xs space-y-1">
-                  <div className="flex items-center justify-between">
-                    <span className="font-bold text-indigo-400">{rec.rawInput}</span>
-                    <span className={`text-[10px] px-2 py-0.5 rounded ${rec.exists ? 'bg-emerald-950 text-emerald-300' : 'bg-rose-950 text-rose-300'}`}>
-                      {rec.exists ? 'EXISTS' : 'NOT FOUND'}
-                    </span>
-                  </div>
-                  <div className="text-[11px] text-slate-400 flex items-center gap-2">
-                    <span>Resolved:</span>
-                    <code className="text-slate-200">{rec.resolvedPath}</code>
-                  </div>
-                  {(rec.errorCode || rec.message) && (
-                    <p className="text-rose-400 text-[10px]">{rec.errorCode ? `[${rec.errorCode}] ` : ''}{rec.message}</p>
-                  )}
-                </div>
-              ))
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* TAB CONTENT 5: SCAN DEBUG HISTORY */}
-      {activeDiagnosticTab === 'scan-debug' && (
-        <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-5 shadow-xl space-y-4">
-          <div className="flex items-center justify-between pb-3 border-b border-slate-800">
-            <div>
-              <h4 className="text-sm font-bold text-white">Discovered Paths Audit Log</h4>
-              <p className="text-xs text-slate-400">Low-level record stream captured during fast and deep walks</p>
-            </div>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setScanDebugSourceFilter('all')}
-                className={`px-2.5 py-1 rounded text-xs ${scanDebugSourceFilter === 'all' ? 'bg-indigo-600 text-white' : 'bg-slate-800 text-slate-300'}`}
-              >
-                All
-              </button>
-              <button
-                type="button"
-                onClick={() => setScanDebugSourceFilter('performFastScan')}
-                className={`px-2.5 py-1 rounded text-xs ${scanDebugSourceFilter === 'performFastScan' ? 'bg-indigo-600 text-white' : 'bg-slate-800 text-slate-300'}`}
-              >
-                Fast Scan
-              </button>
-              <button
-                type="button"
-                onClick={() => clearScanDebugHistory()}
-                className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-slate-400 text-xs rounded transition"
-              >
-                Clear
-              </button>
-            </div>
-          </div>
-
-          <div className="max-h-[350px] overflow-y-auto space-y-1.5">
-            {scanDebugRecords.length === 0 ? (
-              <div className="p-8 text-center text-slate-500 font-mono text-xs">No scan debug records.</div>
-            ) : (
-              scanDebugRecords
-                .filter((r) => scanDebugSourceFilter === 'all' || r.source === scanDebugSourceFilter)
-                .map((r) => (
-                  <div key={r.id} className="p-2 bg-slate-950 rounded-lg border border-slate-800/80 font-mono text-[11px] flex items-center justify-between text-slate-300">
-                    <span className="truncate max-w-xl">{r.sanitizedRelativePath || r.rawPath}</span>
-                    <span className="text-[10px] text-slate-500">{new Date(r.timestamp).toLocaleTimeString()}</span>
-                  </div>
-                ))
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* TAB CONTENT 5.5: SCAN ERRORS CHART */}
-      {activeDiagnosticTab === 'scan-errors-chart' && (
-        <Suspense fallback={<div className="p-8 text-center text-xs text-slate-400">Loading scan errors chart...</div>}>
-          <ScanErrorsChart scannerLogs={scannerLogs} />
-        </Suspense>
-      )}
-
-      {/* TAB CONTENT 5.6: FILES SCANNED VS NEW MEDIA DISCOVERED RATIO CHART */}
-      {activeDiagnosticTab === 'discovery-ratio' && (
-        <Suspense fallback={<div className="p-8 text-center text-xs text-slate-400">Loading discovery ratio chart...</div>}>
-          <ScanDiscoveryRatioChart onTriggerSync={onTriggerSync} sambaConfig={sambaConfig} />
-        </Suspense>
-      )}
-
-      {/* TAB CONTENT 6: FOLDER INSPECTOR */}
-      {activeDiagnosticTab === 'folder-inspector' && (
-        <PathInspectorView records={scanDebugRecords} onTriggerSync={onTriggerSync} />
-      )}
-
-      {/* TAB CONTENT 6.5: PATH INTEGRITY DIAGNOSTIC */}
-      {activeDiagnosticTab === 'integrity-check' && (
-        <PathIntegrityDiagnosticPanel />
-      )}
-
-      {/* TAB CONTENT 7: SYSTEM ENVIRONMENT */}
-      {activeDiagnosticTab === 'info' && (
-        <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-5 shadow-xl space-y-4">
-          <h4 className="text-sm font-bold text-white">System &amp; Samba Environment Status</h4>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs font-mono">
-            <div className="p-3 bg-slate-950 rounded-xl border border-slate-800 space-y-1.5">
-              <span className="text-slate-400 font-bold block">Current Samba Path Config:</span>
-              <p className="text-cyan-300 break-all">{actualUserPath}</p>
-              <span className="text-slate-500 text-[10px]">Server: {sambaConfig?.server || 'Not configured'}</span>
-            </div>
-
-            <div className="p-3 bg-slate-950 rounded-xl border border-slate-800 space-y-1.5">
-              <span className="text-slate-400 font-bold block">macOS Full Disk Access (TCC):</span>
-              <p className="text-emerald-400">Protection active. Requires FDA in System Settings.</p>
-              <button
-                type="button"
-                onClick={() => setIsHelpModalOpen(true)}
-                className="text-indigo-400 hover:text-indigo-300 underline text-[11px] cursor-pointer"
-              >
-                View Setup Guide
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* SECONDARY DIAGNOSTIC TABS */}
+      <ConsoleDiagnosticPanels
+        activeDiagnosticTab={activeDiagnosticTab}
+        treeData={treeData}
+        totalScannedCounter={totalScannedCounter}
+        isScannerPaused={isScannerPaused}
+        pathAnalysisRecords={pathAnalysisRecords}
+        onClearPathAnalysis={() => clearPathAnalysisHistory()}
+        scanDebugRecords={scanDebugRecords}
+        scanDebugSourceFilter={scanDebugSourceFilter}
+        onChangeScanDebugSourceFilter={setScanDebugSourceFilter}
+        onClearScanDebug={() => clearScanDebugHistory()}
+        scannerLogs={scannerLogs}
+        onTriggerSync={onTriggerSync}
+        sambaConfig={sambaConfig}
+        actualUserPath={actualUserPath}
+        onOpenHelpModal={() => setIsHelpModalOpen(true)}
+      />
 
       {/* General System Console Feed (Always accessible at bottom) */}
       <ConsoleSystemLogStream

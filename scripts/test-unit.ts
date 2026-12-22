@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import initSqlJs from 'sql.js';
+import { createMediaRepo } from '../src/server/db/mediaRepo';
 import { runPathSanitizerTests } from '../src/utils/pathSanitizer.test';
 import { isReadOnlySql } from '../src/server/db/sqlGuard';
 import { calculateMediaSizeBytes } from '../src/server/db/mediaSize';
@@ -839,6 +841,258 @@ async function main() {
     assert.ok(a >= 0 && a < 150, 'jitter must stay within [0, maxMs)');
     assert.ok(c >= 0 && c < 150, 'jitter must stay within [0, maxMs)');
     assert.equal(computeDeterministicJitterMs('seed', 1, 0), 0);
+  });
+
+  await test('createMediaRepo searchWatchlistInDb filters, sorts, paginates, and uses compound indices', async () => {
+    const SQL = await initSqlJs();
+    const db = new SQL.Database();
+    try {
+      db.run(`
+        CREATE TABLE media_items (
+          id TEXT PRIMARY KEY,
+          media_type TEXT NOT NULL,
+          title TEXT NOT NULL,
+          original_title TEXT,
+          synopsis TEXT NOT NULL,
+          year INTEGER,
+          rating REAL,
+          poster_url TEXT,
+          fanart_url TEXT,
+          genres TEXT,
+          cast TEXT,
+          recommended_folder TEXT,
+          raw_data TEXT,
+          file_size_bytes INTEGER DEFAULT 0,
+          created_at TEXT DEFAULT (datetime('now')),
+          updated_at TEXT DEFAULT (datetime('now')),
+          file_path TEXT
+        );
+        CREATE TABLE series_watch_progress (id TEXT PRIMARY KEY, series_id TEXT NOT NULL);
+        CREATE TABLE thumbnail_metadata_cache (id TEXT PRIMARY KEY, media_path TEXT NOT NULL UNIQUE, title TEXT NOT NULL, last_accessed_at INTEGER NOT NULL);
+        CREATE TABLE watch_history_log (id TEXT PRIMARY KEY, media_id TEXT, series_id TEXT, title TEXT NOT NULL);
+        CREATE TABLE user_watchlist (
+          id TEXT PRIMARY KEY,
+          media_id TEXT NOT NULL UNIQUE,
+          title TEXT NOT NULL,
+          media_type TEXT NOT NULL,
+          year INTEGER,
+          rating REAL,
+          poster_url TEXT,
+          genres TEXT,
+          synopsis TEXT,
+          added_at TEXT DEFAULT (datetime('now'))
+        );
+      `);
+
+      const repo = createMediaRepo({
+        getDatabase: async () => db,
+        persistDbToDisk: () => {},
+        hasDbInstance: () => true,
+      });
+
+      const idxRes = await repo.ensureMediaLibraryIndexes();
+      assert.equal(idxRes.success, true);
+      assert.ok(idxRes.watchlistIndexes.includes('idx_watchlist_type_added_at'));
+      assert.ok(idxRes.watchlistIndexes.includes('idx_watchlist_type_year_title'));
+      assert.ok(idxRes.watchlistIndexes.includes('idx_watchlist_type_rating_title'));
+
+      await repo.toggleWatchlistInDb({
+        mediaId: 'wl-1',
+        title: 'Beta Odyssey',
+        mediaType: 'movie',
+        year: 2020,
+        rating: 7.4,
+        genres: ['Drama'],
+        synopsis: 'Quiet drama film',
+      });
+      await repo.toggleWatchlistInDb({
+        mediaId: 'wl-2',
+        title: 'Alpha Horizon',
+        mediaType: 'movie',
+        year: 2024,
+        rating: 9.2,
+        genres: ['Sci-Fi'],
+        synopsis: 'Epic space mission',
+      });
+      await repo.toggleWatchlistInDb({
+        mediaId: 'wl-3',
+        title: 'Gamma Signal',
+        mediaType: 'series',
+        year: 2024,
+        rating: 8.6,
+        genres: ['Mystery'],
+        synopsis: 'Serialized thriller',
+      });
+
+      const topRatedMovies = await repo.searchWatchlistInDb({
+        mediaType: 'movie',
+        minRating: 8.0,
+        sort: 'rating-desc',
+      });
+      assert.deepEqual(
+        topRatedMovies.map((w) => w.media_id),
+        ['wl-2']
+      );
+
+      const alphaMovies = await repo.searchWatchlistInDb({
+        mediaType: 'movie',
+        sort: 'title-asc',
+      });
+      assert.deepEqual(
+        alphaMovies.map((w) => w.media_id),
+        ['wl-2', 'wl-1']
+      );
+
+      const year2024 = await repo.searchWatchlistInDb({
+        year: 2024,
+        sort: 'rating-desc',
+      });
+      assert.deepEqual(
+        year2024.map((w) => w.media_id),
+        ['wl-2', 'wl-3']
+      );
+
+      const genreMatches = await repo.searchWatchlistInDb({
+        search: 'Sci-Fi',
+      });
+      assert.deepEqual(
+        genreMatches.map((w) => w.media_id),
+        ['wl-2']
+      );
+
+      const paged = await repo.searchWatchlistInDb({
+        sort: 'rating-desc',
+        limit: 1,
+        offset: 1,
+      });
+      assert.deepEqual(
+        paged.map((w) => w.media_id),
+        ['wl-3']
+      );
+
+      const fallbackSorted = await repo.searchWatchlistInDb({ sort: 'not-a-valid-sort' });
+      assert.equal(fallbackSorted.length, 3);
+
+      const explainPlan = (sql: string) => {
+        const res = db.exec(`EXPLAIN QUERY PLAN ${sql}`);
+        return JSON.stringify(res[0]?.values || []);
+      };
+
+      assert.ok(
+        explainPlan("SELECT id, title FROM user_watchlist WHERE media_type = 'movie' ORDER BY added_at DESC").includes(
+          'idx_watchlist_type_added_at'
+        )
+      );
+      assert.ok(
+        explainPlan(
+          "SELECT id, title FROM user_watchlist WHERE media_type = 'movie' AND year = 2024 ORDER BY title COLLATE NOCASE"
+        ).includes('idx_watchlist_type_year_title')
+      );
+      assert.ok(
+        explainPlan(
+          "SELECT id, title FROM user_watchlist WHERE media_type = 'movie' ORDER BY rating DESC, title COLLATE NOCASE"
+        ).includes('idx_watchlist_type_rating_title')
+      );
+    } finally {
+      db.close();
+    }
+  });
+
+  await test('localDbFallback handles /api/db/watchlist filter, sort, and pagination queries offline', async () => {
+    const store = new Map<string, string>();
+    const mockStorage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        store.set(k, String(v));
+      },
+      removeItem: (k: string) => {
+        store.delete(k);
+      },
+    };
+    const g = globalThis as { window?: unknown; localStorage?: unknown };
+    const prevWindow = g.window;
+    const prevLocalStorage = g.localStorage;
+    g.window = { localStorage: mockStorage };
+    g.localStorage = mockStorage;
+    clearOfflineCacheActive();
+
+    try {
+      localDbFallback.syncWatchlistFromApi([
+        {
+          id: 'w1',
+          media_id: 'm-beta',
+          title: 'Beta Movie',
+          media_type: 'movie',
+          year: 2019,
+          rating: 7.2,
+          genres: 'Drama',
+          synopsis: 'Quiet drama',
+          added_at: '2026-01-01T10:00:00Z',
+        },
+        {
+          id: 'w2',
+          media_id: 'm-alpha',
+          title: 'Alpha Movie',
+          media_type: 'movie',
+          year: 2024,
+          rating: 9.1,
+          genres: 'Sci-Fi',
+          synopsis: 'Deep space adventure',
+          added_at: '2026-01-02T10:00:00Z',
+        },
+        {
+          id: 'w3',
+          media_id: 's-gamma',
+          title: 'Gamma Series',
+          media_type: 'series',
+          year: 2024,
+          rating: 8.6,
+          genres: 'Mystery',
+          synopsis: 'Case file',
+          added_at: '2026-01-03T10:00:00Z',
+        },
+      ]);
+
+      const filteredRes = localDbFallback.handleDbRequestFallback(
+        '/api/db/watchlist?type=movie&minRating=8.0&sort=rating-desc',
+        'GET'
+      );
+      assert.ok(filteredRes);
+      assert.equal(filteredRes.status, 200);
+      const filteredPayload = await filteredRes.json();
+      assert.deepEqual(
+        filteredPayload.watchlist.map((w: any) => w.media_id),
+        ['m-alpha']
+      );
+
+      const alphaRes = localDbFallback.handleDbRequestFallback(
+        '/api/db/watchlist?type=movie&sort=title-asc',
+        'GET'
+      );
+      assert.ok(alphaRes);
+      const alphaPayload = await alphaRes.json();
+      assert.deepEqual(
+        alphaPayload.watchlist.map((w: any) => w.media_id),
+        ['m-alpha', 'm-beta']
+      );
+
+      const searchPagedRes = localDbFallback.handleDbRequestFallback(
+        '/api/db/watchlist?year=2024&sort=rating-desc&limit=1&offset=1',
+        'GET'
+      );
+      assert.ok(searchPagedRes);
+      const searchPagedPayload = await searchPagedRes.json();
+      assert.deepEqual(
+        searchPagedPayload.watchlist.map((w: any) => w.media_id),
+        ['s-gamma']
+      );
+    } finally {
+      clearOfflineCacheActive();
+      if (prevWindow === undefined) delete g.window;
+      else g.window = prevWindow;
+      if (prevLocalStorage === undefined) delete g.localStorage;
+      else g.localStorage = prevLocalStorage;
+    }
   });
 
   console.log(`\nUnit tests summary: ${passed} passed, ${failed} failed\n`);

@@ -2,12 +2,17 @@ import initSqlJs, { Database } from 'sql.js';
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
-import { applyVaultStatePatch, VaultStatePatch } from '../utils/vaultStateDiff';
+import { createVaultStateStore, type PersistentVaultState } from './db/vaultStateStore';
 import { isReadOnlySql } from './db/sqlGuard';
 import { calculateMediaSizeBytes } from './db/mediaSize';
 import { createThumbnailRepo, type ThumbnailDbRecord } from './db/thumbnailRepo';
 import { createCollectionsRepo } from './db/collectionsRepo';
-import { createMediaRepo, type MediaItemDb, type WatchlistItemDb } from './db/mediaRepo';
+import {
+  createMediaRepo,
+  type MediaItemDb,
+  type WatchlistItemDb,
+  type WatchlistQueryOptions,
+} from './db/mediaRepo';
 import {
   createHistoryRepo,
   type WatchProgressDb,
@@ -28,6 +33,7 @@ export type {
   ThumbnailDbRecord,
   MediaItemDb,
   WatchlistItemDb,
+  WatchlistQueryOptions,
   WatchProgressDb,
   WatchHistoryLogDb,
   WatchHistoryDbRecord,
@@ -35,6 +41,7 @@ export type {
   BrokenPathRecord,
   OrphanedMetadataRecord,
   VaultIntegrityReport,
+  PersistentVaultState,
 };
 
 let dbInstance: Database | null = null;
@@ -428,6 +435,7 @@ export const {
   searchMediaInDb,
   getRecentlyAddedMediaFromDb,
   getAllWatchlistFromDb,
+  searchWatchlistInDb,
   toggleWatchlistInDb,
   removeWatchlistInDb,
   saveMediaToDb,
@@ -490,13 +498,22 @@ export async function getDbStats(): Promise<{
     fileSize = stats.size;
   }
 
-  const mediaCountRes = db.exec(`SELECT COUNT(*) FROM media_items`);
-  const seriesTrackedRes = db.exec(`SELECT COUNT(*) FROM series_watch_progress`);
-  const historyCountRes = db.exec(`SELECT COUNT(*) FROM watch_history_log`);
+  const countTable = (table: string): number => {
+    const stmt = db.prepare(`SELECT COUNT(*) AS count FROM ${table}`);
+    try {
+      if (stmt.step()) {
+        const row = stmt.getAsObject() as { count?: unknown };
+        return Number(row.count ?? 0) || 0;
+      }
+      return 0;
+    } finally {
+      stmt.free();
+    }
+  };
 
-  const mediaCount = mediaCountRes.length > 0 && mediaCountRes[0].values[0] ? (mediaCountRes[0].values[0][0] as number) : 0;
-  const seriesTracked = seriesTrackedRes.length > 0 && seriesTrackedRes[0].values[0] ? (seriesTrackedRes[0].values[0][0] as number) : 0;
-  const historyCount = historyCountRes.length > 0 && historyCountRes[0].values[0] ? (historyCountRes[0].values[0][0] as number) : 0;
+  const mediaCount = countTable('media_items');
+  const seriesTracked = countTable('series_watch_progress');
+  const historyCount = countTable('watch_history_log');
 
   return {
     dbFilePath: DB_PATH,
@@ -613,377 +630,24 @@ export async function saveMediaPlaybackSettings(mediaId: string, subtitleOffsetM
   persistDbToDisk();
 }
 
-// PERSISTENT VAULT STATE STORAGE (Persists across app re-installs, update extraction, and deletions)
-export interface PersistentVaultState {
-  version: number;
-  lastSavedAt: string;
-  sambaTree?: any[];
-  mediaLibrary?: any[];
-  customCollections?: any[];
-  removedMediaIds?: string[];
-  syncLogs?: any[];
-  sambaConfig?: any;
-  classifierSettings?: any;
-  mediaExtensionConfig?: any;
-  transcodeConfig?: any;
-  mediaLibrarySummary?: {
-    totalItems: number;
-    syncedSeriesCount: number;
-  };
-  customData?: Record<string, any>;
-}
+// PERSISTENT VAULT STATE STORAGE extracted to ./db/vaultStateStore.ts
+const vaultStateStore = createVaultStateStore({
+  dataDir: DATA_DIR,
+  dbPath: DB_PATH,
+  vaultStateFile: VAULT_STATE_FILE,
+  getDatabase,
+  persistDbToDisk,
+  persistDbToDiskSync,
+});
 
-export function getPersistentStorageInfo() {
-  const homeDir = os.homedir();
-  const existsDb = fs.existsSync(DB_PATH);
-  const existsState = fs.existsSync(VAULT_STATE_FILE);
-  let dbSizeBytes = 0;
-  let stateSizeBytes = 0;
-  let stateModifiedAt: string | null = null;
-
-  try {
-    if (existsDb) {
-      dbSizeBytes = fs.statSync(DB_PATH).size;
-    }
-    if (existsState) {
-      const st = fs.statSync(VAULT_STATE_FILE);
-      stateSizeBytes = st.size;
-      stateModifiedAt = st.mtime.toISOString();
-    }
-  } catch (err) {
-    console.warn('[Storage] Failed reading DB or vault state file stats:', err);
-  }
-
-  return {
-    dataDir: DATA_DIR,
-    dbPath: DB_PATH,
-    stateFilePath: VAULT_STATE_FILE,
-    isPermanentHomeLocation: DATA_DIR.startsWith(homeDir),
-    dbExists: existsDb,
-    stateFileExists: existsState,
-    dbSizeBytes,
-    stateSizeBytes,
-    lastSavedAt: stateModifiedAt,
-  };
-}
-
-let cachedVaultState: PersistentVaultState | null | undefined = undefined;
-let vaultStatePersistTimer: NodeJS.Timeout | null = null;
-let pendingVaultState: PersistentVaultState | null = null;
-let isWritingVaultState = false;
-let rerunVaultStateWrite = false;
-
-async function writeVaultStateAsync(snapshot: PersistentVaultState): Promise<void> {
-  if (isWritingVaultState) {
-    rerunVaultStateWrite = true;
-    return;
-  }
-  isWritingVaultState = true;
-  try {
-    await fs.promises.mkdir(DATA_DIR, { recursive: true });
-    const tempPath = `${VAULT_STATE_FILE}.tmp`;
-    await fs.promises.writeFile(tempPath, JSON.stringify(snapshot), 'utf-8');
-    await fs.promises.rename(tempPath, VAULT_STATE_FILE);
-  } catch (e) {
-    console.error('[SambaVault Storage] Failed saving vault_state.json to disk:', e);
-  } finally {
-    isWritingVaultState = false;
-    if (rerunVaultStateWrite && pendingVaultState) {
-      rerunVaultStateWrite = false;
-      void writeVaultStateAsync(pendingVaultState);
-    }
-  }
-}
-
-export function getVaultStateFromDisk(): PersistentVaultState | null {
-  if (cachedVaultState !== undefined) {
-    return cachedVaultState;
-  }
-  try {
-    if (fs.existsSync(VAULT_STATE_FILE)) {
-      const raw = fs.readFileSync(VAULT_STATE_FILE, 'utf-8');
-      const parsed = JSON.parse(raw);
-      cachedVaultState = parsed;
-      return parsed;
-    }
-  } catch (e) {
-    console.error('[SambaVault Storage] Error reading vault_state.json:', e);
-  }
-  cachedVaultState = null;
-  return null;
-}
-
-export function saveVaultStateToDiskSync(
-  state: Partial<PersistentVaultState> | VaultStatePatch
-): PersistentVaultState {
-  const existing = getVaultStateFromDisk() || {
-    version: 1,
-    lastSavedAt: new Date().toISOString(),
-  };
-
-  const merged = applyVaultStatePatch<PersistentVaultState>(existing, state);
-  const updated: PersistentVaultState = {
-    ...merged,
-    version: 1,
-    lastSavedAt: new Date().toISOString(),
-  };
-
-  cachedVaultState = updated;
-  pendingVaultState = updated;
-  if (vaultStatePersistTimer) {
-    clearTimeout(vaultStatePersistTimer);
-    vaultStatePersistTimer = null;
-  }
-
-  try {
-    if (!fs.existsSync(DATA_DIR)) {
-      fs.mkdirSync(DATA_DIR, { recursive: true });
-    }
-    const tempPath = `${VAULT_STATE_FILE}.tmp`;
-    fs.writeFileSync(tempPath, JSON.stringify(pendingVaultState), 'utf-8');
-    fs.renameSync(tempPath, VAULT_STATE_FILE);
-  } catch (e) {
-    console.error('[SambaVault Storage] Failed saving vault_state.json synchronously to disk:', e);
-  }
-
-  return updated;
-}
-
-export function saveVaultStateToDisk(
-  state: Partial<PersistentVaultState> | VaultStatePatch
-): PersistentVaultState {
-  const existing = getVaultStateFromDisk() || {
-    version: 1,
-    lastSavedAt: new Date().toISOString(),
-  };
-
-  const merged = applyVaultStatePatch<PersistentVaultState>(existing, state);
-  const updated: PersistentVaultState = {
-    ...merged,
-    version: 1,
-    lastSavedAt: new Date().toISOString(),
-  };
-
-  cachedVaultState = updated;
-  pendingVaultState = updated;
-
-  if (vaultStatePersistTimer) clearTimeout(vaultStatePersistTimer);
-  vaultStatePersistTimer = setTimeout(() => {
-    vaultStatePersistTimer = null;
-    if (pendingVaultState) {
-      void writeVaultStateAsync(pendingVaultState);
-    }
-  }, 150);
-
-  return updated;
-}
-
-export function flushPendingVaultWritesSync(): void {
-  persistDbToDiskSync();
-  if (vaultStatePersistTimer) {
-    clearTimeout(vaultStatePersistTimer);
-    vaultStatePersistTimer = null;
-  }
-  if (pendingVaultState) {
-    try {
-      if (!fs.existsSync(DATA_DIR)) {
-        fs.mkdirSync(DATA_DIR, { recursive: true });
-      }
-      const tempPath = `${VAULT_STATE_FILE}.tmp`;
-      fs.writeFileSync(tempPath, JSON.stringify(pendingVaultState), 'utf-8');
-      fs.renameSync(tempPath, VAULT_STATE_FILE);
-    } catch (e) {
-      console.error('[SambaVault Storage] Failed flushing pending vault_state.json on exit:', e);
-    }
-  }
-}
-
-export async function globalSanitizeVaultPaths(): Promise<{
-  success: boolean;
-  fixedCount: number;
-  details: {
-    thumbnailCacheFixed: number;
-    mediaItemsFixed: number;
-    watchHistoryFixed: number;
-    watchlistFixed: number;
-    vaultStateTreeFixed: boolean;
-  };
-  message: string;
-}> {
-  const db = await getDatabase();
-  let fixedCount = 0;
-  let thumbnailCacheFixed = 0;
-  let mediaItemsFixed = 0;
-  let watchHistoryFixed = 0;
-  let watchlistFixed = 0;
-
-  const clean = (p: string | null | undefined): [string | null, boolean] => {
-    if (!p || typeof p !== 'string') return [p || null, false];
-    let s = p.replace(/%20/g, ' ');
-    s = s.replace(/([^:]\/)\/+/g, '$1');
-    const changed = s !== p;
-    return [s, changed];
-  };
-
-  // 1. thumbnail_metadata_cache
-  try {
-    const res = db.exec(`SELECT id, media_path, thumbnail_url, fanart_url FROM thumbnail_metadata_cache`);
-    if (res.length > 0 && res[0].values) {
-      for (const row of res[0].values) {
-        const id = row[0] as string;
-        const mediaPath = row[1] as string;
-        const thumbUrl = row[2] as string;
-        const fanartUrl = row[3] as string;
-
-        const [newPath, pChanged] = clean(mediaPath);
-        const [newThumb, tChanged] = clean(thumbUrl);
-        const [newFanart, fChanged] = clean(fanartUrl);
-
-        if (pChanged || tChanged || fChanged) {
-          db.run(
-            `UPDATE thumbnail_metadata_cache SET media_path = ?, thumbnail_url = ?, fanart_url = ? WHERE id = ?`,
-            [newPath, newThumb, newFanart, id]
-          );
-          thumbnailCacheFixed++;
-          fixedCount++;
-        }
-      }
-    }
-  } catch (e) {
-    console.error('Error sanitizing thumbnail_metadata_cache:', e);
-  }
-
-  // 2. media_items
-  try {
-    const res = db.exec(`SELECT id, recommended_folder, poster_url, fanart_url FROM media_items`);
-    if (res.length > 0 && res[0].values) {
-      for (const row of res[0].values) {
-        const id = row[0] as string;
-        const recFolder = row[1] as string;
-        const poster = row[2] as string;
-        const fanart = row[3] as string;
-
-        const [newRec, rChanged] = clean(recFolder);
-        const [newPoster, pChanged] = clean(poster);
-        const [newFanart, fChanged] = clean(fanart);
-
-        if (rChanged || pChanged || fChanged) {
-          db.run(
-            `UPDATE media_items SET recommended_folder = ?, poster_url = ?, fanart_url = ? WHERE id = ?`,
-            [newRec, newPoster, newFanart, id]
-          );
-          mediaItemsFixed++;
-          fixedCount++;
-        }
-      }
-    }
-  } catch (e) {
-    console.error('Error sanitizing media_items:', e);
-  }
-
-  // 3. watch_history_log
-  try {
-    const res = db.exec(`SELECT id, poster_url FROM watch_history_log`);
-    if (res.length > 0 && res[0].values) {
-      for (const row of res[0].values) {
-        const id = row[0] as string;
-        const poster = row[1] as string;
-        const [newPoster, changed] = clean(poster);
-        if (changed) {
-          db.run(`UPDATE watch_history_log SET poster_url = ? WHERE id = ?`, [newPoster, id]);
-          watchHistoryFixed++;
-          fixedCount++;
-        }
-      }
-    }
-  } catch (e) {
-    console.error('Error sanitizing watch_history_log:', e);
-  }
-
-  // 4. user_watchlist
-  try {
-    const res = db.exec(`SELECT id, poster_url FROM user_watchlist`);
-    if (res.length > 0 && res[0].values) {
-      for (const row of res[0].values) {
-        const id = row[0] as string;
-        const poster = row[1] as string;
-        const [newPoster, changed] = clean(poster);
-        if (changed) {
-          db.run(`UPDATE user_watchlist SET poster_url = ? WHERE id = ?`, [newPoster, id]);
-          watchlistFixed++;
-          fixedCount++;
-        }
-      }
-    }
-  } catch (e) {
-    console.error('Error sanitizing user_watchlist:', e);
-  }
-
-  persistDbToDisk();
-
-  // 5. vault_state.json (sambaTree)
-  let vaultStateTreeFixed = false;
-  try {
-    const vaultState = getVaultStateFromDisk();
-    if (vaultState && vaultState.sambaTree && Array.isArray(vaultState.sambaTree)) {
-      const sanitizeNode = (node: any): boolean => {
-        let nodeChanged = false;
-        if (node.path) {
-          const [newP, c] = clean(node.path);
-          if (c) { node.path = newP; nodeChanged = true; }
-        }
-        if (node.name) {
-          const [newN, c] = clean(node.name);
-          if (c) { node.name = newN; nodeChanged = true; }
-        }
-        if (node.url) {
-          const [newU, c] = clean(node.url);
-          if (c) { node.url = newU; nodeChanged = true; }
-        }
-        if (node.recommendedFolder) {
-          const [newR, c] = clean(node.recommendedFolder);
-          if (c) { node.recommendedFolder = newR; nodeChanged = true; }
-        }
-        if (node.children && Array.isArray(node.children)) {
-          for (const child of node.children) {
-            if (sanitizeNode(child)) {
-              nodeChanged = true;
-            }
-          }
-        }
-        return nodeChanged;
-      };
-
-      let treeChanged = false;
-      for (const topNode of vaultState.sambaTree) {
-        if (sanitizeNode(topNode)) {
-          treeChanged = true;
-        }
-      }
-
-      if (treeChanged) {
-        saveVaultStateToDisk(vaultState);
-        vaultStateTreeFixed = true;
-        fixedCount++;
-      }
-    }
-  } catch (e) {
-    console.error('Error sanitizing vault_state.json sambaTree:', e);
-  }
-
-  return {
-    success: true,
-    fixedCount,
-    details: {
-      thumbnailCacheFixed,
-      mediaItemsFixed,
-      watchHistoryFixed,
-      watchlistFixed,
-      vaultStateTreeFixed,
-    },
-    message: `Global Path Sanitizer successfully swept SQLite database and vault state, fixing ${fixedCount} path entries.`,
-  };
-}
+export const {
+  getPersistentStorageInfo,
+  getVaultStateFromDisk,
+  saveVaultStateToDiskSync,
+  saveVaultStateToDisk,
+  flushPendingVaultWritesSync,
+  globalSanitizeVaultPaths,
+} = vaultStateStore;
 
 export async function hardResetAndDeleteDatabaseFiles(): Promise<{
   success: boolean;
@@ -1039,12 +703,7 @@ export async function hardResetAndDeleteDatabaseFiles(): Promise<{
 
   mediaRepo.resetMediaIndexCache();
   lastPlaybackSettingsCache.clear();
-  cachedVaultState = null;
-  pendingVaultState = null;
-  if (vaultStatePersistTimer) {
-    clearTimeout(vaultStatePersistTimer);
-    vaultStatePersistTimer = null;
-  }
+  vaultStateStore.resetVaultStateCache();
 
   const filesToRemove = [
     DB_PATH,

@@ -1,4 +1,5 @@
 import path from 'path';
+import type { Database, SqlValue } from 'sql.js';
 import type { DbContext } from './thumbnailRepo';
 import { generateId } from '../../utils/idGenerator';
 import { calculateMediaSizeBytes } from './mediaSize';
@@ -36,6 +37,28 @@ export interface WatchlistItemDb {
   added_at: string;
 }
 
+export type WatchlistSearchSortOption =
+  | 'added_at'
+  | 'recently-added'
+  | 'year-desc'
+  | 'year-asc'
+  | 'rating-desc'
+  | 'rating-asc'
+  | 'title-asc'
+  | 'title-desc';
+
+export interface WatchlistQueryOptions {
+  mediaType?: string;
+  search?: string;
+  year?: number;
+  yearMin?: number;
+  yearMax?: number;
+  minRating?: number;
+  sort?: WatchlistSearchSortOption | string;
+  limit?: number;
+  offset?: number;
+}
+
 const REQUIRED_MEDIA_INDEXES = [
   'idx_media_items_title',
   'idx_media_items_type',
@@ -70,6 +93,22 @@ export interface MediaRepoContext extends DbContext {
   hasDbInstance?: () => boolean;
 }
 
+function queryRows<T>(db: Database, sql: string, params: SqlValue[] = []): T[] {
+  const stmt = db.prepare(sql);
+  try {
+    if (params.length > 0) {
+      stmt.bind(params);
+    }
+    const items: T[] = [];
+    while (stmt.step()) {
+      items.push(stmt.getAsObject() as unknown as T);
+    }
+    return items;
+  } finally {
+    stmt.free();
+  }
+}
+
 export function createMediaRepo(ctx: MediaRepoContext) {
   const { getDatabase, persistDbToDisk, hasDbInstance } = ctx;
   let cachedMediaIndexes: string[] | null = null;
@@ -80,60 +119,33 @@ export function createMediaRepo(ctx: MediaRepoContext) {
 
   async function getAllMediaFromDb(): Promise<MediaItemDb[]> {
     const db = await getDatabase();
-    const res = db.exec(`SELECT * FROM media_items ORDER BY updated_at DESC`);
-    if (res.length === 0) return [];
-    const columns = res[0].columns;
-    return res[0].values.map((row) => {
-      const item: any = {};
-      columns.forEach((col, idx) => {
-        item[col] = row[idx];
-      });
-      return item as MediaItemDb;
-    });
+    return queryRows<MediaItemDb>(db, `SELECT * FROM media_items ORDER BY updated_at DESC`);
   }
 
   async function getMoviesFromDb(): Promise<MediaItemDb[]> {
     const db = await getDatabase();
-    const res = db.exec(`SELECT * FROM media_items WHERE media_type = 'movie' ORDER BY updated_at DESC`);
-    if (res.length === 0) return [];
-    const columns = res[0].columns;
-    return res[0].values.map((row) => {
-      const item: any = {};
-      columns.forEach((col, idx) => {
-        item[col] = row[idx];
-      });
-      return item as MediaItemDb;
-    });
+    return queryRows<MediaItemDb>(
+      db,
+      `SELECT * FROM media_items WHERE media_type = ? ORDER BY updated_at DESC`,
+      ['movie']
+    );
   }
 
   async function getSeriesFromDb(): Promise<MediaItemDb[]> {
     const db = await getDatabase();
-    const res = db.exec(`SELECT * FROM media_items WHERE media_type = 'series' ORDER BY updated_at DESC`);
-    if (res.length === 0) return [];
-    const columns = res[0].columns;
-    return res[0].values.map((row) => {
-      const item: any = {};
-      columns.forEach((col, idx) => {
-        item[col] = row[idx];
-      });
-      return item as MediaItemDb;
-    });
+    return queryRows<MediaItemDb>(
+      db,
+      `SELECT * FROM media_items WHERE media_type = ? ORDER BY updated_at DESC`,
+      ['series']
+    );
   }
 
   async function getAlbumsFromDb(): Promise<MediaItemDb[]> {
     const db = await getDatabase();
-    const res = db.exec(
+    return queryRows<MediaItemDb>(
+      db,
       `SELECT * FROM media_items WHERE media_type IN ('album', 'music', 'audio') ORDER BY updated_at DESC`
     );
-    if (res.length === 0) return [];
-    const columns = res[0].columns;
-    return res[0].values.map((row) => {
-      const item: any = {};
-      columns.forEach((col, idx) => {
-        item[col] = row[idx];
-      });
-      return item as MediaItemDb;
-    });
   }
 
   async function getMediaByTypeFromDb(type: string): Promise<MediaItemDb[]> {
@@ -150,11 +162,13 @@ export function createMediaRepo(ctx: MediaRepoContext) {
     watchlistIndexes: string[];
   }> {
     const db = await getDatabase();
-    const readTableIndexes = (tableName: 'media_items' | 'user_watchlist') => {
-      const idxRes = db.exec(
-        `SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = '${tableName}' ORDER BY name`
+    const readTableIndexes = (tableName: 'media_items' | 'user_watchlist'): string[] => {
+      const rows = queryRows<{ name?: string }>(
+        db,
+        `SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = ? ORDER BY name`,
+        [tableName]
       );
-      return idxRes.length > 0 ? idxRes[0].values.map((row) => String(row[0] ?? '')).filter(Boolean) : [];
+      return rows.map((row) => String(row.name ?? '')).filter(Boolean);
     };
 
     if (cachedMediaIndexes && (!hasDbInstance || hasDbInstance())) {
@@ -234,7 +248,7 @@ export function createMediaRepo(ctx: MediaRepoContext) {
   }): Promise<MediaItemDb[]> {
     const db = await getDatabase();
     const whereClauses: string[] = [];
-    const params: any[] = [];
+    const params: SqlValue[] = [];
 
     const lowerType = (options.mediaType || '').trim().toLowerCase();
     if (lowerType && lowerType !== 'all' && lowerType !== 'collections') {
@@ -326,18 +340,95 @@ export function createMediaRepo(ctx: MediaRepoContext) {
     }
   }
 
+  function resolveWatchlistOrderBy(sort?: string): string {
+    switch ((sort || '').trim().toLowerCase()) {
+      case 'year-desc':
+        return 'year DESC, title COLLATE NOCASE ASC';
+      case 'year-asc':
+        return 'year ASC, title COLLATE NOCASE ASC';
+      case 'rating-desc':
+        return 'rating DESC, title COLLATE NOCASE ASC';
+      case 'rating-asc':
+        return 'rating ASC, title COLLATE NOCASE ASC';
+      case 'title-asc':
+        return 'title COLLATE NOCASE ASC';
+      case 'title-desc':
+        return 'title COLLATE NOCASE DESC';
+      case 'recently-added':
+      case 'added_at':
+      default:
+        return 'added_at DESC';
+    }
+  }
+
+  async function searchWatchlistInDb(options: WatchlistQueryOptions): Promise<WatchlistItemDb[]> {
+    const db = await getDatabase();
+    const whereClauses: string[] = [];
+    const params: SqlValue[] = [];
+
+    const lowerType = (options.mediaType || '').trim().toLowerCase();
+    if (lowerType && lowerType !== 'all') {
+      if (lowerType === 'movie' || lowerType === 'movies') {
+        whereClauses.push(`media_type = ?`);
+        params.push('movie');
+      } else if (lowerType === 'series' || lowerType === 'tv' || lowerType === 'shows') {
+        whereClauses.push(`media_type = ?`);
+        params.push('series');
+      } else if (lowerType === 'album' || lowerType === 'albums' || lowerType === 'music' || lowerType === 'audio') {
+        whereClauses.push(`media_type IN ('album', 'music', 'audio')`);
+      } else {
+        whereClauses.push(`media_type = ?`);
+        params.push(lowerType);
+      }
+    }
+
+    if (typeof options.year === 'number' && Number.isFinite(options.year)) {
+      whereClauses.push(`year = ?`);
+      params.push(Math.floor(options.year));
+    } else {
+      if (typeof options.yearMin === 'number' && Number.isFinite(options.yearMin)) {
+        whereClauses.push(`year >= ?`);
+        params.push(Math.floor(options.yearMin));
+      }
+      if (typeof options.yearMax === 'number' && Number.isFinite(options.yearMax)) {
+        whereClauses.push(`year <= ?`);
+        params.push(Math.floor(options.yearMax));
+      }
+    }
+
+    if (typeof options.minRating === 'number' && Number.isFinite(options.minRating) && options.minRating > 0) {
+      whereClauses.push(`rating >= ?`);
+      params.push(options.minRating);
+    }
+
+    const trimmedSearch = (options.search || '').trim();
+    if (trimmedSearch) {
+      const likePattern = `%${trimmedSearch}%`;
+      whereClauses.push(`(title LIKE ? COLLATE NOCASE OR synopsis LIKE ? COLLATE NOCASE OR genres LIKE ? COLLATE NOCASE)`);
+      params.push(likePattern, likePattern, likePattern);
+    }
+
+    const whereSql = whereClauses.length > 0 ? `WHERE ${whereClauses.join(' AND ')}` : '';
+    const orderBySql = resolveWatchlistOrderBy(options.sort);
+    const limitVal = options.limit !== undefined ? Math.max(1, Math.min(Number(options.limit) || 100, 5000)) : null;
+    const offsetVal = options.offset !== undefined ? Math.max(0, Number(options.offset) || 0) : null;
+
+    let sql = `SELECT * FROM user_watchlist ${whereSql} ORDER BY ${orderBySql}`;
+    if (limitVal !== null) {
+      sql += ` LIMIT ?`;
+      params.push(limitVal);
+      if (offsetVal !== null) {
+        sql += ` OFFSET ?`;
+        params.push(offsetVal);
+      }
+    }
+
+    return queryRows<WatchlistItemDb>(db, sql, params);
+  }
+
   async function getAllWatchlistFromDb(): Promise<WatchlistItemDb[]> {
     const db = await getDatabase();
-    const res = db.exec(`SELECT * FROM user_watchlist ORDER BY datetime(added_at) DESC`);
-    if (res.length === 0) return [];
-    const columns = res[0].columns;
-    return res[0].values.map((row) => {
-      const item: any = {};
-      columns.forEach((col, idx) => {
-        item[col] = row[idx];
-      });
-      return item as WatchlistItemDb;
-    });
+    return queryRows<WatchlistItemDb>(db, `SELECT * FROM user_watchlist ORDER BY added_at DESC`);
   }
 
   async function toggleWatchlistInDb(item: {
@@ -622,6 +713,7 @@ export function createMediaRepo(ctx: MediaRepoContext) {
     searchMediaInDb,
     getRecentlyAddedMediaFromDb,
     getAllWatchlistFromDb,
+    searchWatchlistInDb,
     toggleWatchlistInDb,
     removeWatchlistInDb,
     saveMediaToDb,

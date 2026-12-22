@@ -1,14 +1,14 @@
 import React, { useEffect, useRef, useState, useMemo, useCallback } from 'react';
-import { buildLocalPosterDataUri } from '../utils/artworkFallback';
-import Hls from 'hls.js';
+import type Hls from 'hls.js';
 import { Play } from 'lucide-react';
 import { logger } from '../utils/loggerService';
-import { hlsPrefetchWorkerService } from '../services/hlsPrefetchWorkerService';
 import { resolveBackendUrl } from '../lib/api';
 import { HlsTopBar } from './player/HlsTopBar';
 import { HlsProbeDetailsPanel } from './player/HlsProbeDetailsPanel';
 import { HlsErrorOverlays } from './player/HlsErrorOverlays';
 import { HlsControlBar } from './player/HlsControlBar';
+import { HlsAudioStage } from './player/HlsAudioStage';
+import { useHlsStreamLifecycle } from './player/useHlsStreamLifecycle';
 
 export interface StreamProbeData {
   format: {
@@ -269,9 +269,6 @@ export const HLSPlayer: React.FC<HLSPlayerProps> = ({
     lastSavedSettingsRef.current = null;
     lastProbedKeyRef.current = null;
     setStreamError(null);
-    return () => {
-      hlsPrefetchWorkerService.cancelPrefetch();
-    };
   }, [mediaId]);
 
   // Safe seek helper: avoids out-of-bounds seeks that crash HTMLMediaElement pipelines
@@ -460,326 +457,30 @@ export const HLSPlayer: React.FC<HLSPlayerProps> = ({
   }, [mediaId, resolvedSourcePath, filePath, activePreset, hwAccel, activeCodec, forceTranscode, retryCount, activeAudioTrack, restartNonce]);
   streamSrcRef.current = streamSrc;
 
-  // 3. Initialize HLS.js or native HLS video playback
-  useEffect(() => {
-    const video = videoRef.current;
-    if (!video || !streamSrc) return;
-
-    setHlsStatus('initializing');
-    setStreamError(null);
-
-    setIsSlowInitializing(false);
-    // Show slow initialization helper if transcode startup takes longer than 6 seconds
-    const slowInitTimer = setTimeout(() => {
-      setIsSlowInitializing(true);
-    }, 6000);
-
-    // Destroy existing instance if preset or params changed
-    if (hlsInstanceRef.current) {
-      hlsInstanceRef.current.destroy();
-      hlsInstanceRef.current = null;
-    }
-
-    let detachNativeListeners: (() => void) | null = null;
-
-    if (Hls.isSupported()) {
-      const hls = new Hls({
-        maxBufferLength: 30,
-        maxMaxBufferLength: 60,
-        enableWorker: true,
-        lowLatencyMode: false,
-        backBufferLength: 60,
-        fragLoadingTimeOut: 30000,
-        manifestLoadingTimeOut: 20000,
-        levelLoadingTimeOut: 20000,
-        fragLoadingMaxRetry: 8,
-        manifestLoadingMaxRetry: 8,
-        fragLoadingMaxRetryTimeout: 10000,
-        maxBufferHole: 0.8,
-        nudgeOffset: 0.2,
-        nudgeMaxRetry: 5,
-        startPosition: 0,
-        xhrSetup: (xhr: XMLHttpRequest) => {
-          try {
-            xhr.setRequestHeader('Priority', 'u=1, i');
-            xhr.setRequestHeader('Request-Priority', 'high');
-            xhr.setRequestHeader('Cache-Control', 'no-cache');
-          } catch {
-            // Silently pass if headers cannot be modified for specific state
-          }
-        },
-      });
-
-      // Bind media first, then load source on MEDIA_ATTACHED
-      hls.attachMedia(video);
-
-      hls.on(Hls.Events.MEDIA_ATTACHED, () => {
-        hls.loadSource(streamSrc);
-      });
-
-      hls.on(Hls.Events.MANIFEST_LOADED, () => {
-        setHlsStatus('streaming');
-      });
-
-      hls.on(Hls.Events.MANIFEST_PARSED, () => {
-        setHlsStatus('streaming');
-        video.play().catch((err) => {
-          console.warn('[HLSPlayer] Autoplay blocked or interrupted on manifest parse:', err);
-          setIsPlaying(false);
-        });
-      });
-
-      hls.on(Hls.Events.LEVEL_LOADED, (_e, data) => {
-        setHlsStatus('streaming');
-        if (data.details && data.details.totalduration) {
-          setDuration(data.details.totalduration);
-        }
-        // Only seek if the target timestamp is already within the loaded/generated duration
-        const totalAvail = data.details?.totalduration || 0;
-        if (initialSeekPendingRef.current !== null && initialSeekPendingRef.current > 0) {
-          const seekTo = initialSeekPendingRef.current;
-          if (totalAvail > 0 && seekTo <= totalAvail) {
-            initialSeekPendingRef.current = null;
-            safeSeek(seekTo);
-          }
-        } else if (lastKnownTimeRef.current > 0 && Math.abs(video.currentTime - lastKnownTimeRef.current) > 2) {
-          if (totalAvail > 0 && lastKnownTimeRef.current <= totalAvail) {
-            safeSeek(lastKnownTimeRef.current);
-          }
-        }
-      });
-
-      hls.on(Hls.Events.FRAG_BUFFERED, (_e, data) => {
-        setHlsStatus('streaming');
-        if (video.buffered.length > 0) {
-          setBufferedEnd(video.buffered.end(video.buffered.length - 1));
-        }
-
-        // Web Worker based dynamic pre-fetch service for high-bitrate content (>3 Mbps):
-        // Dynamically adjusts pre-fetched segment count from 3 up to 8 during high-jitter intervals
-        try {
-          const currentLevel = hls.levels[hls.currentLevel];
-          const levelDetails = currentLevel?.details;
-          const currentBitrate = currentLevel?.bitrate || probeData?.format?.bit_rate || 5000000;
-          const isHighBitrate = currentBitrate >= 3000000 || Boolean(probeData?.video?.height && probeData.video.height >= 1080);
-
-          if (levelDetails && levelDetails.fragments && data && data.frag) {
-            const currentSn = data.frag.sn;
-            const fragIndex = levelDetails.fragments.findIndex((f) => f.sn === currentSn);
-
-            if (fragIndex >= 0) {
-              const dynamicTarget = hlsPrefetchWorkerService.getDynamicPreFetchCount();
-              const upcomingFrags = levelDetails.fragments.slice(fragIndex + 1, fragIndex + 1 + Math.max(8, dynamicTarget));
-              const upcomingUrls = upcomingFrags.map((f) => f.url).filter(Boolean);
-
-              if (upcomingUrls.length > 0 && isHighBitrate) {
-                hlsPrefetchWorkerService.prefetchNextSegments(upcomingUrls, currentBitrate, isHighBitrate);
-              }
-            }
-          }
-        } catch (prefetchErr) {
-          console.warn('[HLSPlayer] Dynamic pre-fetch worker error:', prefetchErr);
-        }
-      });
-
-      hls.on(Hls.Events.ERROR, (_event, data) => {
-        console.warn('[HLS.js Stream Event]:', data);
-        if (data.fatal) {
-          switch (data.type) {
-            case Hls.ErrorTypes.MEDIA_ERROR: {
-              const attempts = mediaRecoveryAttemptsRef.current;
-              mediaRecoveryAttemptsRef.current += 1;
-              if (attempts === 0) {
-                console.warn('[HLS.js] Fatal media error (attempt 1): calling recoverMediaError()...');
-                try {
-                  hls.recoverMediaError();
-                } catch {
-                  handleStreamFailure('Media error recovery failed');
-                }
-              } else if (attempts === 1) {
-                console.warn('[HLS.js] Fatal media error (attempt 2): swapping audio codec and recovering...');
-                try {
-                  hls.swapAudioCodec();
-                  hls.recoverMediaError();
-                } catch {
-                  handleStreamFailure('Swap audio codec recovery failed');
-                }
-              } else {
-                console.warn('[HLS.js] Fatal media error persists after internal recovery. Auto-recovering stream...');
-                mediaRecoveryAttemptsRef.current = 0;
-                handleStreamFailure('Decode error persistent');
-              }
-              break;
-            }
-            case Hls.ErrorTypes.NETWORK_ERROR: {
-              const netRetries = (hls as any).__netRetryCount || 0;
-              if (netRetries < 2) {
-                (hls as any).__netRetryCount = netRetries + 1;
-                console.warn(`[HLS.js] Network error, reloading segments (attempt ${netRetries + 1}/2)...`);
-                try {
-                  hls.startLoad();
-                } catch {
-                  handleStreamFailure('Network error');
-                }
-              } else {
-                console.warn('[HLS.js] Fatal network error persists, auto-restarting FFmpeg stream...');
-                handleStreamFailure('Network error');
-              }
-              break;
-            }
-            default: {
-              const msg = `HLS stream playback error: ${data.details || 'Transcoder stream stalled'}`;
-              setHlsStatus('error');
-              setStreamError(msg);
-              hls.destroy();
-              if (typeof window !== 'undefined') {
-                window.dispatchEvent(
-                  new CustomEvent('sambavault-player-error', {
-                    detail: {
-                      source: 'hls-player',
-                      code: data.details || 'HLS_FATAL_ERROR',
-                      message: msg,
-                      streamUrl: streamSrc,
-                      fatal: true,
-                    },
-                  })
-                );
-              }
-              break;
-            }
-          }
-        }
-      });
-
-      hlsInstanceRef.current = hls;
-    } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
-      // Native Apple Safari / iOS HLS
-      video.src = streamSrc;
-      video.load();
-      const onLoadedMetadata = () => {
-        setHlsStatus('streaming');
-        if (initialSeekPendingRef.current !== null && initialSeekPendingRef.current > 0) {
-          const seekTo = initialSeekPendingRef.current;
-          initialSeekPendingRef.current = null;
-          safeSeek(seekTo);
-        } else if (lastKnownTimeRef.current > 0) {
-          safeSeek(lastKnownTimeRef.current);
-        }
-        video.play().catch((err) => {
-          console.warn('[HLSPlayer] Native HLS autoplay blocked or interrupted:', err);
-          setIsPlaying(false);
-        });
-      };
-      const onCanPlay = () => setHlsStatus('streaming');
-      const onNativeError = () => {
-        const errCode = video.error?.code;
-        if (errCode === 2 || errCode === 3) {
-          handleStreamFailure(`Native HLS error code ${errCode}`);
-        } else {
-          const msg = 'Native browser HLS pipeline could not play stream.';
-          setHlsStatus('error');
-          setStreamError(msg);
-          if (typeof window !== 'undefined') {
-            window.dispatchEvent(
-              new CustomEvent('sambavault-player-error', {
-                detail: {
-                  source: 'hls-native',
-                  code: errCode || 'NATIVE_HLS_ERROR',
-                  message: msg,
-                  streamUrl: streamSrc,
-                  fatal: true,
-                },
-              })
-            );
-          }
-        }
-      };
-
-      video.addEventListener('loadedmetadata', onLoadedMetadata);
-      video.addEventListener('canplay', onCanPlay);
-      video.addEventListener('error', onNativeError);
-      detachNativeListeners = () => {
-        video.removeEventListener('loadedmetadata', onLoadedMetadata);
-        video.removeEventListener('canplay', onCanPlay);
-        video.removeEventListener('error', onNativeError);
-      };
-    } else {
-      const msg = 'HLS streaming is not supported in this browser environment.';
-      setHlsStatus('error');
-      setStreamError(msg);
-      if (typeof window !== 'undefined') {
-        window.dispatchEvent(
-          new CustomEvent('sambavault-player-error', {
-            detail: {
-              source: 'hls-unsupported',
-              code: 'HLS_UNSUPPORTED',
-              message: msg,
-              streamUrl: streamSrc,
-              fatal: true,
-            },
-          })
-        );
-      }
-    }
-
-    return () => {
-      clearTimeout(slowInitTimer);
-      if (detachNativeListeners) {
-        detachNativeListeners();
-      }
-      if (hlsInstanceRef.current) {
-        hlsInstanceRef.current.destroy();
-        hlsInstanceRef.current = null;
-      }
-    };
-  }, [streamSrc, handleStreamFailure, safeSeek, forceRemount]);
-
-  // Stop the specific server session when its source changes or the player closes.
-  useEffect(() => {
-    return () => {
-      if (mediaId) {
-        if (settingsLoadedRef.current) {
-          savePlaybackSettings(true);
-        }
-        const query = streamSrc
-          ? new URL(streamSrc, window.location.origin).searchParams.toString()
-          : '';
-        const stopUrl = `/api/media/stream/${encodeURIComponent(mediaId)}/stop${query ? `?${query}` : ''}`;
-        fetch(resolveBackendUrl(stopUrl), {
-          method: 'POST',
-          keepalive: true,
-        }).catch((err) => {
-          console.warn('[HLSPlayer] Failed stopping stream session on cleanup:', err);
-        });
-      }
-    };
-  }, [mediaId, streamSrc, savePlaybackSettings]);
-
-  // Update subtitle tracks visibility & offset
-  useEffect(() => {
-    if (!videoRef.current) return;
-    const tracks = videoRef.current.textTracks;
-    for (let i = 0; i < tracks.length; i++) {
-      const track = tracks[i];
-      if (i === activeSubtitleTrack) {
-        track.mode = 'showing';
-        // Apply offset to cues
-        if (track.cues) {
-          for (let j = 0; j < track.cues.length; j++) {
-            const cue = track.cues[j] as VTTCue;
-            if (!(cue as any).originalStartTime) {
-                (cue as any).originalStartTime = cue.startTime;
-                (cue as any).originalEndTime = cue.endTime;
-            }
-            cue.startTime = (cue as any).originalStartTime + (subtitleOffset / 1000);
-            cue.endTime = (cue as any).originalEndTime + (subtitleOffset / 1000);
-          }
-        }
-      } else {
-        track.mode = 'disabled';
-      }
-    }
-  }, [activeSubtitleTrack, subtitleOffset]);
+  // 3. Manage HLS.js / native HLS lifecycle, session cleanup stop call, and subtitle cue offsets
+  useHlsStreamLifecycle({
+    mediaId,
+    streamSrc,
+    forceRemount,
+    videoRef,
+    hlsInstanceRef,
+    initialSeekPendingRef,
+    lastKnownTimeRef,
+    mediaRecoveryAttemptsRef,
+    settingsLoadedRef,
+    probeData,
+    activeSubtitleTrack,
+    subtitleOffset,
+    safeSeek,
+    handleStreamFailure,
+    savePlaybackSettings,
+    setHlsStatus,
+    setStreamError,
+    setIsSlowInitializing,
+    setIsPlaying,
+    setDuration,
+    setBufferedEnd,
+  });
 
   // Video event handlers
   const handleTimeUpdate = () => {
@@ -1010,37 +711,12 @@ export const HLSPlayer: React.FC<HLSPlayerProps> = ({
         />
 
         {isAudio ? (
-          // Audio Album Art & Visualization Stage
-          <div className="flex flex-col items-center justify-center p-8 w-full max-w-md text-center z-10">
-            <div className="relative w-48 h-48 sm:w-60 sm:h-60 rounded-2xl overflow-hidden shadow-2xl border border-slate-800 bg-slate-900 mb-6 group">
-              <img
-                src={posterUrl || buildLocalPosterDataUri(title, 'album')}
-                alt={title}
-                className="w-full h-full object-cover"
-              />
-              <div className="absolute inset-0 bg-gradient-to-t from-slate-950/80 via-transparent to-transparent opacity-80" />
-              <div className="absolute bottom-3 inset-x-3 flex items-center justify-center gap-1">
-                {[40, 70, 90, 60, 30, 80, 50, 95, 45, 65, 85, 35].map((h, i) => (
-                  <span
-                    key={i}
-                    className={`w-1 rounded-full bg-indigo-400 ${isPlaying ? 'animate-pulse' : 'opacity-40'}`}
-                    style={{
-                      height: `${isPlaying ? h : 15}%`,
-                      transition: 'height 0.2s ease',
-                      animationDelay: `${i * 100}ms`
-                    }}
-                  />
-                ))}
-              </div>
-            </div>
-            <h3 className="text-xl font-bold text-white truncate max-w-full">
-              {currentTrackTitle || title}
-            </h3>
-            <p className="text-xs text-indigo-400 mt-1 flex items-center gap-1">
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-              FFmpeg HLS Transcode Stream
-            </p>
-          </div>
+          <HlsAudioStage
+            title={title}
+            posterUrl={posterUrl}
+            currentTrackTitle={currentTrackTitle}
+            isPlaying={isPlaying}
+          />
         ) : null}
 
         {/* Central Play Watermark Button when stream is ready but paused */}

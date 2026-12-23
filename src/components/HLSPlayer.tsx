@@ -104,6 +104,7 @@ interface HLSPlayerProps {
   onFallbackDirect?: () => void;
   fallbackStreamUrl?: string;
   onSwitchToDirect?: () => void;
+  onEnded?: () => void;
 }
 
 export const HLSPlayer: React.FC<HLSPlayerProps> = ({
@@ -121,6 +122,7 @@ export const HLSPlayer: React.FC<HLSPlayerProps> = ({
   onClose,
   onFallbackDirect,
   onSwitchToDirect,
+  onEnded,
 }) => {
   const videoRef = useRef<HTMLVideoElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -552,6 +554,7 @@ export const HLSPlayer: React.FC<HLSPlayerProps> = ({
               void handleStreamFailure(`Native video error code ${code}`);
             }
           }}
+          onEnded={onEnded}
           onClick={playback.togglePlay}
           playsInline
         />

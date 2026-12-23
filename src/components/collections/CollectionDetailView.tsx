@@ -9,6 +9,9 @@ import {
   Search,
   Trash2,
   X,
+  CheckSquare,
+  Square,
+  Download,
 } from 'lucide-react';
 import { MediaMetadata, MediaType } from '../../types';
 import { COLLECTION_FALLBACK_POSTER, UnifiedCollection } from '../../utils/collections';
@@ -30,6 +33,7 @@ interface CollectionDetailViewProps {
   onOpenDetails: (media: MediaMetadata) => void;
   onPushToSamba?: (media: MediaMetadata) => void;
   onRemoveItem: (col: UnifiedCollection, mediaId: string) => void;
+  onBulkRemoveItems?: (col: UnifiedCollection, mediaIds: string[]) => Promise<void> | void;
 }
 
 export const CollectionDetailView: React.FC<CollectionDetailViewProps> = ({
@@ -48,7 +52,57 @@ export const CollectionDetailView: React.FC<CollectionDetailViewProps> = ({
   onOpenDetails,
   onPushToSamba,
   onRemoveItem,
+  onBulkRemoveItems,
 }) => {
+  const [smartFilter, setSmartFilter] = React.useState<'all' | 'top-rated' | 'missing-poster'>('all');
+  const [isSelectMode, setIsSelectMode] = React.useState(false);
+  const [selectedIds, setSelectedIds] = React.useState<Set<string>>(new Set());
+
+  const smartFilteredItems = React.useMemo(() => {
+    if (smartFilter === 'top-rated') {
+      return detailFilteredItems.filter((m) => (m.rating || 0) >= 8);
+    }
+    if (smartFilter === 'missing-poster') {
+      return detailFilteredItems.filter((m) => !m.posterUrl || m.posterUrl.startsWith('data:image/svg+xml'));
+    }
+    return detailFilteredItems;
+  }, [detailFilteredItems, smartFilter]);
+
+  const toggleSelectItem = (id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const handleExportSelected = () => {
+    const chosen = smartFilteredItems.filter((m) => selectedIds.has(m.id));
+    if (chosen.length === 0) return;
+    const blob = new Blob([JSON.stringify(chosen, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${selectedCollection.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-selection.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleBulkRemove = async () => {
+    if (selectedIds.size === 0) return;
+    const ids = Array.from(selectedIds);
+    if (onBulkRemoveItems) {
+      await onBulkRemoveItems(selectedCollection, ids);
+    } else {
+      for (const id of ids) {
+        onRemoveItem(selectedCollection, id);
+      }
+    }
+    setSelectedIds(new Set());
+    setIsSelectMode(false);
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -163,27 +217,129 @@ export const CollectionDetailView: React.FC<CollectionDetailViewProps> = ({
           ))}
         </div>
 
-        <div className="relative w-full sm:w-64">
-          <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
-          <input
-            type="text"
-            value={detailSearch}
-            onChange={(e) => setDetailSearch(e.target.value)}
-            placeholder="Filter titles in collection..."
-            className="w-full bg-slate-950 border border-slate-800 focus:border-indigo-500 rounded-lg pl-8 pr-3 py-1.5 text-xs text-slate-200 placeholder-slate-500 focus:outline-none"
-          />
+        <div className="flex items-center gap-2 w-full sm:w-auto flex-wrap justify-end">
+          <div className="flex items-center gap-1 bg-slate-950 border border-slate-800 p-0.5 rounded-lg text-[11px]">
+            {(
+              [
+                { id: 'all', label: 'All' },
+                { id: 'top-rated', label: '8.0+ Rated' },
+                { id: 'missing-poster', label: 'Missing Poster' },
+              ] as const
+            ).map((preset) => (
+              <button
+                key={preset.id}
+                type="button"
+                onClick={() => setSmartFilter(preset.id)}
+                className={`px-2 py-1 rounded font-medium transition-colors cursor-pointer ${
+                  smartFilter === preset.id ? 'bg-slate-800 text-white' : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                {preset.label}
+              </button>
+            ))}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              setIsSelectMode((prev) => !prev);
+              setSelectedIds(new Set());
+            }}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
+              isSelectMode
+                ? 'bg-indigo-600 text-white border-indigo-500'
+                : 'bg-slate-950 text-slate-300 border-slate-800 hover:bg-slate-800'
+            }`}
+          >
+            <CheckSquare className="w-3.5 h-3.5" />
+            <span>{isSelectMode ? 'Done' : 'Bulk Select'}</span>
+          </button>
+
+          <div className="relative w-full sm:w-56">
+            <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={detailSearch}
+              onChange={(e) => setDetailSearch(e.target.value)}
+              placeholder="Filter titles in collection..."
+              className="w-full bg-slate-950 border border-slate-800 focus:border-indigo-500 rounded-lg pl-8 pr-3 py-1.5 text-xs text-slate-200 placeholder-slate-500 focus:outline-none"
+            />
+          </div>
         </div>
       </div>
 
-      {detailFilteredItems.length > 0 ? (
+      {isSelectMode && (
+        <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-900 border border-indigo-500/40 rounded-xl px-4 py-2.5 text-xs">
+          <div className="flex items-center gap-3 tabular-nums">
+            <span className="font-semibold text-white">{selectedIds.size} selected</span>
+            <button
+              type="button"
+              onClick={() => setSelectedIds(new Set(smartFilteredItems.map((m) => m.id)))}
+              className="text-indigo-400 hover:text-indigo-300 font-medium cursor-pointer"
+            >
+              Select All ({smartFilteredItems.length})
+            </button>
+            {selectedIds.size > 0 && (
+              <button
+                type="button"
+                onClick={() => setSelectedIds(new Set())}
+                className="text-slate-400 hover:text-slate-200 cursor-pointer"
+              >
+                Clear
+              </button>
+            )}
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={selectedIds.size === 0}
+              onClick={handleExportSelected}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-200 font-medium cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>Export JSON</span>
+            </button>
+            <button
+              type="button"
+              disabled={selectedIds.size === 0}
+              onClick={() => void handleBulkRemove()}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 disabled:opacity-40 text-white font-semibold cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>Remove Selected</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {smartFilteredItems.length > 0 ? (
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-          {detailFilteredItems.map((media) => (
+          {smartFilteredItems.map((media) => {
+            const isChecked = selectedIds.has(media.id);
+            return (
             <div
               key={media.id}
-              onClick={() => onOpenDetails(media)}
-              className="bg-slate-900 border border-slate-800 hover:border-indigo-500/60 rounded-xl overflow-hidden flex flex-col justify-between transition-colors cursor-pointer group"
+              onClick={() => (isSelectMode ? toggleSelectItem(media.id) : onOpenDetails(media))}
+              className={`bg-slate-900 border rounded-xl overflow-hidden flex flex-col justify-between transition-colors cursor-pointer group ${
+                isSelectMode && isChecked
+                  ? 'border-indigo-500 ring-1 ring-indigo-500/40'
+                  : 'border-slate-800 hover:border-indigo-500/60'
+              }`}
             >
-              <div className="flex gap-3.5 p-4">
+              <div className="flex gap-3.5 p-4 relative">
+                {isSelectMode && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      toggleSelectItem(media.id);
+                    }}
+                    className="absolute top-2.5 right-2.5 text-indigo-400 cursor-pointer"
+                    aria-label={isChecked ? 'Deselect item' : 'Select item'}
+                  >
+                    {isChecked ? <CheckSquare className="w-4 h-4" /> : <Square className="w-4 h-4 text-slate-500" />}
+                  </button>
+                )}
                 <img
                   src={media.posterUrl || COLLECTION_FALLBACK_POSTER}
                   alt={media.title}
@@ -256,7 +412,8 @@ export const CollectionDetailView: React.FC<CollectionDetailViewProps> = ({
                 </button>
               </div>
             </div>
-          ))}
+            );
+          })}
         </div>
       ) : (
         <div className="bg-slate-900 border border-slate-800 rounded-xl p-10 text-center space-y-3">

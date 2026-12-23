@@ -86,6 +86,11 @@ import {
   getOfflineStatusSnapshot,
   subscribeOfflineStatus,
 } from '../src/utils/offlineStatusStore';
+import {
+  filterCommandPaletteItems,
+  scoreFuzzyMatch,
+} from '../src/utils/commandPaletteSearch';
+import { auditMediaLibrary } from '../src/utils/libraryAudit';
 import type { MediaCollection, MediaMetadata, SambaConfig, SambaShareNode } from '../src/types';
 
 let passed = 0;
@@ -620,7 +625,7 @@ async function main() {
     );
     assert.equal((applied.mediaLibrary || [])[1].title, 'Dune: Part One');
     assert.equal('nfoContent' in (applied.mediaLibrary || [])[0], false);
-    assert.equal(applied.sambaConfig?.server, '192.168.1.20');
+    assert.equal((applied.sambaConfig as Record<string, unknown> | undefined)?.server, '192.168.1.20');
     assert.equal('username' in (applied.sambaConfig || {}), false);
     assert.deepEqual(applied.removedMediaIds, ['old-1', 'm2']);
     assert.deepEqual(
@@ -1823,6 +1828,131 @@ async function main() {
       if (prevLocalStorage === undefined) delete g.localStorage;
       else g.localStorage = prevLocalStorage;
     }
+  });
+
+  await test('commandPaletteSearch scores fuzzy matches and filters actions, tabs, and media', () => {
+    assert.ok(scoreFuzzyMatch('Dune', 'Dune') > scoreFuzzyMatch('Dune', 'Dune: Part Two'));
+    assert.ok(scoreFuzzyMatch('Dune', 'Dune: Part Two') > scoreFuzzyMatch('Dune', 'Arrival'));
+    assert.equal(scoreFuzzyMatch('zzzzzz', 'Dune'), 0);
+    assert.ok(scoreFuzzyMatch('sqlv', 'SQLite Vault') > 0);
+
+    const sampleLibrary: MediaMetadata[] = [
+      {
+        id: 'cp-1',
+        title: 'Dune',
+        type: 'movie',
+        year: 2021,
+        overview: 'Desert world epic',
+        genres: ['Sci-Fi'],
+        rating: 8.1,
+        posterUrl: 'https://cdn.example.com/dune.jpg',
+        fanartUrl: '',
+      },
+      {
+        id: 'cp-2',
+        title: 'Arrival',
+        type: 'movie',
+        year: 2016,
+        overview: 'First contact linguistics',
+        genres: ['Sci-Fi'],
+        rating: 8.0,
+        posterUrl: 'https://cdn.example.com/arrival.jpg',
+        fanartUrl: '',
+      },
+      {
+        id: 'cp-3',
+        title: 'Severance',
+        type: 'series',
+        year: 2022,
+        overview: 'Macrodata refinement',
+        genres: ['Thriller'],
+        rating: 8.7,
+        posterUrl: 'https://cdn.example.com/sev.jpg',
+        fanartUrl: '',
+      },
+    ];
+
+    const emptyRes = filterCommandPaletteItems({
+      query: '',
+      mediaLibrary: sampleLibrary,
+      maxActions: 2,
+      maxTabs: 3,
+      maxMedia: 2,
+    });
+    assert.equal(emptyRes.actions.length, 2);
+    assert.equal(emptyRes.tabs.length, 3);
+    assert.equal(emptyRes.media.length, 2);
+
+    const mediaQueryRes = filterCommandPaletteItems({
+      query: 'Dune',
+      mediaLibrary: sampleLibrary,
+    });
+    assert.equal(mediaQueryRes.media.length, 1);
+    assert.equal(mediaQueryRes.media[0].id, 'cp-1');
+
+    const tabActionRes = filterCommandPaletteItems({
+      query: 'integrity',
+      mediaLibrary: sampleLibrary,
+    });
+    assert.ok(tabActionRes.actions.some((a) => a.id === 'action-integrity-check'));
+    assert.ok(tabActionRes.tabs.some((t) => t.tab === 'console'));
+  });
+
+  await test('auditMediaLibrary detects completeness, missing fields, stale blob URLs, and duplicates', () => {
+    const library: MediaMetadata[] = [
+      {
+        id: 'healthy-1',
+        title: 'Dune',
+        type: 'movie',
+        year: 2021,
+        overview: 'A mythic and emotionally charged hero journey on Arrakis.',
+        genres: ['Sci-Fi', 'Adventure'],
+        rating: 8.2,
+        posterUrl: 'https://image.tmdb.org/t/p/w500/dune.jpg',
+        fanartUrl: 'https://image.tmdb.org/t/p/original/dune-bg.jpg',
+        path: 'Movies/Dune (2021)/Dune.mkv',
+      },
+      {
+        id: 'dup-a',
+        title: 'Heat!',
+        type: 'movie',
+        year: 1995,
+        overview: 'Too short',
+        genres: [],
+        rating: 8.3,
+        posterUrl: 'data:image/svg+xml;utf8,<svg/>',
+        fanartUrl: '',
+        playbackUrl: 'blob:http://localhost:3000/stale-uuid',
+      },
+      {
+        id: 'dup-b',
+        title: 'Heat',
+        type: 'movie',
+        year: 1995,
+        overview: 'Master criminal Neil McCauley faces off against Vincent Hanna.',
+        genres: ['Crime'],
+        rating: 8.3,
+        posterUrl: 'https://image.tmdb.org/t/p/w500/heat.jpg',
+        fanartUrl: 'https://image.tmdb.org/t/p/original/heat-bg.jpg',
+        folderPath: 'Movies/Heat (1995)',
+      },
+    ];
+
+    const report = auditMediaLibrary(library);
+    assert.equal(report.totalItems, 3);
+    assert.equal(report.healthyCount, 2);
+    assert.equal(report.missingPosterCount, 1);
+    assert.equal(report.missingFanartCount, 1);
+    assert.equal(report.missingOverviewCount, 1);
+    assert.equal(report.missingGenresCount, 1);
+    assert.equal(report.missingPathCount, 0);
+    assert.equal(report.staleBlobCount, 1);
+    assert.equal(report.duplicateGroupCount, 1);
+    assert.equal(report.duplicateGroups[0].items.length, 2);
+    assert.equal(report.flaggedItems.length, 1);
+    assert.equal(report.flaggedItems[0].media.id, 'dup-a');
+    assert.equal(report.flaggedItems[0].completenessScore, 20);
+    assert.equal(report.completenessPercent, 73);
   });
 
   console.log(`\nUnit tests summary: ${passed} passed, ${failed} failed\n`);

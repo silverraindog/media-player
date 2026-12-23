@@ -16,7 +16,7 @@ import { MAX_SCAN_ITEMS, walkDirectoryRecursiveAsync } from '../sambaWalker';
 
 export interface SambaScanRouteDeps {
   callGeminiWithTimeout: (prompt: string, timeoutMs?: number) => Promise<string | null>;
-  getGenAI: () => any;
+  getGenAI: () => unknown;
 }
 
 export function registerSambaScanRoutes(router: Router, deps: SambaScanRouteDeps): void {
@@ -44,10 +44,12 @@ export function registerSambaScanRoutes(router: Router, deps: SambaScanRouteDeps
       let targetRoot: string;
       try {
         targetRoot = assertAllowedSambaPath(resolveSambaFullPath(customSharePath || '', customMountPath), { rejectDotfiles: true });
-      } catch (err: any) {
-        return res.status(err instanceof SambaPathAccessError ? err.statusCode : 403).json({
+      } catch (err: unknown) {
+        const statusCode = err instanceof SambaPathAccessError ? err.statusCode : 403;
+        const message = err instanceof Error ? err.message : 'Access denied.';
+        return res.status(statusCode).json({
           success: false,
-          error: err?.message || 'Access denied.',
+          error: message,
         });
       }
       let fallbackUsed = false;
@@ -117,11 +119,12 @@ export function registerSambaScanRoutes(router: Router, deps: SambaScanRouteDeps
         durationMs,
         timestamp: Date.now(),
       });
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('Recursive scan error:', err);
+      const msg = err instanceof Error ? err.message : String(err);
       return res.status(500).json({
         error: 'Failed to perform recursive scan on Samba share',
-        details: err?.message,
+        details: msg,
       });
     }
   });
@@ -155,8 +158,8 @@ export function registerSambaScanRoutes(router: Router, deps: SambaScanRouteDeps
           try {
             fs.writeFileSync(full, 'SAMPLE_MEDIA_PLACEHOLDER_DATA', 'utf8');
             createdCount++;
-          } catch (err: any) {
-            console.warn(`[generate-large-library] failed writing "${full}":`, err?.message || err);
+          } catch (err: unknown) {
+            console.warn(`[generate-large-library] failed writing "${full}":`, err instanceof Error ? err.message : err);
           }
         }
       });
@@ -170,8 +173,9 @@ export function registerSambaScanRoutes(router: Router, deps: SambaScanRouteDeps
         totalDirectories: items.filter((i) => i.is_dir).length,
         totalItems: items.length,
       });
-    } catch (err: any) {
-      return res.status(500).json({ error: 'Failed to generate large library', details: err?.message });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return res.status(500).json({ error: 'Failed to generate large library', details: msg });
     }
   });
 
@@ -191,10 +195,12 @@ export function registerSambaScanRoutes(router: Router, deps: SambaScanRouteDeps
       let targetRoot: string;
       try {
         targetRoot = assertAllowedSambaPath(rawTarget, { rejectDotfiles: true });
-      } catch (err: any) {
-        return res.status(err instanceof SambaPathAccessError ? err.statusCode : 403).json({
+      } catch (err: unknown) {
+        const statusCode = err instanceof SambaPathAccessError ? err.statusCode : 403;
+        const message = err instanceof Error ? err.message : 'Access denied.';
+        return res.status(statusCode).json({
           success: false,
-          error: err?.message || 'Access denied.',
+          error: message,
         });
       }
 
@@ -237,8 +243,8 @@ export function registerSambaScanRoutes(router: Router, deps: SambaScanRouteDeps
             subFolders = childEntries
               .filter((c) => c.isDirectory() && !c.name.startsWith('.'))
               .map((c) => c.name);
-          } catch (err: any) {
-            console.warn(`[quick-scan] failed reading child directory "${fullDirPath}":`, err?.message || err);
+          } catch (err: unknown) {
+            console.warn(`[quick-scan] failed reading child directory "${fullDirPath}":`, err instanceof Error ? err.message : err);
             itemCount = 0;
           }
 
@@ -263,11 +269,12 @@ export function registerSambaScanRoutes(router: Router, deps: SambaScanRouteDeps
         timestamp: Date.now(),
         message: `Shallow scan of ${topLevelDirectories.length} top-level Samba directories completed in ${durationMs}ms without re-indexing media files.`,
       });
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('Quick scan error:', err);
+      const msg = err instanceof Error ? err.message : String(err);
       return res.status(500).json({
         error: 'Failed to perform shallow QuickScan on Samba share',
-        details: err?.message,
+        details: msg,
       });
     }
   };
@@ -432,20 +439,20 @@ Return a valid JSON array of objects with the structure:
 
       const aiText = await callGeminiWithTimeout(prompt, 4500);
       if (aiText) {
-        let parsedArray: any[] = [];
+        let parsedArray: Record<string, unknown>[] = [];
         try {
           parsedArray = JSON.parse(aiText);
         } catch {
           const cleaned = aiText.replace(/```json\n?|\n?```/g, '').trim();
           try {
             parsedArray = JSON.parse(cleaned);
-          } catch (parseErr: any) {
-            console.warn('[sync-scan] failed to parse cleaned Gemini JSON response:', parseErr?.message || parseErr);
+          } catch (parseErr: unknown) {
+            console.warn('[sync-scan] failed to parse cleaned Gemini JSON response:', parseErr instanceof Error ? parseErr.message : parseErr);
           }
         }
 
         if (Array.isArray(parsedArray) && parsedArray.length > 0) {
-          const results = parsedArray.map((item: any, idx: number) => ({
+          const results = parsedArray.map((item: Record<string, unknown>, idx: number) => ({
             id: `sync-${idx}-${Date.now()}`,
             ...item,
           }));
@@ -463,7 +470,7 @@ Return a valid JSON array of objects with the structure:
         source: 'local-heuristic-engine',
         results: parsedItems,
       });
-    } catch (error: any) {
+    } catch (error: unknown) {
       console.error('Samba sync scan fallback:', error);
       return res.json({
         success: true,

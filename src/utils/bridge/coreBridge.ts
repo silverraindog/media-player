@@ -265,3 +265,59 @@ export const openMacosSecurityPrivacy = async (): Promise<string> => {
   }
   throw new Error('Not running inside desktop Tauri runtime');
 };
+
+export interface TauriChapterBookmark {
+  id: string;
+  media_id: string;
+  title: string;
+  timestamp_seconds: number;
+  created_at: string;
+}
+
+export const getChapterBookmarksTauri = async (
+  mediaId: string
+): Promise<TauriChapterBookmark[] | null> => {
+  if (!isTauriEnvironment() || !mediaId) return null;
+  try {
+    const { invoke } = await import('@tauri-apps/api/tauri');
+    const items = await invoke<TauriChapterBookmark[]>('get_chapter_bookmarks', { mediaId });
+    return Array.isArray(items) ? items : [];
+  } catch (err) {
+    console.warn('[TauriBridge] get_chapter_bookmarks failed:', err);
+    return null;
+  }
+};
+
+export const addChapterBookmarkTauri = async (
+  mediaId: string,
+  title: string,
+  timestampSeconds: number
+): Promise<TauriChapterBookmark | null> => {
+  if (!isTauriEnvironment() || !mediaId) return null;
+  try {
+    const { invoke } = await import('@tauri-apps/api/tauri');
+    return await invoke<TauriChapterBookmark>('add_chapter_bookmark', {
+      mediaId,
+      title,
+      timestampSeconds,
+    });
+  } catch (err) {
+    console.warn('[TauriBridge] add_chapter_bookmark failed:', err);
+    return null;
+  }
+};
+
+export const deleteChapterBookmarkTauri = async (
+  mediaId: string,
+  bookmarkId: string
+): Promise<boolean> => {
+  if (!isTauriEnvironment() || !mediaId || !bookmarkId) return false;
+  try {
+    const { invoke } = await import('@tauri-apps/api/tauri');
+    await invoke('delete_chapter_bookmark', { mediaId, bookmarkId });
+    return true;
+  } catch (err) {
+    console.warn('[TauriBridge] delete_chapter_bookmark failed:', err);
+    return false;
+  }
+};

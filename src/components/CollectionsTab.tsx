@@ -293,6 +293,46 @@ export const CollectionsTab: React.FC<CollectionsTabProps> = React.memo(({
     }
   };
 
+  const handleBulkRemoveItemsFromCollection = async (col: UnifiedCollection, mediaIds: string[]) => {
+    if (mediaIds.length === 0) return;
+    setActionError(null);
+    const idSet = new Set(mediaIds);
+    const execute = async () => {
+      const existingCustom = customCollections.find(
+        (c) =>
+          c.id === col.customCollectionId ||
+          c.id === col.id ||
+          c.name.trim().toLowerCase() === col.name.trim().toLowerCase()
+      );
+      const remainingIds = col.itemIds.filter((id) => !idSet.has(id));
+      const nextExcluded = Array.from(new Set([...col.excludedItemIds, ...mediaIds]));
+      const payload: MediaCollection = {
+        id: existingCustom?.id || `col-${Date.now()}`,
+        name: col.name,
+        description: col.description,
+        posterUrl: col.posterUrl === COLLECTION_FALLBACK_POSTER ? undefined : col.posterUrl,
+        fanartUrl: col.fanartUrl,
+        source: col.source === 'folder' ? 'folder' : 'custom',
+        folderPath: col.folderPath,
+        itemIds: remainingIds,
+        excludedItemIds: nextExcluded,
+        createdAt: existingCustom?.createdAt || col.createdAt,
+        updatedAt: new Date().toISOString(),
+      };
+      if (existingCustom) await onUpdateCollection(payload);
+      else await onCreateCollection(payload);
+    };
+
+    try {
+      await execute();
+      setRetryAction(null);
+    } catch (err: unknown) {
+      console.warn('[CollectionsTab] Failed bulk removing items from collection:', err);
+      setActionError(err instanceof Error ? err.message : 'Failed to remove selected items.');
+      setRetryAction(() => execute);
+    }
+  };
+
   const handleQuickAddItemToCollection = async (col: UnifiedCollection, mediaId: string) => {
     setActionError(null);
     const execute = async () => {
@@ -462,6 +502,7 @@ export const CollectionsTab: React.FC<CollectionsTabProps> = React.memo(({
           onOpenDetails={onOpenDetails}
           onPushToSamba={onPushToSamba}
           onRemoveItem={handleRemoveItemFromCollection}
+          onBulkRemoveItems={handleBulkRemoveItemsFromCollection}
         />
       ) : (
         <div className="space-y-6">

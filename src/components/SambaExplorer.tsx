@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect, useRef, Suspense, lazy } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import {
   SambaConfig,
   SambaShareNode,
@@ -7,45 +7,21 @@ import {
   MediaScanExtensionConfig,
   LastScanSummary,
 } from '../types';
-import { SambaStorageSummaryDashboard } from './SambaStorageSummaryDashboard';
-const SambaTreemap = lazy(() =>
-  import('./SambaTreemap').then((m) => ({ default: m.SambaTreemap }))
-);
-const SambaVolumeHealthCard = lazy(() =>
-  import('./SambaVolumeHealthCard').then((m) => ({ default: m.SambaVolumeHealthCard }))
-);
-import { DiscoveredFilesInspector } from './DiscoveredFilesInspector';
-import { ConsoleLogSection } from './ConsoleLogSection';
-import { MediaExtensionManager } from './MediaExtensionManager';
-import { ThumbnailCacheBar } from './ThumbnailCacheBar';
-import { LastScanSummaryCard } from './LastScanSummaryCard';
-import { thumbnailStorage } from '../utils/thumbnailStorage';
 import { normalizeFranchiseHierarchy } from '../utils/franchiseHierarchy';
 import { DEFAULT_MEDIA_SCAN_CONFIG, getFileExtension } from '../utils/mediaExtractor';
-import { sanitizeSambaPath } from '../utils/pathSanitizer';
 import { PathHealthScoreIndicator, PathHealthScoreIndicatorProps } from './samba/PathHealthScoreIndicator';
-import { SambaSyncProgressBanner } from './samba/SambaSyncProgressBanner';
-import { SambaPerformanceBanner } from './samba/SambaPerformanceBanner';
+import { type SambaExplorerSubTab } from './samba/SambaSubTabBar';
 import { SambaExplorerToolbar } from './samba/SambaExplorerToolbar';
-import { SambaNodeDetailsCard } from './samba/SambaNodeDetailsCard';
-import { SambaSubTabBar, type SambaExplorerSubTab } from './samba/SambaSubTabBar';
-import { SambaDirectoryTreePanel } from './samba/SambaDirectoryTreePanel';
 import { SambaExplorerModals } from './samba/SambaExplorerModals';
+import { SambaExplorerWorkspace } from './samba/SambaExplorerWorkspace';
 import { useSambaScanProgress } from './samba/useSambaScanProgress';
 import { useSambaSyncStats } from './samba/useSambaSyncStats';
 import { useSambaDiagnostics } from './samba/useSambaDiagnostics';
-import {
-  getMountPathForConfig,
-  countTotalFilesInFolder,
-  countTotalFoldersInFolder,
-} from './samba/sambaTreeUtils';
+import { useSambaPathAudit } from './samba/useSambaPathAudit';
+import { getMountPathForConfig } from './samba/sambaTreeUtils';
 import { useSambaBulkActions } from './samba/useSambaBulkActions';
 import { useSambaDeepRefresh } from './samba/useSambaDeepRefresh';
 import type { PathDiagnosticsTab } from './PathDiagnosticsHubModal';
-import { sanitizationTracker } from '../utils/sanitizationTracker';
-import { pathDebugLogger } from '../utils/debugPathLogger';
-import { logger } from '../utils/loggerService';
-import { downloadBulkMediaBundlesZip } from '../utils/zipDownloader';
 
 import {
   SUBTITLE_EXTENSIONS,
@@ -112,7 +88,7 @@ interface SambaExplorerProps {
   isSyncing?: boolean;
   isImporting?: boolean;
   isMountedInFinder?: boolean;
-  mountedVolumeInfo?: any;
+  mountedVolumeInfo?: unknown;
   extensionConfig?: MediaScanExtensionConfig;
   onUpdateExtensionConfig?: (config: MediaScanExtensionConfig) => void;
   isSafeScan?: boolean;
@@ -208,55 +184,7 @@ export const SambaExplorer: React.FC<SambaExplorerProps> = ({
     setCopyToast,
   });
 
-  const lastAuditedTreeRef = useRef<SambaShareNode[] | null>(null);
-  useEffect(() => {
-    if (!sambaTree || sambaTree.length === 0 || lastAuditedTreeRef.current === sambaTree) return;
-    lastAuditedTreeRef.current = sambaTree;
-
-    const timer = setTimeout(() => {
-      let recorded = 0;
-      let dirtyCount = 0;
-      const MAX_AUDIT_NODES = 120;
-
-      const logNodesRecursive = (nodes: SambaShareNode[]) => {
-        for (const node of nodes) {
-          if (recorded >= MAX_AUDIT_NODES) return;
-          const dirtyCheck = checkPathDirtyState(node.path);
-          if (dirtyCheck.isDirty || recorded < 40) {
-            const resolved = getMountPath(node.path);
-            sanitizationTracker.recordTransform(node.path, {
-              nodeName: node.name,
-              nodeType: node.type,
-              source: 'Folder Traversal',
-            });
-            if (dirtyCheck.isDirty) {
-              dirtyCount++;
-              pathDebugLogger.log({
-                eventType: 'scan_node',
-                rawPath: node.path,
-                resolvedPath: resolved,
-                sanitizedPath: sanitizeSambaPath(node.path),
-                isDirty: dirtyCheck.isDirty,
-                dirtyReason: dirtyCheck.reason,
-                nodeName: node.name,
-                nodeType: node.type,
-                details: { id: node.id, size: node.size, hasNfo: node.hasNfo, matchedMedia: node.matchedMedia },
-              });
-            }
-            recorded++;
-          }
-          if (node.children && node.children.length > 0) logNodesRecursive(node.children);
-        }
-      };
-
-      logNodesRecursive(sambaTree);
-      if (dirtyCount > 0) {
-        logger.debug(`Path audit inspected ${recorded} nodes (${dirtyCount} dirty paths flagged).`, 'Scanner');
-      }
-    }, 300);
-
-    return () => clearTimeout(timer);
-  }, [sambaTree, sambaConfig]);
+  useSambaPathAudit(sambaTree, sambaConfig);
 
   const [expandedFolderIds, setExpandedFolderIds] = useState<Record<string, boolean>>({
     'root-movies': true,
@@ -400,7 +328,7 @@ export const SambaExplorer: React.FC<SambaExplorerProps> = ({
 
   const [isPreviewMode, setIsPreviewMode] = useState<boolean>(true);
   const [hoveredFolder, setHoveredFolder] = useState<{ node: SambaShareNode; x: number; y: number } | null>(null);
-  const hoverTimerRef = useRef<any>(null);
+  const hoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
@@ -558,209 +486,109 @@ export const SambaExplorer: React.FC<SambaExplorerProps> = ({
         }}
       />
 
-      {(isSyncing || isQuickSyncing || isImporting || scanProgress) && (
-        <SambaSyncProgressBanner
-          isSyncing={isSyncing}
-          isQuickSyncing={isQuickSyncing}
-          isImporting={isImporting}
-          isSafeScan={isSafeScan}
-          scanProgress={scanProgress}
-        />
-      )}
-
-      {syncStats.internalLastScanSummary && !syncStats.isLastScanSummaryDismissed && (
-        <LastScanSummaryCard
-          summary={syncStats.internalLastScanSummary}
-          onDismiss={() => {
-            syncStats.setIsLastScanSummaryDismissed(true);
-            onDismissLastScanSummary?.();
-          }}
-          onReSync={() => onSyncSamba?.(customScanPath || undefined, currentDepthLimit)}
-          isSyncing={isSyncing}
-          onInspectFiles={() => setActiveSubTab('files')}
-        />
-      )}
-
-      <Suspense fallback={<div className="h-24 mb-4 rounded-2xl bg-slate-900/60 border border-slate-800 animate-pulse" />}>
-        <SambaVolumeHealthCard
-          sambaConfig={sambaConfig}
-          sambaTree={sambaTree}
-          isScanningOrSyncing={isSyncing}
-          className="mb-4"
-        />
-      </Suspense>
-
-      <MediaExtensionManager
-        config={activeExtConfig}
-        onChangeConfig={handleUpdateExtConfig}
+      <SambaExplorerWorkspace
+        sambaConfig={sambaConfig}
+        setSambaConfig={setSambaConfig}
+        sambaTree={sambaTree}
+        normalizedSambaTree={normalizedSambaTree}
+        filteredSambaTree={filteredSambaTree}
+        syncLogs={syncLogs}
+        setSyncLogs={setSyncLogs}
+        isSyncing={isSyncing}
+        isQuickSyncing={isQuickSyncing}
+        isImporting={isImporting}
+        isSafeScan={isSafeScan}
+        scanProgress={scanProgress}
+        internalLastScanSummary={syncStats.internalLastScanSummary}
+        isLastScanSummaryDismissed={syncStats.isLastScanSummaryDismissed}
+        onDismissLastScanSummary={() => {
+          syncStats.setIsLastScanSummaryDismissed(true);
+          onDismissLastScanSummary?.();
+        }}
+        onSyncSamba={onSyncSamba}
+        customScanPath={customScanPath}
+        currentDepthLimit={currentDepthLimit}
+        activeSubTab={activeSubTab}
+        onChangeSubTab={setActiveSubTab}
+        activeExtConfig={activeExtConfig}
+        onUpdateExtConfig={handleUpdateExtConfig}
         activeFilterExtension={activeFilterExtension}
         onSelectFilterExtension={setActiveFilterExtension}
         discoveredExtensionCounts={discoveredExtensionCounts}
-        onTriggerScan={() => onSyncSamba?.(customScanPath || undefined)}
+        selectedNode={selectedNode}
+        onSelectNode={setSelectedNode}
+        onOpenDetails={onOpenDetails}
+        onOpenInNfoStudio={onOpenInNfoStudio}
+        onPopulateMediaLibrary={onPopulateMediaLibrary}
+        onRefreshSamba={onRefreshSamba}
+        onSetCopyToast={setCopyToast}
+        performanceMetrics={syncStats.performanceMetrics}
+        networkLatencyMs={syncStats.networkLatencyMs}
+        isProbingLatency={syncStats.isProbingLatency}
+        onProbeNetworkLatency={syncStats.handleProbeNetworkLatency}
+        onRetryAllFailed={deepRefresh.handleRetryAllFailed}
+        onExecuteDeepRefresh={deepRefresh.handleExecuteDeepRefresh}
+        isDeepRefreshing={deepRefresh.isDeepRefreshing}
+        deepRefreshJobState={deepRefresh.deepRefreshJobState}
+        metadataMissingItems={deepRefresh.metadataMissingItems}
+        totalSubtitlesFoundCount={totalSubtitlesFoundCount}
+        isPreviewMode={isPreviewMode}
+        onTogglePreviewMode={() => setIsPreviewMode(!isPreviewMode)}
+        breadcrumbSegments={breadcrumbSegments}
+        activeBreadcrumbSegment={activeBreadcrumbSegment}
+        activeBreadcrumbFolderLabel={activeBreadcrumbFolderLabel}
+        activeBreadcrumbFolderPath={activeBreadcrumbFolderPath}
+        currentFolderConfiguredDepth={currentFolderConfiguredDepth}
+        onBreadcrumbClick={handleBreadcrumbClick}
+        onUpdateFolderDepth={(d) => syncStats.setFolderConfiguredDepth(activeBreadcrumbFolderPath, d)}
+        onSyncActiveBreadcrumbFolder={() =>
+          syncStats.recordFolderSyncMetrics(
+            activeBreadcrumbFolderPath,
+            activeBreadcrumbFolderLabel,
+            currentFolderConfiguredDepth
+          )
+        }
+        selectedNodeIds={bulkActions.selectedNodeIds}
+        isBulkEnriching={bulkActions.isBulkEnriching}
+        isBulkDownloading={bulkActions.isBulkDownloading}
+        onSelectAllNodes={bulkActions.handleSelectAllNodes}
+        onClearSelection={bulkActions.handleClearSelection}
+        onBulkMetadataEnrichment={bulkActions.handleBulkMetadataEnrichment}
+        onBulkDownloadArtifacts={bulkActions.handleBulkDownloadArtifacts}
+        onBulkAddToLibrary={bulkActions.handleBulkAddToLibrary}
+        onOpenMoveModal={() => bulkActions.setIsMoveModalOpen(true)}
+        onBulkDelete={bulkActions.handleBulkDelete}
+        treeSearchQuery={treeSearchQuery}
+        onChangeTreeSearchQuery={setTreeSearchQuery}
+        sortField={sortField}
+        sortOrder={sortOrder}
+        onChangeSort={(f, o) => {
+          setSortField(f);
+          setSortOrder(o);
+        }}
+        foldersFirst={foldersFirst}
+        onToggleFoldersFirst={() => setFoldersFirst(!foldersFirst)}
+        treeMatchCount={treeMatchCount}
+        expandedFolderIds={expandedFolderIds}
+        matchingNodeIds={matchingNodeIds}
+        subtitleAvailabilityMap={subtitleAvailabilityMap}
+        downloadStates={bulkActions.downloadStates}
+        onToggleFolder={toggleFolder}
+        onContextMenu={handleContextMenu}
+        onFolderMouseEnter={handleFolderMouseEnter}
+        onFolderMouseMove={handleFolderMouseMove}
+        onFolderMouseLeave={handleFolderMouseLeave}
+        onTreeScroll={() => {
+          if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current);
+          setHoveredFolder(null);
+        }}
+        onToggleNodeSelection={bulkActions.handleToggleNodeSelection}
+        onCleanNodePath={diagnostics.handleCleanNodePath}
+        onTriggerFileDownload={bulkActions.handleTriggerFileDownload}
+        onOpenSanitizationHistory={() => setIsSanitizationHistoryOpen(true)}
+        getMountPath={getMountPath}
+        onOpenQuickRename={diagnostics.handleOpenQuickRename}
       />
-
-      {activeSubTab !== 'storage' && (
-        <SambaStorageSummaryDashboard sambaTree={sambaTree} onOpenDetails={onOpenDetails} defaultExpanded={false} />
-      )}
-
-      <SambaSubTabBar activeSubTab={activeSubTab} onChangeSubTab={setActiveSubTab} />
-
-      {activeSubTab === 'files' && (
-        <DiscoveredFilesInspector
-          sambaTree={normalizedSambaTree}
-          onSelectNode={(node) => {
-            setSelectedNode(node);
-            if (node.matchedMedia) onOpenDetails(node.matchedMedia);
-          }}
-          onSyncTrigger={() => onSyncSamba?.(customScanPath || undefined)}
-          onPopulateMediaLibrary={onPopulateMediaLibrary}
-          isImporting={isImporting}
-        />
-      )}
-
-      {activeSubTab === 'logs' && (
-        <ConsoleLogSection
-          logs={syncLogs}
-          onClearLogs={setSyncLogs ? () => setSyncLogs([]) : undefined}
-          onRetryAllFailed={deepRefresh.handleRetryAllFailed}
-          onDeepRefresh={deepRefresh.handleExecuteDeepRefresh}
-          isDeepRefreshing={deepRefresh.isDeepRefreshing}
-          deepRefreshJobState={deepRefresh.deepRefreshJobState}
-          metadataMissingCount={deepRefresh.metadataMissingItems.length}
-          metadataMissingSeries={deepRefresh.metadataMissingItems.map((m) => ({
-            id: m.node.id,
-            name: m.node.name,
-            path: m.node.path,
-          }))}
-        />
-      )}
-
-      {activeSubTab === 'storage' && (
-        <div className="space-y-6">
-          <Suspense fallback={<div className="h-72 rounded-2xl bg-slate-900/60 border border-slate-800 animate-pulse" />}>
-            <SambaTreemap sambaTree={sambaTree} />
-          </Suspense>
-          <SambaStorageSummaryDashboard sambaTree={sambaTree} onOpenDetails={onOpenDetails} defaultExpanded={true} />
-        </div>
-      )}
-
-      {activeSubTab === 'explorer' && (
-        <>
-          <SambaPerformanceBanner
-            sambaConfig={sambaConfig}
-            setSambaConfig={setSambaConfig}
-            performanceMetrics={syncStats.performanceMetrics}
-            networkLatencyMs={syncStats.networkLatencyMs}
-            isProbingLatency={syncStats.isProbingLatency}
-            onProbeNetworkLatency={syncStats.handleProbeNetworkLatency}
-            onHostPathSaved={(hostPath) => {
-              setCopyToast(`Host Path updated: ${hostPath}`);
-              setTimeout(() => setCopyToast(null), 3000);
-              onRefreshSamba();
-            }}
-          />
-
-          <DiscoveredFilesInspector
-            sambaTree={sambaTree}
-            onSelectNode={(node) => {
-              setSelectedNode(node);
-              if (node.matchedMedia) onOpenDetails(node.matchedMedia);
-            }}
-            onSyncTrigger={() => onSyncSamba?.(customScanPath || undefined)}
-            onPopulateMediaLibrary={onPopulateMediaLibrary}
-            isImporting={isImporting}
-          />
-
-          <ThumbnailCacheBar sambaTree={sambaTree} onSelectNode={(node) => setSelectedNode(node)} />
-
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-            <SambaDirectoryTreePanel
-              sambaConfig={sambaConfig}
-              totalSubtitlesFoundCount={totalSubtitlesFoundCount}
-              isPreviewMode={isPreviewMode}
-              onTogglePreviewMode={() => setIsPreviewMode(!isPreviewMode)}
-              breadcrumbSegments={breadcrumbSegments}
-              activeBreadcrumbSegment={activeBreadcrumbSegment}
-              activeBreadcrumbFolderLabel={activeBreadcrumbFolderLabel}
-              currentFolderConfiguredDepth={currentFolderConfiguredDepth}
-              currentDepthLimit={currentDepthLimit}
-              isSyncing={isSyncing}
-              isQuickSyncing={isQuickSyncing}
-              onBreadcrumbClick={handleBreadcrumbClick}
-              onUpdateFolderDepth={(d) => syncStats.setFolderConfiguredDepth(activeBreadcrumbFolderPath, d)}
-              onSyncActiveBreadcrumbFolder={() =>
-                syncStats.recordFolderSyncMetrics(
-                  activeBreadcrumbFolderPath,
-                  activeBreadcrumbFolderLabel,
-                  currentFolderConfiguredDepth
-                )
-              }
-              selectedNodeIds={bulkActions.selectedNodeIds}
-              isBulkEnriching={bulkActions.isBulkEnriching}
-              isBulkDownloading={bulkActions.isBulkDownloading}
-              onSelectAllNodes={bulkActions.handleSelectAllNodes}
-              onClearSelection={bulkActions.handleClearSelection}
-              onBulkMetadataEnrichment={bulkActions.handleBulkMetadataEnrichment}
-              onBulkDownloadArtifacts={bulkActions.handleBulkDownloadArtifacts}
-              onBulkAddToLibrary={bulkActions.handleBulkAddToLibrary}
-              onOpenMoveModal={() => bulkActions.setIsMoveModalOpen(true)}
-              onBulkDelete={bulkActions.handleBulkDelete}
-              treeSearchQuery={treeSearchQuery}
-              onChangeTreeSearchQuery={setTreeSearchQuery}
-              sortField={sortField}
-              sortOrder={sortOrder}
-              onChangeSort={(f, o) => {
-                setSortField(f);
-                setSortOrder(o);
-              }}
-              foldersFirst={foldersFirst}
-              onToggleFoldersFirst={() => setFoldersFirst(!foldersFirst)}
-              treeMatchCount={treeMatchCount}
-              filteredSambaTree={filteredSambaTree}
-              expandedFolderIds={expandedFolderIds}
-              selectedNodeId={selectedNode?.id ?? null}
-              activeFilterExtension={activeFilterExtension}
-              matchingNodeIds={matchingNodeIds}
-              subtitleAvailabilityMap={subtitleAvailabilityMap}
-              downloadStates={bulkActions.downloadStates}
-              onSelectNode={setSelectedNode}
-              onToggleFolder={toggleFolder}
-              onContextMenu={handleContextMenu}
-              onFolderMouseEnter={handleFolderMouseEnter}
-              onFolderMouseMove={handleFolderMouseMove}
-              onFolderMouseLeave={handleFolderMouseLeave}
-              onTreeScroll={() => {
-                if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current);
-                setHoveredFolder(null);
-              }}
-              onToggleNodeSelection={bulkActions.handleToggleNodeSelection}
-              onCleanNodePath={diagnostics.handleCleanNodePath}
-              onTriggerFileDownload={bulkActions.handleTriggerFileDownload}
-              onOpenSanitizationHistory={() => setIsSanitizationHistoryOpen(true)}
-              countTotalFilesInFolder={countTotalFilesInFolder}
-              countTotalFoldersInFolder={countTotalFoldersInFolder}
-            />
-
-            <div className="lg:col-span-5 space-y-6">
-              <SambaNodeDetailsCard
-                selectedNode={selectedNode}
-                getMountPath={getMountPath}
-                onCleanNodePath={diagnostics.handleCleanNodePath}
-                subtitleAvailabilityMap={subtitleAvailabilityMap}
-                onOpenDetails={onOpenDetails}
-                onOpenInNfoStudio={onOpenInNfoStudio}
-                onRecacheThumbnail={(node) => {
-                  thumbnailStorage.resolveForNode(node);
-                  setSelectedNode({ ...node });
-                }}
-                onDownloadBundleZip={downloadBulkMediaBundlesZip}
-                onOpenQuickRename={diagnostics.handleOpenQuickRename}
-              />
-              <ConsoleLogSection logs={syncLogs} onRetryAllFailed={deepRefresh.handleRetryAllFailed} />
-            </div>
-          </div>
-        </>
-      )}
 
       <SambaExplorerModals
         sambaConfig={sambaConfig}

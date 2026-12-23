@@ -94,7 +94,7 @@ export interface StreamProbeResult {
     tags?: {
       language?: string;
       title?: string;
-      [key: string]: any;
+      [key: string]: unknown;
     };
   }>;
   subtitleStreams?: Array<{
@@ -104,7 +104,7 @@ export interface StreamProbeResult {
     tags?: {
       language?: string;
       title?: string;
-      [key: string]: any;
+      [key: string]: unknown;
     };
   }>;
   chapters?: Array<{
@@ -113,10 +113,10 @@ export interface StreamProbeResult {
     end_time: number;
     tags?: {
       title?: string;
-      [key: string]: any;
+      [key: string]: unknown;
     };
   }>;
-  rawStreams: any[];
+  rawStreams: Record<string, unknown>[];
   needsVideoTranscode: boolean;
   needsAudioTranscode: boolean;
   needsTranscoding: boolean;
@@ -290,8 +290,32 @@ function runProbeMediaFile(filePath: string): Promise<StreamProbeResult> {
       try {
         const parsed = JSON.parse(stdout);
         const format = parsed.format || {};
-        const streams: any[] = parsed.streams || [];
-        const chapters: any[] = parsed.chapters || [];
+        interface RawFfStream {
+          codec_type?: string;
+          codec_name?: string;
+          codec_long_name?: string;
+          profile?: string;
+          width?: number;
+          height?: number;
+          pix_fmt?: string;
+          r_frame_rate?: string;
+          bit_rate?: string | number;
+          channels?: number;
+          sample_rate?: string | number;
+          channel_layout?: string;
+          index?: number;
+          tags?: Record<string, unknown>;
+          [key: string]: unknown;
+        }
+        interface RawFfChapter {
+          id?: number;
+          start_time?: string | number;
+          end_time?: string | number;
+          tags?: { title?: string; [key: string]: unknown };
+          [key: string]: unknown;
+        }
+        const streams: RawFfStream[] = Array.isArray(parsed.streams) ? parsed.streams : [];
+        const chapters: RawFfChapter[] = Array.isArray(parsed.chapters) ? parsed.chapters : [];
 
         const videoStream = streams.find((s) => s.codec_type === 'video');
         const audioStream = streams.find((s) => s.codec_type === 'audio');
@@ -299,30 +323,30 @@ function runProbeMediaFile(filePath: string): Promise<StreamProbeResult> {
         const audioStreams = streams
           .filter((s) => s.codec_type === 'audio')
           .map((s, idx) => ({
-            index: s.index,
+            index: typeof s.index === 'number' ? s.index : idx,
             audioIndex: idx,
             codec_name: s.codec_name || 'unknown',
             codec_long_name: s.codec_long_name,
             channels: s.channels || 2,
-            sample_rate: s.sample_rate ? parseInt(s.sample_rate, 10) : 48000,
-            bit_rate: s.bit_rate ? parseInt(s.bit_rate, 10) : undefined,
+            sample_rate: s.sample_rate ? parseInt(String(s.sample_rate), 10) : 48000,
+            bit_rate: s.bit_rate ? parseInt(String(s.bit_rate), 10) : undefined,
             channel_layout: s.channel_layout,
             tags: s.tags || {},
           }));
 
         const subtitleStreams = streams
           .filter((s) => s.codec_type === 'subtitle')
-          .map((s) => ({
-            index: s.index,
+          .map((s, idx) => ({
+            index: typeof s.index === 'number' ? s.index : idx,
             codec_name: s.codec_name || 'unknown',
             codec_long_name: s.codec_long_name,
             tags: s.tags || {},
           }));
 
-        const parsedChapters = chapters.map((c) => ({
-          id: c.id,
-          start_time: parseFloat(c.start_time),
-          end_time: parseFloat(c.end_time),
+        const parsedChapters = chapters.map((c, idx) => ({
+          id: typeof c.id === 'number' ? c.id : idx,
+          start_time: parseFloat(String(c.start_time || 0)),
+          end_time: parseFloat(String(c.end_time || 0)),
           tags: c.tags || {},
         }));
 
@@ -330,7 +354,7 @@ function runProbeMediaFile(filePath: string): Promise<StreamProbeResult> {
         let needsVideoTranscode = false;
         let needsAudioTranscode = false;
 
-        let videoInfo: any = undefined;
+        let videoInfo: StreamProbeResult['video'] = undefined;
         if (videoStream) {
           const vCodec = (videoStream.codec_name || '').toLowerCase();
           const pixFmt = (videoStream.pix_fmt || '').toLowerCase();
@@ -344,7 +368,7 @@ function runProbeMediaFile(filePath: string): Promise<StreamProbeResult> {
           const hdrInfo = extractVideoHdrInfo(videoStream as Record<string, unknown>);
 
           videoInfo = {
-            codec_name: videoStream.codec_name,
+            codec_name: videoStream.codec_name || 'unknown',
             codec_long_name: videoStream.codec_long_name,
             profile: videoStream.profile,
             width: videoStream.width || 0,
@@ -352,7 +376,7 @@ function runProbeMediaFile(filePath: string): Promise<StreamProbeResult> {
             pix_fmt: videoStream.pix_fmt,
             r_frame_rate: videoStream.r_frame_rate,
             fps,
-            bit_rate: videoStream.bit_rate ? parseInt(videoStream.bit_rate, 10) : undefined,
+            bit_rate: videoStream.bit_rate ? parseInt(String(videoStream.bit_rate), 10) : undefined,
             ...hdrInfo,
           };
 
@@ -364,15 +388,15 @@ function runProbeMediaFile(filePath: string): Promise<StreamProbeResult> {
           }
         }
 
-        let audioInfo: any = undefined;
+        let audioInfo: StreamProbeResult['audio'] = undefined;
         if (audioStream) {
           const aCodec = (audioStream.codec_name || '').toLowerCase();
           audioInfo = {
-            codec_name: audioStream.codec_name,
+            codec_name: audioStream.codec_name || 'unknown',
             codec_long_name: audioStream.codec_long_name,
             channels: audioStream.channels || 2,
-            sample_rate: audioStream.sample_rate ? parseInt(audioStream.sample_rate, 10) : 48000,
-            bit_rate: audioStream.bit_rate ? parseInt(audioStream.bit_rate, 10) : undefined,
+            sample_rate: audioStream.sample_rate ? parseInt(String(audioStream.sample_rate), 10) : 48000,
+            bit_rate: audioStream.bit_rate ? parseInt(String(audioStream.bit_rate), 10) : undefined,
             channel_layout: audioStream.channel_layout,
           };
 
@@ -406,14 +430,15 @@ function runProbeMediaFile(filePath: string): Promise<StreamProbeResult> {
           audioStreams,
           subtitleStreams,
           chapters: parsedChapters,
-          rawStreams: streams,
+          rawStreams: streams as Record<string, unknown>[],
           needsVideoTranscode,
           needsAudioTranscode,
           needsTranscoding: needsVideoTranscode || needsAudioTranscode,
           reasons,
         });
-      } catch (parseErr: any) {
-        reject(new Error(`Failed to parse ffprobe output: ${parseErr.message}`));
+      } catch (parseErr: unknown) {
+        const msg = parseErr instanceof Error ? parseErr.message : String(parseErr);
+        reject(new Error(`Failed to parse ffprobe output: ${msg}`));
       }
     });
 

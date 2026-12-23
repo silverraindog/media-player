@@ -1,32 +1,32 @@
 export interface VaultStateSections {
-  mediaLibrary?: any[];
-  sambaTree?: any[];
-  syncLogs?: any[];
-  sambaConfig?: Record<string, any>;
-  classifierSettings?: Record<string, any>;
-  mediaExtensionConfig?: Record<string, any>;
-  transcodeConfig?: Record<string, any>;
-  customCollections?: any[];
+  mediaLibrary?: unknown[];
+  sambaTree?: unknown[];
+  syncLogs?: unknown[];
+  sambaConfig?: object;
+  classifierSettings?: object;
+  mediaExtensionConfig?: object;
+  transcodeConfig?: object;
+  customCollections?: unknown[];
   removedMediaIds?: string[];
   mediaLibrarySummary?: {
     totalItems: number;
     syncedSeriesCount: number;
   };
-  customData?: Record<string, any>;
+  customData?: Record<string, unknown>;
   version?: number;
   lastSavedAt?: string;
 }
 
-export interface IdDelta<T = any> {
+export interface IdDelta<T = Record<string, unknown>> {
   upserted: T[];
   removedIds: string[];
   order?: string[];
 }
 
 export interface SyncLogsDelta {
-  added?: any[];
+  added?: Record<string, unknown>[];
   removedIds?: string[];
-  replace?: any[];
+  replace?: Record<string, unknown>[];
   maxEntries?: number;
 }
 
@@ -37,35 +37,35 @@ export interface StringListDelta {
 
 export interface ConfigObjectPatch {
   __partial: true;
-  set?: Record<string, any>;
+  set?: Record<string, unknown>;
   deletedKeys?: string[];
 }
 
 export interface VaultStatePatch {
   __incremental: true;
-  mediaLibraryDelta?: IdDelta<any>;
-  sambaTreeDelta?: IdDelta<any>;
-  customCollectionsDelta?: IdDelta<any>;
+  mediaLibraryDelta?: IdDelta<Record<string, unknown>>;
+  sambaTreeDelta?: IdDelta<Record<string, unknown>>;
+  customCollectionsDelta?: IdDelta<Record<string, unknown>>;
   syncLogsDelta?: SyncLogsDelta;
   removedMediaIdsDelta?: StringListDelta;
   sambaConfigPatch?: ConfigObjectPatch;
   classifierSettingsPatch?: ConfigObjectPatch;
   mediaExtensionConfigPatch?: ConfigObjectPatch;
   transcodeConfigPatch?: ConfigObjectPatch;
-  mediaLibrary?: any[];
-  sambaTree?: any[];
-  syncLogs?: any[];
-  customCollections?: any[];
+  mediaLibrary?: unknown[];
+  sambaTree?: unknown[];
+  syncLogs?: unknown[];
+  customCollections?: unknown[];
   removedMediaIds?: string[];
-  sambaConfig?: Record<string, any>;
-  classifierSettings?: Record<string, any>;
-  mediaExtensionConfig?: Record<string, any>;
-  transcodeConfig?: Record<string, any>;
+  sambaConfig?: Record<string, unknown>;
+  classifierSettings?: Record<string, unknown>;
+  mediaExtensionConfig?: Record<string, unknown>;
+  transcodeConfig?: Record<string, unknown>;
 }
 
 const DEFAULT_MAX_SYNC_LOGS = 200;
 
-function isPlainObject(val: unknown): val is Record<string, any> {
+function isPlainObject(val: unknown): val is Record<string, unknown> {
   return Boolean(val) && typeof val === 'object' && !Array.isArray(val);
 }
 
@@ -111,23 +111,24 @@ export function areValuesEqual(a: unknown, b: unknown, depth = 0, budget?: { rem
  * Compacts a MediaMetadata entry before saving to vault_state.json by stripping
  * session-only blob: URLs and bulky raw text blobs already stored or regenerable.
  */
-export function compactVaultMediaItem<T extends Record<string, any>>(item: T): T {
+export function compactVaultMediaItem<T extends object>(item: T): T {
   if (!item || typeof item !== 'object') return item;
 
+  const src = item as unknown as Record<string, unknown>;
   let changed = false;
-  let copy: Record<string, any> = item;
+  let copy: Record<string, unknown> = src;
   const ensureCopy = () => {
     if (!changed) {
-      copy = { ...item };
+      copy = { ...src };
       changed = true;
     }
     return copy;
   };
 
-  if (typeof item.localBlobUrl === 'string' && item.localBlobUrl.startsWith('blob:')) {
+  if (typeof src.localBlobUrl === 'string' && src.localBlobUrl.startsWith('blob:')) {
     delete ensureCopy().localBlobUrl;
   }
-  if (typeof item.playbackUrl === 'string' && item.playbackUrl.startsWith('blob:')) {
+  if (typeof src.playbackUrl === 'string' && src.playbackUrl.startsWith('blob:')) {
     const c = ensureCopy();
     if (c.path) {
       c.playbackUrl = c.path;
@@ -135,19 +136,19 @@ export function compactVaultMediaItem<T extends Record<string, any>>(item: T): T
       delete c.playbackUrl;
     }
   }
-  if ('nfoContent' in item && item.nfoContent !== undefined) {
+  if ('nfoContent' in src && src.nfoContent !== undefined) {
     delete ensureCopy().nfoContent;
   }
-  if ('fileContent' in item && item.fileContent !== undefined) {
+  if ('fileContent' in src && src.fileContent !== undefined) {
     delete ensureCopy().fileContent;
   }
 
   if (Array.isArray(copy.seasons)) {
     let seasonsChanged = false;
-    const nextSeasons = copy.seasons.map((season: any) => {
+    const nextSeasons = (copy.seasons as Array<Record<string, unknown>>).map((season) => {
       if (!season || !Array.isArray(season.episodes)) return season;
       let epsChanged = false;
-      const nextEps = season.episodes.map((ep: any) => {
+      const nextEps = (season.episodes as Array<Record<string, unknown>>).map((ep) => {
         if (!ep || typeof ep !== 'object') return ep;
         if (typeof ep.playbackUrl === 'string' && ep.playbackUrl.startsWith('blob:')) {
           epsChanged = true;
@@ -174,7 +175,7 @@ export function compactVaultMediaItem<T extends Record<string, any>>(item: T): T
 
   if (Array.isArray(copy.tracks)) {
     let tracksChanged = false;
-    const nextTracks = copy.tracks.map((tr: any) => {
+    const nextTracks = (copy.tracks as Array<Record<string, unknown>>).map((tr) => {
       if (!tr || typeof tr !== 'object') return tr;
       if (typeof tr.playbackUrl === 'string' && tr.playbackUrl.startsWith('blob:')) {
         tracksChanged = true;
@@ -200,26 +201,29 @@ export function compactVaultSnapshot(payload: VaultStateSections): VaultStateSec
   return {
     ...payload,
     mediaLibrary: Array.isArray(payload.mediaLibrary)
-      ? payload.mediaLibrary.map((item) => compactVaultMediaItem(item))
+      ? payload.mediaLibrary.map((item) =>
+          item && typeof item === 'object' ? compactVaultMediaItem(item) : item
+        )
       : [],
     removedMediaIds: Array.isArray(payload.removedMediaIds) ? [...payload.removedMediaIds] : [],
   };
 }
 
-function getTreeNodeKey(node: any): string {
+function getTreeNodeKey(node: unknown): string {
   if (!node || typeof node !== 'object') return '';
-  return String(node.id || node.path || node.name || '');
+  const n = node as Record<string, unknown>;
+  return String(n.id || n.path || n.name || '');
 }
 
-function diffKeyedCollection<T extends Record<string, any>>(
-  prevArr: T[] | undefined,
-  nextArr: T[] | undefined,
+function diffKeyedCollection<T extends Record<string, unknown>>(
+  prevArr: T[] | unknown[] | undefined,
+  nextArr: T[] | unknown[] | undefined,
   getKey: (item: T) => string,
   transformItem?: (item: T) => T,
   deepCheckOnRefMismatch = false
 ): IdDelta<T> | null {
-  const prevList = Array.isArray(prevArr) ? prevArr : [];
-  const nextList = Array.isArray(nextArr) ? nextArr : [];
+  const prevList = (Array.isArray(prevArr) ? prevArr : []) as T[];
+  const nextList = (Array.isArray(nextArr) ? nextArr : []) as T[];
 
   if (prevList === nextList) return null;
 
@@ -290,33 +294,34 @@ function diffKeyedCollection<T extends Record<string, any>>(
 }
 
 function diffSyncLogs(
-  prevArr: any[] | undefined,
-  nextArr: any[] | undefined,
+  prevArr: unknown[] | undefined,
+  nextArr: unknown[] | undefined,
   maxEntries = DEFAULT_MAX_SYNC_LOGS
 ): SyncLogsDelta | null {
-  const prevList = Array.isArray(prevArr) ? prevArr : [];
-  const nextList = Array.isArray(nextArr) ? nextArr : [];
+  const prevList = (Array.isArray(prevArr) ? prevArr : []) as Array<Record<string, unknown>>;
+  const nextList = (Array.isArray(nextArr) ? nextArr : []) as Array<Record<string, unknown>>;
 
   if (prevList === nextList) return null;
   if (nextList.length === 0) {
     return prevList.length === 0 ? null : { replace: [] };
   }
 
-  const prevIds = new Set(prevList.map((l) => l?.id).filter(Boolean));
-  const added: any[] = [];
+  const prevIds = new Set(prevList.map((l) => (typeof l?.id === 'string' ? l.id : '')).filter(Boolean));
+  const added: Record<string, unknown>[] = [];
   for (let i = 0; i < nextList.length; i++) {
     const entry = nextList[i];
-    if (entry?.id && !prevIds.has(entry.id)) {
+    const id = typeof entry?.id === 'string' ? entry.id : '';
+    if (id && !prevIds.has(id)) {
       added.push(entry);
     }
   }
 
   // Check whether any existing log disappeared unexpectedly (other than tail truncation at maxEntries)
-  const nextIds = new Set(nextList.map((l) => l?.id).filter(Boolean));
+  const nextIds = new Set(nextList.map((l) => (typeof l?.id === 'string' ? l.id : '')).filter(Boolean));
   const removedIds: string[] = [];
   const expectedSurviving = Math.max(0, maxEntries - added.length);
   for (let i = 0; i < prevList.length; i++) {
-    const id = prevList[i]?.id;
+    const id = typeof prevList[i]?.id === 'string' ? (prevList[i].id as string) : '';
     if (id && !nextIds.has(id) && i < expectedSurviving) {
       removedIds.push(id);
     }
@@ -363,8 +368,8 @@ function diffStringList(
 }
 
 function diffConfigObject(
-  prevObj: Record<string, any> | undefined,
-  nextObj: Record<string, any> | undefined
+  prevObj: object | undefined,
+  nextObj: object | undefined
 ): ConfigObjectPatch | null {
   if (prevObj === nextObj) return null;
   if (!isPlainObject(nextObj)) return null;
@@ -373,7 +378,7 @@ function diffConfigObject(
     return { __partial: true, set: { ...nextObj } };
   }
 
-  const set: Record<string, any> = {};
+  const set: Record<string, unknown> = {};
   const deletedKeys: string[] = [];
 
   for (const key of Object.keys(nextObj)) {
@@ -415,10 +420,10 @@ export function buildVaultStatePatch(
       mediaLibrary: compacted.mediaLibrary,
       sambaTree: compacted.sambaTree,
       syncLogs: compacted.syncLogs,
-      sambaConfig: compacted.sambaConfig,
-      classifierSettings: compacted.classifierSettings,
-      mediaExtensionConfig: compacted.mediaExtensionConfig,
-      transcodeConfig: compacted.transcodeConfig,
+      sambaConfig: compacted.sambaConfig as Record<string, unknown> | undefined,
+      classifierSettings: compacted.classifierSettings as Record<string, unknown> | undefined,
+      mediaExtensionConfig: compacted.mediaExtensionConfig as Record<string, unknown> | undefined,
+      transcodeConfig: compacted.transcodeConfig as Record<string, unknown> | undefined,
       customCollections: compacted.customCollections,
       removedMediaIds: compacted.removedMediaIds,
     };
@@ -430,7 +435,7 @@ export function buildVaultStatePatch(
   const mediaDelta = diffKeyedCollection(
     prevSnapshot.mediaLibrary,
     nextPayload.mediaLibrary,
-    (m) => String(m?.id || ''),
+    (m) => String((m as Record<string, unknown>)?.id || ''),
     compactVaultMediaItem
   );
   if (mediaDelta) {
@@ -453,7 +458,7 @@ export function buildVaultStatePatch(
   const collectionsDelta = diffKeyedCollection(
     prevSnapshot.customCollections,
     nextPayload.customCollections,
-    (c) => String(c?.id || '')
+    (c) => String((c as Record<string, unknown>)?.id || '')
   );
   if (collectionsDelta) {
     patch.customCollectionsDelta = collectionsDelta;
@@ -505,29 +510,30 @@ export function buildVaultStatePatch(
   return hasChanges ? patch : null;
 }
 
-export function isVaultStatePatch(payload: any): payload is VaultStatePatch {
+export function isVaultStatePatch(payload: unknown): payload is VaultStatePatch {
   if (!payload || typeof payload !== 'object') return false;
+  const p = payload as Record<string, unknown>;
   return Boolean(
-    payload.__incremental === true ||
-      payload.mediaLibraryDelta ||
-      payload.sambaTreeDelta ||
-      payload.customCollectionsDelta ||
-      payload.syncLogsDelta ||
-      payload.removedMediaIdsDelta ||
-      payload.sambaConfigPatch ||
-      payload.classifierSettingsPatch ||
-      payload.mediaExtensionConfigPatch ||
-      payload.transcodeConfigPatch
+    p.__incremental === true ||
+      p.mediaLibraryDelta ||
+      p.sambaTreeDelta ||
+      p.customCollectionsDelta ||
+      p.syncLogsDelta ||
+      p.removedMediaIdsDelta ||
+      p.sambaConfigPatch ||
+      p.classifierSettingsPatch ||
+      p.mediaExtensionConfigPatch ||
+      p.transcodeConfigPatch
   );
 }
 
-function applyIdDelta<T extends Record<string, any>>(
-  existingArr: T[] | undefined,
+function applyIdDelta<T extends Record<string, unknown>>(
+  existingArr: T[] | unknown[] | undefined,
   delta: IdDelta<T>,
   getKey: (item: T) => string,
   transformItem?: (item: T) => T
 ): T[] {
-  const base = Array.isArray(existingArr) ? existingArr : [];
+  const base = (Array.isArray(existingArr) ? existingArr : []) as T[];
   const removeSet = new Set(Array.isArray(delta.removedIds) ? delta.removedIds : []);
   const upsertedList = Array.isArray(delta.upserted) ? delta.upserted : [];
 
@@ -588,12 +594,12 @@ function applyIdDelta<T extends Record<string, any>>(
   return result;
 }
 
-function applySyncLogsDelta(existingArr: any[] | undefined, delta: SyncLogsDelta): any[] {
+function applySyncLogsDelta(existingArr: unknown[] | undefined, delta: SyncLogsDelta): Record<string, unknown>[] {
   if (Array.isArray(delta.replace)) {
     return delta.replace;
   }
 
-  const base = Array.isArray(existingArr) ? existingArr : [];
+  const base = (Array.isArray(existingArr) ? existingArr : []) as Array<Record<string, unknown>>;
   const removeSet = new Set(Array.isArray(delta.removedIds) ? delta.removedIds : []);
   const added = Array.isArray(delta.added) ? delta.added : [];
   const maxEntries = typeof delta.maxEntries === 'number' && delta.maxEntries > 0
@@ -601,11 +607,11 @@ function applySyncLogsDelta(existingArr: any[] | undefined, delta: SyncLogsDelta
     : DEFAULT_MAX_SYNC_LOGS;
 
   const seen = new Set<string>();
-  const merged: any[] = [];
+  const merged: Record<string, unknown>[] = [];
 
   for (let i = 0; i < added.length; i++) {
     const entry = added[i];
-    const id = entry?.id;
+    const id = typeof entry?.id === 'string' ? entry.id : '';
     if (id) {
       if (seen.has(id)) continue;
       seen.add(id);
@@ -615,7 +621,7 @@ function applySyncLogsDelta(existingArr: any[] | undefined, delta: SyncLogsDelta
 
   for (let i = 0; i < base.length; i++) {
     const entry = base[i];
-    const id = entry?.id;
+    const id = typeof entry?.id === 'string' ? (entry.id as string) : '';
     if (id && (removeSet.has(id) || seen.has(id))) continue;
     if (id) seen.add(id);
     merged.push(entry);
@@ -645,10 +651,10 @@ function applyStringListDelta(
 }
 
 function applyConfigObjectPatch(
-  existingObj: Record<string, any> | undefined,
+  existingObj: Record<string, unknown> | undefined,
   patch: ConfigObjectPatch
-): Record<string, any> {
-  const next: Record<string, any> = isPlainObject(existingObj) ? { ...existingObj } : {};
+): Record<string, unknown> {
+  const next: Record<string, unknown> = isPlainObject(existingObj) ? { ...existingObj } : {};
   if (Array.isArray(patch.deletedKeys)) {
     for (const key of patch.deletedKeys) {
       delete next[key];
@@ -670,12 +676,12 @@ export function applyVaultStatePatch<T extends VaultStateSections>(
   existingState: T | null | undefined,
   incoming: Partial<VaultStateSections> | VaultStatePatch | null | undefined
 ): T {
-  const base: Record<string, any> = isPlainObject(existingState) ? { ...existingState } : {};
+  const base: Record<string, unknown> = isPlainObject(existingState) ? { ...existingState } : {};
   if (!incoming || typeof incoming !== 'object') {
     return base as T;
   }
 
-  const p = incoming as Record<string, any>;
+  const p = incoming as Record<string, unknown>;
 
   // Direct section replacements (used for initial baseline, backup restore, or legacy callers)
   const directKeys = [
@@ -694,57 +700,62 @@ export function applyVaultStatePatch<T extends VaultStateSections>(
 
   for (const key of directKeys) {
     if (Object.prototype.hasOwnProperty.call(p, key) && p[key] !== undefined) {
+      const val = p[key];
       base[key] =
-        key === 'mediaLibrary' && Array.isArray(p[key])
-          ? p[key].map((item: any) => compactVaultMediaItem(item))
-          : p[key];
+        key === 'mediaLibrary' && Array.isArray(val)
+          ? val.map((item) => compactVaultMediaItem(item as Record<string, unknown>))
+          : val;
     }
   }
 
   // Incremental delta sections
   if (p.mediaLibraryDelta) {
     base.mediaLibrary = applyIdDelta(
-      base.mediaLibrary,
-      p.mediaLibraryDelta,
+      base.mediaLibrary as Record<string, unknown>[] | undefined,
+      p.mediaLibraryDelta as IdDelta<Record<string, unknown>>,
       (m) => String(m?.id || ''),
       compactVaultMediaItem
     );
   }
   if (p.sambaTreeDelta) {
-    base.sambaTree = applyIdDelta(base.sambaTree, p.sambaTreeDelta, getTreeNodeKey);
+    base.sambaTree = applyIdDelta(
+      base.sambaTree as Record<string, unknown>[] | undefined,
+      p.sambaTreeDelta as IdDelta<Record<string, unknown>>,
+      getTreeNodeKey
+    );
   }
   if (p.customCollectionsDelta) {
     base.customCollections = applyIdDelta(
-      base.customCollections,
-      p.customCollectionsDelta,
+      base.customCollections as Record<string, unknown>[] | undefined,
+      p.customCollectionsDelta as IdDelta<Record<string, unknown>>,
       (c) => String(c?.id || '')
     );
   }
   if (p.syncLogsDelta) {
-    base.syncLogs = applySyncLogsDelta(base.syncLogs, p.syncLogsDelta);
+    base.syncLogs = applySyncLogsDelta(base.syncLogs as unknown[] | undefined, p.syncLogsDelta as SyncLogsDelta);
   }
   if (p.removedMediaIdsDelta) {
-    base.removedMediaIds = applyStringListDelta(base.removedMediaIds, p.removedMediaIdsDelta);
+    base.removedMediaIds = applyStringListDelta(base.removedMediaIds as string[] | undefined, p.removedMediaIdsDelta as StringListDelta);
   }
 
   // Incremental config object patches
   if (p.sambaConfigPatch) {
-    base.sambaConfig = applyConfigObjectPatch(base.sambaConfig, p.sambaConfigPatch);
+    base.sambaConfig = applyConfigObjectPatch(base.sambaConfig as Record<string, unknown> | undefined, p.sambaConfigPatch as ConfigObjectPatch);
   }
   if (p.classifierSettingsPatch) {
     base.classifierSettings = applyConfigObjectPatch(
-      base.classifierSettings,
-      p.classifierSettingsPatch
+      base.classifierSettings as Record<string, unknown> | undefined,
+      p.classifierSettingsPatch as ConfigObjectPatch
     );
   }
   if (p.mediaExtensionConfigPatch) {
     base.mediaExtensionConfig = applyConfigObjectPatch(
-      base.mediaExtensionConfig,
-      p.mediaExtensionConfigPatch
+      base.mediaExtensionConfig as Record<string, unknown> | undefined,
+      p.mediaExtensionConfigPatch as ConfigObjectPatch
     );
   }
   if (p.transcodeConfigPatch) {
-    base.transcodeConfig = applyConfigObjectPatch(base.transcodeConfig, p.transcodeConfigPatch);
+    base.transcodeConfig = applyConfigObjectPatch(base.transcodeConfig as Record<string, unknown> | undefined, p.transcodeConfigPatch as ConfigObjectPatch);
   }
 
   return base as T;

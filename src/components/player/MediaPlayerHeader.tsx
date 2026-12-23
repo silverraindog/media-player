@@ -10,6 +10,7 @@ import {
   Activity,
   Network,
   Eye,
+  Keyboard,
 } from 'lucide-react';
 import { MediaMetadata, EpisodeMetadata, TrackMetadata } from '../../types';
 
@@ -34,6 +35,8 @@ export interface MediaPlayerHeaderProps {
   onOpenVideoSrcMonitor: () => void;
   onToggleDiagnostics: () => void;
   onForceTranscode: () => void;
+  showShortcuts?: boolean;
+  onToggleShortcuts?: () => void;
   onClose: () => void;
 }
 
@@ -58,6 +61,8 @@ export const MediaPlayerHeader: React.FC<MediaPlayerHeaderProps> = ({
   onOpenVideoSrcMonitor,
   onToggleDiagnostics,
   onForceTranscode,
+  showShortcuts = false,
+  onToggleShortcuts,
   onClose,
 }) => {
   return (
@@ -228,6 +233,22 @@ export const MediaPlayerHeader: React.FC<MediaPlayerHeaderProps> = ({
           <Sliders className="w-3.5 h-3.5" />
           <span className="hidden sm:inline">Force Transcode</span>
         </button>
+
+        {onToggleShortcuts && (
+          <button
+            type="button"
+            onClick={onToggleShortcuts}
+            className={`p-2 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+              showShortcuts
+                ? 'bg-indigo-600 text-white'
+                : 'text-slate-400 hover:text-white hover:bg-slate-800'
+            }`}
+            title="Keyboard Shortcuts (?)"
+            aria-label="Keyboard Shortcuts"
+          >
+            <Keyboard className="w-4 h-4" />
+          </button>
+        )}
 
         <button
           onClick={onClose}

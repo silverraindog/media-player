@@ -4,7 +4,26 @@ import { MetadataRouterDeps, parseAiJsonSafe, toOptionalInt } from './types';
 const CATEGORIZE_CACHE_TTL_MS = 15 * 60 * 1000;
 const CATEGORIZE_MAX_CACHE_ENTRIES = 200;
 
-type CategorizePayload = { success: boolean; source: string; data: any };
+interface LiveArtResult {
+  posterUrl?: string;
+  fanartUrl?: string;
+  overview?: string;
+  genres?: string[];
+  rating?: number;
+  cast?: unknown[];
+  episodes?: Array<{
+    seasonNumber?: number;
+    episodeNumber?: number;
+    title?: string;
+    airDate?: string;
+    plot?: string;
+    rating?: number;
+    [key: string]: unknown;
+  }>;
+  [key: string]: unknown;
+}
+
+type CategorizePayload = { success: boolean; source: string; data: Record<string, unknown> };
 
 export function registerSearchAndCategorizeRoutes(router: Router, deps: MetadataRouterDeps): void {
   const {
@@ -37,12 +56,12 @@ export function registerSearchAndCategorizeRoutes(router: Router, deps: Metadata
       }
 
       const parsedYear = toOptionalInt(year);
-      const fallbackKnowledge: any = resolveMediaKnowledge(cleanQuery, type, parsedYear);
-      let liveArt: any = {};
+      const fallbackKnowledge: Record<string, unknown> = (resolveMediaKnowledge(cleanQuery, type, parsedYear) || {}) as Record<string, unknown>;
+      let liveArt: LiveArtResult = {};
 
       // Pre-fetch authentic poster & fanart from OMDb / TVMaze / iTunes safely
       try {
-        liveArt = await fetchMediaArt(cleanQuery, type, parsedYear);
+        liveArt = ((await fetchMediaArt(cleanQuery, type, parsedYear)) || {}) as LiveArtResult;
         if (liveArt?.posterUrl) fallbackKnowledge.posterUrl = liveArt.posterUrl;
         if (liveArt?.fanartUrl) fallbackKnowledge.fanartUrl = liveArt.fanartUrl;
         if (liveArt?.overview) fallbackKnowledge.overview = liveArt.overview;
@@ -86,13 +105,14 @@ Ensure high factual accuracy.`;
 
       const aiText = await callGeminiWithTimeout(prompt, 4500);
       if (aiText) {
-        const parsedData = parseAiJsonSafe<any>(aiText, 'metadataRoutes:search');
+        const parsedData = parseAiJsonSafe<Record<string, unknown>>(aiText, 'metadataRoutes:search');
         if (parsedData && parsedData.title) {
           parsedData.id = `${type}-${Date.now()}`;
           parsedData.source = liveArt?.posterUrl ? 'omdb-gemini' : 'gemini-ai';
           if (liveArt?.posterUrl) parsedData.posterUrl = liveArt.posterUrl;
           if (liveArt?.fanartUrl) parsedData.fanartUrl = liveArt.fanartUrl;
-          if (liveArt?.cast && (!parsedData.cast || parsedData.cast.length === 0)) parsedData.cast = liveArt.cast;
+          const castArr = Array.isArray(parsedData.cast) ? parsedData.cast : [];
+          if (liveArt?.cast && castArr.length === 0) parsedData.cast = liveArt.cast;
 
           return res.json({
             success: true,
@@ -109,10 +129,10 @@ Ensure high factual accuracy.`;
           ...fallbackKnowledge,
         },
       });
-    } catch (error: any) {
+    } catch (error: unknown) {
       console.error('Metadata search endpoint fallback:', error);
       const cleanQuery = String(req.body?.query || 'Unknown Media').trim();
-      const fallback = resolveMediaKnowledge(cleanQuery, req.body?.type || 'movie');
+      const fallback = (resolveMediaKnowledge(cleanQuery, req.body?.type || 'movie') || {}) as Record<string, unknown>;
       return res.json({
         success: true,
         source: 'error-safe-fallback',
@@ -155,9 +175,9 @@ Ensure high factual accuracy.`;
       }
 
       const resolveTask = (async (): Promise<CategorizePayload> => {
-        let fallbackData: any = {};
+        let fallbackData: Record<string, unknown> = {};
         try {
-          fallbackData = resolveMediaKnowledge(cleanTitle, type, validYear) || {};
+          fallbackData = (resolveMediaKnowledge(cleanTitle, type, validYear) || {}) as Record<string, unknown>;
         } catch (knowErr) {
           console.warn('Knowledge resolution fallback error:', knowErr);
           fallbackData = {
@@ -169,10 +189,10 @@ Ensure high factual accuracy.`;
           };
         }
 
-        let liveArt: any = {};
+        let liveArt: LiveArtResult = {};
 
         try {
-          liveArt = await fetchMediaArt(cleanTitle, type !== 'all' ? type : undefined, validYear);
+          liveArt = ((await fetchMediaArt(cleanTitle, type !== 'all' ? type : undefined, validYear)) || {}) as LiveArtResult;
           if (liveArt?.posterUrl) fallbackData.posterUrl = liveArt.posterUrl;
           if (liveArt?.fanartUrl) fallbackData.fanartUrl = liveArt.fanartUrl;
           if (liveArt?.overview) fallbackData.overview = liveArt.overview;
@@ -180,8 +200,17 @@ Ensure high factual accuracy.`;
           if (liveArt?.rating) fallbackData.rating = liveArt.rating;
           if (liveArt?.cast) fallbackData.cast = liveArt.cast;
           if (liveArt?.episodes && liveArt.episodes.length > 0) {
-            const seasonMap = new Map<number, any[]>();
-            liveArt.episodes.forEach((ep: any) => {
+            interface EpisodeItem {
+              seasonNumber?: number;
+              episodeNumber?: number;
+              title?: string;
+              airDate?: string;
+              plot?: string;
+              rating?: number;
+              [key: string]: unknown;
+            }
+            const seasonMap = new Map<number, EpisodeItem[]>();
+            liveArt.episodes.forEach((ep) => {
               const s = ep.seasonNumber || 1;
               if (!seasonMap.has(s)) seasonMap.set(s, []);
               seasonMap.get(s)!.push(ep);
@@ -269,13 +298,14 @@ Return a single JSON object with EXACT structure:
 
         const aiText = await callGeminiWithTimeout(prompt, 4500);
         if (aiText) {
-          const parsed = parseAiJsonSafe<any>(aiText, 'metadataRoutes:categorize');
+          const parsed = parseAiJsonSafe<Record<string, unknown>>(aiText, 'metadataRoutes:categorize');
           if (parsed && parsed.title) {
             parsed.id = `${parsed.type || 'media'}-${Date.now()}`;
             parsed.source = liveArt?.posterUrl ? 'omdb-gemini-categorizer' : 'gemini-ai-categorizer';
             if (liveArt?.posterUrl) parsed.posterUrl = liveArt.posterUrl;
             if (liveArt?.fanartUrl) parsed.fanartUrl = liveArt.fanartUrl;
-            if (liveArt?.cast && (!parsed.cast || parsed.cast.length === 0)) parsed.cast = liveArt.cast;
+            const parsedCast = Array.isArray(parsed.cast) ? parsed.cast : [];
+            if (liveArt?.cast && parsedCast.length === 0) parsed.cast = liveArt.cast;
 
             const payload: CategorizePayload = {
               success: true,
@@ -306,14 +336,14 @@ Return a single JSON object with EXACT structure:
       } finally {
         serverCategorizeInFlight.delete(cacheKey);
       }
-    } catch (error: any) {
+    } catch (error: unknown) {
       console.error('Categorize endpoint fallback:', error);
       const rawName = req.body?.name || req.body?.title || req.body?.query || 'Unknown Media';
       const cleanTitle = typeof rawName === 'string' ? rawName.trim() : String(rawName).trim();
       const validYear = toOptionalInt(req.body?.year);
-      let fallback: any = {};
+      let fallback: Record<string, unknown> = {};
       try {
-        fallback = resolveMediaKnowledge(cleanTitle, req.body?.type || 'all', validYear);
+        fallback = (resolveMediaKnowledge(cleanTitle, req.body?.type || 'all', validYear) || {}) as Record<string, unknown>;
       } catch (fallbackErr) {
         console.warn('[metadataRoutes:categorize] resolveMediaKnowledge failed:', fallbackErr);
         fallback = {
@@ -366,9 +396,10 @@ Return a single JSON object with EXACT structure:
           ...secondaryData,
         },
       });
-    } catch (error: any) {
+    } catch (error: unknown) {
       console.error('Secondary metadata fallback endpoint error:', error);
-      return res.status(500).json({ success: false, error: error?.message || 'Server error' });
+      const msg = error instanceof Error ? error.message : 'Server error';
+      return res.status(500).json({ success: false, error: msg });
     }
   });
 }

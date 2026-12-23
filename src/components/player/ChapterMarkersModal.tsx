@@ -2,6 +2,12 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { motion, AnimatePresence, useReducedMotion } from 'motion/react';
 import { Bookmark, Trash2, X, Plus, Film, RefreshCw } from 'lucide-react';
 import { resolveBackendUrl } from '../../lib/api';
+import {
+  isTauriEnvironment,
+  getChapterBookmarksTauri,
+  addChapterBookmarkTauri,
+  deleteChapterBookmarkTauri,
+} from '../../utils/tauriBridge';
 
 export interface ProbeChapterItem {
   id: number;
@@ -63,6 +69,13 @@ export const ChapterMarkersModal: React.FC<ChapterMarkersModalProps> = ({
     setLoading(true);
     setError(null);
     try {
+      if (isTauriEnvironment()) {
+        const tauriBookmarks = await getChapterBookmarksTauri(mediaId);
+        if (tauriBookmarks) {
+          setBookmarks(tauriBookmarks);
+          return;
+        }
+      }
       const res = await fetch(resolveBackendUrl(`/api/media/settings/${encodeURIComponent(mediaId)}/bookmarks`));
       if (!res.ok) {
         const errBody = await res.json().catch(() => ({}));
@@ -89,12 +102,23 @@ export const ChapterMarkersModal: React.FC<ChapterMarkersModalProps> = ({
     setSaving(true);
     setError(null);
     try {
+      const ts = Math.max(0, Math.floor(currentSeconds));
+      if (isTauriEnvironment()) {
+        const created = await addChapterBookmarkTauri(mediaId, newTitle.trim(), ts);
+        if (created) {
+          setBookmarks((prev) =>
+            [...prev, created].sort((a, b) => a.timestamp_seconds - b.timestamp_seconds)
+          );
+          setNewTitle('');
+          return;
+        }
+      }
       const res = await fetch(resolveBackendUrl(`/api/media/settings/${encodeURIComponent(mediaId)}/bookmarks`), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           title: newTitle.trim(),
-          timestampSeconds: Math.max(0, Math.floor(currentSeconds)),
+          timestampSeconds: ts,
         }),
       });
       if (!res.ok) {
@@ -119,6 +143,13 @@ export const ChapterMarkersModal: React.FC<ChapterMarkersModalProps> = ({
     if (!mediaId) return;
     setError(null);
     try {
+      if (isTauriEnvironment()) {
+        const deleted = await deleteChapterBookmarkTauri(mediaId, bookmarkId);
+        if (deleted) {
+          setBookmarks((prev) => prev.filter((b) => b.id !== bookmarkId));
+          return;
+        }
+      }
       const res = await fetch(
         resolveBackendUrl(
           `/api/media/settings/${encodeURIComponent(mediaId)}/bookmarks/${encodeURIComponent(bookmarkId)}`

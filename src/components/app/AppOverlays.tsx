@@ -27,6 +27,7 @@ const FolderClassifierModal = lazy(() => import('../FolderClassifierModal').then
 const ApiDebuggerOverlay = lazy(() => import('../ApiDebuggerOverlay').then((m) => ({ default: m.ApiDebuggerOverlay })));
 const FullDiskAccessOverlay = lazy(() => import('../FullDiskAccessOverlay').then((m) => ({ default: m.FullDiskAccessOverlay })));
 const VaultStorageBackupModal = lazy(() => import('../VaultStorageBackupModal').then((m) => ({ default: m.VaultStorageBackupModal })));
+const CommandPaletteModal = lazy(() => import('../CommandPaletteModal').then((m) => ({ default: m.CommandPaletteModal })));
 
 interface AppOverlaysProps {
   detailModalMedia: MediaMetadata | null;
@@ -82,6 +83,14 @@ interface AppOverlaysProps {
   dispatchMediaLibrary: (action: any) => void;
   setCustomCollections: (cols: MediaCollection[]) => void;
   persistVaultSnapshot: () => Promise<void> | void;
+  isCommandPaletteOpen: boolean;
+  setIsCommandPaletteOpen: (v: boolean) => void;
+  onScanSamba: () => void;
+  onQuickSync: () => void;
+  onTriggerLocalImport: () => void;
+  onOpenManualMatch: () => void;
+  onOpenApiDebugger: () => void;
+  onExportLibraryBackup: () => void;
   showToast: (msg: string) => void;
   toastMessage: string | null;
 }
@@ -128,6 +137,14 @@ export const AppOverlays: React.FC<AppOverlaysProps> = ({
   dispatchMediaLibrary,
   setCustomCollections,
   persistVaultSnapshot,
+  isCommandPaletteOpen,
+  setIsCommandPaletteOpen,
+  onScanSamba,
+  onQuickSync,
+  onTriggerLocalImport,
+  onOpenManualMatch,
+  onOpenApiDebugger,
+  onExportLibraryBackup,
   showToast,
   toastMessage,
 }) => {
@@ -358,6 +375,30 @@ export const AppOverlays: React.FC<AppOverlaysProps> = ({
             onForceSaveToDisk={async () => {
               await persistVaultSnapshot();
             }}
+            showToast={showToast}
+          />
+        </Suspense>
+      )}
+
+      {isCommandPaletteOpen && (
+        <Suspense fallback={null}>
+          <CommandPaletteModal
+            isOpen={isCommandPaletteOpen}
+            onClose={() => setIsCommandPaletteOpen(false)}
+            mediaLibrary={mediaLibrary}
+            onNavigateTab={setActiveTab}
+            onPlayMedia={(m) => handlePlayMedia(m)}
+            onOpenDetails={(m) => setDetailModalMedia(m)}
+            onOpenInNfoStudio={(m) => {
+              setNfoTargetMedia(m);
+              setActiveTab('nfo-studio');
+            }}
+            onScanSamba={onScanSamba}
+            onQuickSync={onQuickSync}
+            onTriggerLocalImport={onTriggerLocalImport}
+            onOpenManualMatch={onOpenManualMatch}
+            onOpenApiDebugger={onOpenApiDebugger}
+            onExportLibraryBackup={onExportLibraryBackup}
             showToast={showToast}
           />
         </Suspense>

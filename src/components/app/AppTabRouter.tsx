@@ -1,4 +1,5 @@
 import React, { Suspense, lazy } from 'react';
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import {
   AppTab,
   ClassifierSettings,
@@ -114,9 +115,18 @@ interface AppTabRouterProps {
 
 export const AppTabRouter: React.FC<AppTabRouterProps> = (props) => {
   const { activeTab } = props;
+  const prefersReducedMotion = useReducedMotion();
 
   return (
     <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6">
+      <AnimatePresence mode="wait">
+        <motion.div
+          key={activeTab}
+          initial={prefersReducedMotion ? { opacity: 1 } : { opacity: 0, y: 6 }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={prefersReducedMotion ? { opacity: 1 } : { opacity: 0, y: -4 }}
+          transition={{ duration: prefersReducedMotion ? 0 : 0.16, ease: 'easeOut' }}
+        >
       {activeTab === 'search' && (
         <ErrorBoundary tabName="Search & Metadata">
           <Suspense fallback={TabLoadingFallback}>
@@ -194,6 +204,18 @@ export const AppTabRouter: React.FC<AppTabRouterProps> = (props) => {
               allMediaLibrary={props.mediaLibrary}
               onOpenInNfoStudio={props.handleOpenInNfoStudio}
               onWatchlistCountChange={props.setWatchlistCount}
+              customCollections={props.customCollections}
+              onAddItemsToCollection={async (collectionId, items) => {
+                const target = props.customCollections.find((c) => c.id === collectionId);
+                if (!target) return;
+                const nextIds = Array.from(new Set([...target.itemIds, ...items.map((m) => m.id)]));
+                await props.handleUpdateCollection({
+                  ...target,
+                  itemIds: nextIds,
+                  updatedAt: new Date().toISOString(),
+                });
+              }}
+              onShowToast={props.showToast}
             />
           </Suspense>
         </ErrorBoundary>
@@ -224,6 +246,8 @@ export const AppTabRouter: React.FC<AppTabRouterProps> = (props) => {
             <DeduplicationManagerTab
               mediaLibrary={props.mediaLibrary}
               onRemoveItem={props.handleRemoveSingleMediaItem}
+              onOpenDetails={props.handleOpenDetails}
+              onOpenInNfoStudio={props.handleOpenInNfoStudio}
             />
           </Suspense>
         </ErrorBoundary>
@@ -372,6 +396,8 @@ export const AppTabRouter: React.FC<AppTabRouterProps> = (props) => {
           </Suspense>
         </ErrorBoundary>
       )}
+        </motion.div>
+      </AnimatePresence>
     </main>
   );
 };

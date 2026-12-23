@@ -61,9 +61,10 @@ export function registerSambaDiagnosticsRoutes(router: Router): void {
           fs.accessSync(target, fs.constants.R_OK);
           readable = true;
           accessible = true;
-        } catch (accErr: any) {
+        } catch (accErr: unknown) {
           accessDenied = true;
-          errorCode = accErr.code || 'EACCES';
+          const accErrObj = accErr as { code?: string };
+          errorCode = accErrObj.code || 'EACCES';
         }
 
         try {
@@ -97,8 +98,8 @@ export function registerSambaDiagnosticsRoutes(router: Router): void {
                     if (found) return found;
                   }
                 }
-              } catch (err: any) {
-                console.warn(`[check-path] findPlayable error on "${dirPath}":`, err?.message || err);
+              } catch (err: unknown) {
+                console.warn(`[check-path] findPlayable error on "${dirPath}":`, err instanceof Error ? err.message : err);
               }
               return null;
             };
@@ -109,16 +110,17 @@ export function registerSambaDiagnosticsRoutes(router: Router): void {
               firstPlayableRelPath = path.relative(target, foundPlayable).replace(/\\/g, '/');
             }
           }
-        } catch (err: any) {
-          if (!errorCode) errorCode = err.code || err.message;
-          console.warn(`[check-path] stat error on ${target}:`, err?.message);
+        } catch (err: unknown) {
+          const errObj = err as { code?: string; message?: string };
+          if (!errorCode) errorCode = errObj.code || errObj.message || 'EACCES';
+          console.warn(`[check-path] stat error on ${target}:`, err instanceof Error ? err.message : err);
         }
 
         try {
           fs.accessSync(target, fs.constants.W_OK);
           writable = true;
-        } catch (err: any) {
-          console.warn(`[check-path] write permission probe failed on "${target}":`, err?.message || err);
+        } catch (err: unknown) {
+          console.warn(`[check-path] write permission probe failed on "${target}":`, err instanceof Error ? err.message : err);
         }
       } else {
         errorCode = 'ENOENT';
@@ -149,8 +151,10 @@ export function registerSambaDiagnosticsRoutes(router: Router): void {
         mode: statMode ? (statMode & 0o777).toString(8) : undefined,
         message,
       });
-    } catch (e: any) {
-      console.warn(`[check-path] Exception on "${clean}":`, e.message);
+    } catch (e: unknown) {
+      const eObj = e as { message?: string; code?: string };
+      const errMessage = e instanceof Error ? e.message : String(e);
+      console.warn(`[check-path] Exception on "${clean}":`, errMessage);
       return res.json({
         exists: false,
         accessible: false,
@@ -159,9 +163,9 @@ export function registerSambaDiagnosticsRoutes(router: Router): void {
         rawInput,
         path: clean,
         resolvedPath,
-        error: e.message,
-        errorCode: e.code || 'UNKNOWN',
-        message: `Error verifying host path: ${e.message}`,
+        error: errMessage,
+        errorCode: eObj.code || 'UNKNOWN',
+        message: `Error verifying host path: ${errMessage}`,
       });
     }
   });
@@ -230,8 +234,10 @@ export function registerSambaDiagnosticsRoutes(router: Router): void {
     let stdPath: string;
     try {
       stdPath = assertAllowedSambaPath(candidateStd, { rejectDotfiles: true });
-    } catch (err: any) {
-      return res.status(err instanceof SambaPathAccessError ? err.statusCode : 403).json({ error: err?.message || 'Access denied.' });
+    } catch (err: unknown) {
+      const statusCode = err instanceof SambaPathAccessError ? err.statusCode : 403;
+      const message = err instanceof Error ? err.message : 'Access denied.';
+      return res.status(statusCode).json({ error: message });
     }
     const rawPathExists = isAllowedSambaPath(rawInput, { rejectDotfiles: true }) ? fs.existsSync(rawInput) : false;
     const normalizedPathExists = fs.existsSync(stdPath);
@@ -253,8 +259,8 @@ export function registerSambaDiagnosticsRoutes(router: Router): void {
         if (isDir) {
           fileCount = fs.readdirSync(stdPath).length;
         }
-      } catch (err: any) {
-        error = err.message;
+      } catch (err: unknown) {
+        error = err instanceof Error ? err.message : String(err);
       }
     } else {
       error = `Path "${stdPath}" not found on filesystem. Parent directory "${parentPath}" exists: ${parentExists}.`;
@@ -306,8 +312,10 @@ export function registerSambaDiagnosticsRoutes(router: Router): void {
     let resolved_path: string;
     try {
       resolved_path = assertAllowedSambaPath(candidateResolved, { rejectDotfiles: true });
-    } catch (err: any) {
-      return res.status(err instanceof SambaPathAccessError ? err.statusCode : 403).json({ error: err?.message || 'Access denied.' });
+    } catch (err: unknown) {
+      const statusCode = err instanceof SambaPathAccessError ? err.statusCode : 403;
+      const message = err instanceof Error ? err.message : 'Access denied.';
+      return res.status(statusCode).json({ error: message });
     }
     let exists = false;
     let is_dir = false;
@@ -327,9 +335,10 @@ export function registerSambaDiagnosticsRoutes(router: Router): void {
       permissions = `Mode: ${(st.mode & 0o777).toString(8)}`;
       size_bytes = st.size;
       diagnostic_notes.push(`fs.stat success: exists=true, is_dir=${is_dir}, is_file=${is_file}, size=${size_bytes} bytes, permissions=${permissions}`);
-    } catch (err: any) {
-      metadata_error = err.message;
-      diagnostic_notes.push(`fs.stat error on '${resolved_path}': ${err.message}`);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      metadata_error = msg;
+      diagnostic_notes.push(`fs.stat error on '${resolved_path}': ${msg}`);
     }
 
     const parent_path = path.dirname(resolved_path);
@@ -338,7 +347,20 @@ export function registerSambaDiagnosticsRoutes(router: Router): void {
     diagnostic_notes.push(`Parent directory '${parent_path}': exists=${parent_exists}`);
 
     const inspected_dir = is_dir ? resolved_path : (parent_exists ? parent_path : '');
-    const artifacts: any[] = [];
+    interface PathArtifact {
+      name: string;
+      raw_os_string: string;
+      is_valid_unicode: boolean;
+      is_dir: boolean;
+      is_file: boolean;
+      size_bytes: number;
+      permissions: string;
+      hex_bytes: string;
+      has_hidden_control_chars: boolean;
+      has_trailing_space: boolean;
+      is_appledouble: boolean;
+    }
+    const artifacts: PathArtifact[] = [];
     let file_count = 0;
     try {
       if (!inspected_dir) {
@@ -364,8 +386,8 @@ export function registerSambaDiagnosticsRoutes(router: Router): void {
           const est = fs.statSync(path.join(inspected_dir, name));
           entry_size = est.size;
           entry_perm = `Mode: ${(est.mode & 0o777).toString(8)}`;
-        } catch (err: any) {
-          console.warn(`[debug-path-resolution] stat error for "${name}":`, err?.message || err);
+        } catch (err: unknown) {
+          console.warn(`[debug-path-resolution] stat error for "${name}":`, err instanceof Error ? err.message : err);
         }
 
         if (artifacts.length < 250) {
@@ -384,9 +406,10 @@ export function registerSambaDiagnosticsRoutes(router: Router): void {
           });
         }
       }
-    } catch (e: any) {
-      read_dir_error = e.message;
-      diagnostic_notes.push(`fs.readdir failed on '${inspected_dir}': ${e.message}`);
+    } catch (e: unknown) {
+      const msg = e instanceof Error ? e.message : String(e);
+      read_dir_error = msg;
+      diagnostic_notes.push(`fs.readdir failed on '${inspected_dir}': ${msg}`);
     }
 
     const target_file_name = path.basename(resolved_path);
@@ -443,10 +466,12 @@ export function registerSambaDiagnosticsRoutes(router: Router): void {
       let resolvedPath: string;
       try {
         resolvedPath = assertAllowedSambaPath(candidatePath, { rejectDotfiles: true });
-      } catch (err: any) {
-        return res.status(err instanceof SambaPathAccessError ? err.statusCode : 403).json({
+      } catch (err: unknown) {
+        const statusCode = err instanceof SambaPathAccessError ? err.statusCode : 403;
+        const message = err instanceof Error ? err.message : 'Access denied.';
+        return res.status(statusCode).json({
           success: false,
-          error: err?.message || 'Access denied.',
+          error: message,
         });
       }
       const target = resolvedPath;
@@ -463,12 +488,12 @@ export function registerSambaDiagnosticsRoutes(router: Router): void {
           if (isDirectory) {
             try {
               fileCount = fs.readdirSync(target).length;
-            } catch (err: any) {
-              console.warn(`[fs-access] readdir failed on "${target}":`, err?.message || err);
+            } catch (err: unknown) {
+              console.warn(`[fs-access] readdir failed on "${target}":`, err instanceof Error ? err.message : err);
             }
           }
-        } catch (err: any) {
-          console.warn(`[fs-access] stat failed on "${target}":`, err?.message || err);
+        } catch (err: unknown) {
+          console.warn(`[fs-access] stat failed on "${target}":`, err instanceof Error ? err.message : err);
         }
       }
 
@@ -481,14 +506,14 @@ export function registerSambaDiagnosticsRoutes(router: Router): void {
       try {
         fs.accessSync(target, fs.constants.R_OK);
         readable = true;
-      } catch (err: any) {
-        console.warn(`[fs-access] R_OK probe failed on "${target}":`, err?.message || err);
+      } catch (err: unknown) {
+        console.warn(`[fs-access] R_OK probe failed on "${target}":`, err instanceof Error ? err.message : err);
       }
       try {
         fs.accessSync(target, fs.constants.W_OK);
         writable = true;
-      } catch (err: any) {
-        console.warn(`[fs-access] W_OK probe failed on "${target}":`, err?.message || err);
+      } catch (err: unknown) {
+        console.warn(`[fs-access] W_OK probe failed on "${target}":`, err instanceof Error ? err.message : err);
       }
 
       try {
@@ -509,8 +534,10 @@ export function registerSambaDiagnosticsRoutes(router: Router): void {
           mode: statMode ? (statMode & 0o777).toString(8) : undefined,
           message: `Explicit fs.access check passed for "${resolvedPath}"`,
         });
-      } catch (accErr: any) {
-        console.warn(`[fs.access:Diagnostic] Access Denied: Raw="${rawInput}" -> Resolved="${resolvedPath}" | ${accErr.message}`);
+      } catch (accErr: unknown) {
+        const accErrObj = accErr as { code?: string; message?: string };
+        const msg = accErr instanceof Error ? accErr.message : accErrObj.code || 'Access denied';
+        console.warn(`[fs.access:Diagnostic] Access Denied: Raw="${rawInput}" -> Resolved="${resolvedPath}" | ${msg}`);
         return res.json({
           success: false,
           accessible: false,
@@ -523,16 +550,17 @@ export function registerSambaDiagnosticsRoutes(router: Router): void {
           resolvedPath,
           isDirectory,
           fileCount,
-          errorCode: accErr.code || 'EACCES',
-          message: `fs.access check failed: ${accErr.message || accErr.code}`,
+          errorCode: accErrObj.code || 'EACCES',
+          message: `fs.access check failed: ${msg}`,
         });
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
       return res.status(500).json({
         success: false,
         accessible: false,
         accessDenied: false,
-        error: err.message,
+        error: msg,
       });
     }
   });
@@ -581,10 +609,11 @@ export function registerSambaDiagnosticsRoutes(router: Router): void {
         const fd = fs.openSync(foundPath, 'r');
         bytesRead = fs.readSync(fd, buffer, 0, bufferSize, 0);
         fs.closeSync(fd);
-      } catch (readErr: any) {
+      } catch (readErr: unknown) {
+        const msg = readErr instanceof Error ? readErr.message : String(readErr);
         return res.json({
           success: false,
-          error: `Failed to read file chunk: ${readErr.message}`,
+          error: `Failed to read file chunk: ${msg}`,
           filePath: foundPath,
         });
       }
@@ -599,8 +628,9 @@ export function registerSambaDiagnosticsRoutes(router: Router): void {
         latencyMs,
         message: `Successfully read ${bytesRead} bytes from Samba target in ${latencyMs}ms`,
       });
-    } catch (err: any) {
-      return res.status(500).json({ success: false, error: err.message });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return res.status(500).json({ success: false, error: msg });
     }
   });
 }

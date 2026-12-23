@@ -27,6 +27,7 @@ interface DirectStreamPlayerStageProps {
   onCloseChaptersModal: () => void;
   isPipSupported: boolean;
   onSwitchToHls: () => void;
+  onEnded?: () => void;
 }
 
 export const DirectStreamPlayerStage: React.FC<DirectStreamPlayerStageProps> = ({
@@ -51,6 +52,7 @@ export const DirectStreamPlayerStage: React.FC<DirectStreamPlayerStageProps> = (
   onCloseChaptersModal,
   isPipSupported,
   onSwitchToHls,
+  onEnded,
 }) => (
   <div className="relative w-full h-full flex flex-col items-center justify-center bg-black p-4">
     <div className="w-full max-w-5xl aspect-video bg-black rounded-xl overflow-hidden shadow-2xl relative flex items-center justify-center border border-slate-800">
@@ -64,6 +66,7 @@ export const DirectStreamPlayerStage: React.FC<DirectStreamPlayerStageProps> = (
         poster={poster}
         onPlay={onPlay}
         onPause={onPause}
+        onEnded={onEnded}
         onTimeUpdate={(e) => onDirectTimeUpdate(e.currentTarget.currentTime)}
       />
     </div>

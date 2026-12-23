@@ -63,6 +63,15 @@ pub struct UpdateRecord {
     pub details: Option<String>,
 }
 
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct ChapterBookmark {
+    pub id: String,
+    pub media_id: String,
+    pub title: String,
+    pub timestamp_seconds: f64,
+    pub created_at: Option<String>,
+}
+
 pub fn get_data_dir(app_handle: &AppHandle) -> PathBuf {
     let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).ok();
     let base_dir = if let Some(h) = home {
@@ -495,7 +504,8 @@ pub fn reset_database(app_handle: AppHandle) -> Result<(), String> {
         "DELETE FROM media_items;
          DELETE FROM series_watch_progress;
          DELETE FROM watch_history_log;
-         DELETE FROM user_watchlist;"
+         DELETE FROM user_watchlist;
+         DELETE FROM media_chapter_bookmarks;"
     ).map_err(|e| e.to_string())?;
 
     // Also wipe vault_state.json in data_dir
@@ -584,5 +594,104 @@ pub fn get_vault_state(app_handle: AppHandle) -> Result<Option<String>, String> 
 pub fn save_vault_state(app_handle: AppHandle, state_json: String) -> Result<(), String> {
     let state_file = get_data_dir(&app_handle).join("vault_state.json");
     fs::write(&state_file, state_json).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn get_chapter_bookmarks(app_handle: AppHandle, media_id: String) -> Result<Vec<ChapterBookmark>, String> {
+    let path = get_db_path(&app_handle);
+    let conn = Connection::open(path).map_err(|e| e.to_string())?;
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, media_id, title, timestamp_seconds, created_at
+             FROM media_chapter_bookmarks
+             WHERE media_id = ?1
+             ORDER BY timestamp_seconds ASC",
+        )
+        .map_err(|e| e.to_string())?;
+
+    let iter = stmt
+        .query_map(params![media_id], |row| {
+            Ok(ChapterBookmark {
+                id: row.get(0)?,
+                media_id: row.get(1)?,
+                title: row.get(2)?,
+                timestamp_seconds: row.get(3)?,
+                created_at: row.get(4)?,
+            })
+        })
+        .map_err(|e| e.to_string())?;
+
+    let mut results = Vec::new();
+    for item in iter {
+        results.push(item.map_err(|e| e.to_string())?);
+    }
+    Ok(results)
+}
+
+#[tauri::command]
+pub fn add_chapter_bookmark(
+    app_handle: AppHandle,
+    media_id: String,
+    title: String,
+    timestamp_seconds: f64,
+) -> Result<ChapterBookmark, String> {
+    let clean_title = title.trim().to_string();
+    if clean_title.is_empty() {
+        return Err("Bookmark title is required".to_string());
+    }
+    let safe_timestamp = if timestamp_seconds.is_finite() && timestamp_seconds >= 0.0 {
+        timestamp_seconds
+    } else {
+        0.0
+    };
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let bookmark_id = format!("bm-{}", nanos);
+
+    let path = get_db_path(&app_handle);
+    let conn = Connection::open(path).map_err(|e| e.to_string())?;
+    conn.execute(
+        "INSERT INTO media_chapter_bookmarks (id, media_id, title, timestamp_seconds, created_at)
+         VALUES (?1, ?2, ?3, ?4, datetime('now'))",
+        params![bookmark_id, media_id, clean_title, safe_timestamp],
+    )
+    .map_err(|e| e.to_string())?;
+
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, media_id, title, timestamp_seconds, created_at
+             FROM media_chapter_bookmarks
+             WHERE id = ?1",
+        )
+        .map_err(|e| e.to_string())?;
+
+    stmt.query_row(params![bookmark_id], |row| {
+        Ok(ChapterBookmark {
+            id: row.get(0)?,
+            media_id: row.get(1)?,
+            title: row.get(2)?,
+            timestamp_seconds: row.get(3)?,
+            created_at: row.get(4)?,
+        })
+    })
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn delete_chapter_bookmark(
+    app_handle: AppHandle,
+    media_id: String,
+    bookmark_id: String,
+) -> Result<(), String> {
+    let path = get_db_path(&app_handle);
+    let conn = Connection::open(path).map_err(|e| e.to_string())?;
+    conn.execute(
+        "DELETE FROM media_chapter_bookmarks WHERE id = ?1 AND media_id = ?2",
+        params![bookmark_id, media_id],
+    )
+    .map_err(|e| e.to_string())?;
     Ok(())
 }

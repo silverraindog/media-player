@@ -5,6 +5,7 @@ import {
   Search,
   Settings,
   Terminal,
+  Command,
 } from 'lucide-react';
 import { SambaConfig, MediaType, AppTab } from '../types';
 import { MenuBarDropdowns, type MenuBarOpenMenu } from './menu/MenuBarDropdowns';
@@ -31,6 +32,7 @@ interface MenuBarProps {
   onToggleExpandAll?: () => void;
   isAllExpanded?: boolean;
   onOpenApiDebugger?: () => void;
+  onOpenCommandPalette?: () => void;
 }
 
 export const MenuBar: React.FC<MenuBarProps> = React.memo(({
@@ -53,6 +55,7 @@ export const MenuBar: React.FC<MenuBarProps> = React.memo(({
   onToggleExpandAll,
   isAllExpanded = true,
   onOpenApiDebugger,
+  onOpenCommandPalette,
 }) => {
   const [openMenu, setOpenMenu] = useState<MenuBarOpenMenu>(null);
   const [isHelpModalOpen, setIsHelpModalOpen] = useState(false);
@@ -75,22 +78,33 @@ export const MenuBar: React.FC<MenuBarProps> = React.memo(({
     setActiveTab,
     onSelectViewMediaType,
     onOpenApiDebugger,
+    onOpenCommandPalette,
   });
   shortcutActionsRef.current = {
     onScanSamba,
     setActiveTab,
     onSelectViewMediaType,
     onOpenApiDebugger,
+    onOpenCommandPalette,
   };
 
   // Keyboard shortcut listener (stable registration via ref)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      const actions = shortcutActionsRef.current;
+
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        if (actions.onOpenCommandPalette) {
+          e.preventDefault();
+          actions.onOpenCommandPalette();
+          return;
+        }
+      }
+
       // Check if inside input or textarea
       if (['INPUT', 'TEXTAREA'].includes((e.target as HTMLElement)?.tagName)) {
         return;
       }
-      const actions = shortcutActionsRef.current;
 
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'r') {
         e.preventDefault();
@@ -278,8 +292,23 @@ export const MenuBar: React.FC<MenuBarProps> = React.memo(({
             </div>
           </div>
 
-          {/* Right Status Summary */}
+          {/* Right Status Summary & Quick Command Trigger */}
           <div className="flex items-center space-x-2 text-[11px] text-slate-400 font-mono">
+            {onOpenCommandPalette && (
+              <button
+                type="button"
+                id="mgmt-nav-cmd-palette-btn"
+                onClick={onOpenCommandPalette}
+                className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-slate-300 hover:text-white transition-colors cursor-pointer"
+                title="Open Quick Command Palette (Cmd+K / Ctrl+K)"
+              >
+                <Command className="w-3 h-3 text-indigo-400" />
+                <span className="hidden md:inline font-sans font-medium">Search Vault</span>
+                <kbd className="px-1 py-0.2 bg-slate-950 border border-slate-700 rounded text-[10px] text-slate-400">
+                  ⌘K
+                </kbd>
+              </button>
+            )}
             <span className="hidden sm:inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-slate-900/90 border border-slate-800">
               <span className={`w-1.5 h-1.5 rounded-full ${isConnected ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'}`} />
               <span className="truncate max-w-[130px] md:max-w-none text-slate-300 font-mono">

@@ -1,10 +1,20 @@
 import { invoke } from '@tauri-apps/api/tauri';
-import { applyVaultStatePatch, isVaultStatePatch } from '../utils/vaultStateDiff';
+import { applyVaultStatePatch, isVaultStatePatch, VaultStateSections } from '../utils/vaultStateDiff';
 import { clearOfflineCacheActive } from '../utils/offlineStatusStore';
 
+interface CustomTauriWindow {
+  __TAURI__?: unknown;
+  __TAURI_IPC__?: unknown;
+  __EXPRESS_PORT__?: number;
+}
+
+function getTauriWindow(): (Window & CustomTauriWindow) | null {
+  return typeof window !== 'undefined' ? (window as unknown as Window & CustomTauriWindow) : null;
+}
+
 export const isTauri = typeof window !== 'undefined' && Boolean(
-  (window as any).__TAURI__ ||
-  (window as any).__TAURI_IPC__ ||
+  getTauriWindow()?.__TAURI__ ||
+  getTauriWindow()?.__TAURI_IPC__ ||
   window.location.protocol === 'tauri:' ||
   window.location.origin.includes('tauri.localhost')
 );
@@ -15,18 +25,18 @@ export function resolveBackendUrl(endpoint: string): string {
     typeof window !== 'undefined' &&
     (isTauri || window.location.origin.includes('localhost:1420'))
   ) {
-    const backendPort = (window as any).__EXPRESS_PORT__ || 3000;
+    const backendPort = getTauriWindow()?.__EXPRESS_PORT__ || 3000;
     return `http://localhost:${backendPort}${endpoint}`;
   }
   return endpoint;
 }
 
-export async function apiCall<T>(endpoint: string, options: any = {}): Promise<T> {
+export async function apiCall<T>(endpoint: string, options: RequestInit = {}): Promise<T> {
   if (isTauri) {
     // Never intercept streaming media endpoints with native database commands
     if (endpoint.startsWith('/api/media/stream') || endpoint.startsWith('/api/samba/stream') || endpoint.includes('/stream')) {
       const url = resolveBackendUrl(endpoint);
-      return window.fetch(url, options).then((r) => r.json()) as any;
+      return window.fetch(url, options).then((r) => r.json()) as unknown as T;
     }
 
     // Map REST endpoints to native Tauri commands writing to ~/.media-player
@@ -50,31 +60,31 @@ export async function apiCall<T>(endpoint: string, options: any = {}): Promise<T
         }
       }
       if (endpoint.includes('/movies') || typeParam.toLowerCase() === 'movie' || typeParam.toLowerCase() === 'movies') {
-        const items = await invoke<any[]>('get_movies').catch((err) => {
+        const items = await invoke<unknown[]>('get_movies').catch((err) => {
           console.warn('[apiCall] Tauri get_movies IPC failed, falling back to empty list:', err);
           return [];
         });
-        return { success: true, count: items.length, items } as any;
+        return { success: true, count: items.length, items } as unknown as T;
       }
       if (endpoint.includes('/series') || typeParam.toLowerCase() === 'series') {
-        const items = await invoke<any[]>('get_series').catch((err) => {
+        const items = await invoke<unknown[]>('get_series').catch((err) => {
           console.warn('[apiCall] Tauri get_series IPC failed, falling back to empty list:', err);
           return [];
         });
-        return { success: true, count: items.length, items } as any;
+        return { success: true, count: items.length, items } as unknown as T;
       }
       if (endpoint.includes('/music') || endpoint.includes('/albums') || typeParam.toLowerCase() === 'music' || typeParam.toLowerCase() === 'album' || typeParam.toLowerCase() === 'albums') {
-        const items = await invoke<any[]>('get_albums').catch((err) => {
+        const items = await invoke<unknown[]>('get_albums').catch((err) => {
           console.warn('[apiCall] Tauri get_albums IPC failed, falling back to empty list:', err);
           return [];
         });
-        return { success: true, count: items.length, items } as any;
+        return { success: true, count: items.length, items } as unknown as T;
       }
-      const items = await invoke<any[]>('get_all_media').catch((err) => {
+      const items = await invoke<unknown[]>('get_all_media').catch((err) => {
         console.warn('[apiCall] Tauri get_all_media IPC failed, falling back to empty list:', err);
         return [];
       });
-      return { success: true, count: items.length, items } as any;
+      return { success: true, count: items.length, items } as unknown as T;
     }
     if (endpoint === '/api/db/media' && options.method === 'POST') {
       const media = typeof options.body === 'string' ? JSON.parse(options.body) : options.body;
@@ -82,8 +92,8 @@ export async function apiCall<T>(endpoint: string, options: any = {}): Promise<T
     }
     if (endpoint === '/api/db/media/batch' && options.method === 'POST') {
       const payload = typeof options.body === 'string' ? JSON.parse(options.body) : options.body;
-      const items = payload?.items || [];
-      const rustItems = items.map((m: any) => ({
+      const items = Array.isArray(payload?.items) ? payload.items : [];
+      const rustItems = items.map((m: Record<string, unknown>) => ({
         id: m.id,
         media_type: m.type || m.media_type || 'series',
         title: m.title,
@@ -103,7 +113,7 @@ export async function apiCall<T>(endpoint: string, options: any = {}): Promise<T
         updated_at: m.updatedAt || null,
       }));
       await invoke('save_media_batch', { items: rustItems });
-      return { success: true, count: rustItems.length } as any;
+      return { success: true, count: rustItems.length } as unknown as T;
     }
     if (endpoint === '/api/vault/state' && (!options.method || options.method === 'GET')) {
       const stateJson = await invoke<string | null>('get_vault_state').catch((err) => {
@@ -112,7 +122,7 @@ export async function apiCall<T>(endpoint: string, options: any = {}): Promise<T
       });
       if (stateJson) {
         try {
-          return { success: true, hasSavedState: true, state: JSON.parse(stateJson) } as any;
+          return { success: true, hasSavedState: true, state: JSON.parse(stateJson) } as unknown as T;
         } catch (err) {
           console.warn('[apiCall] Failed parsing Tauri vault state JSON:', err);
         }
@@ -121,12 +131,12 @@ export async function apiCall<T>(endpoint: string, options: any = {}): Promise<T
       try {
         const local = localStorage.getItem('sambavault_persistent_vault_state');
         if (local) {
-          return { success: true, hasSavedState: true, state: JSON.parse(local) } as any;
+          return { success: true, hasSavedState: true, state: JSON.parse(local) } as unknown as T;
         }
       } catch (err) {
         console.warn('[apiCall] Failed reading localStorage vault state fallback:', err);
       }
-      return { success: false, hasSavedState: false, state: null } as any;
+      return { success: false, hasSavedState: false, state: null } as unknown as T;
     }
     if (endpoint === '/api/vault/state' && (options.method === 'POST' || options.method === 'PATCH')) {
       const incomingObj =
@@ -142,10 +152,10 @@ export async function apiCall<T>(endpoint: string, options: any = {}): Promise<T
 
       let stateToPersist = incomingObj;
       if (incomingObj && (options.method === 'PATCH' || isVaultStatePatch(incomingObj))) {
-        let existingState: any = null;
+        let existingState: VaultStateSections | null = null;
         try {
           const local = localStorage.getItem('sambavault_persistent_vault_state');
-          if (local) existingState = JSON.parse(local);
+          if (local) existingState = JSON.parse(local) as VaultStateSections;
         } catch (err) {
           console.warn('[apiCall] Failed reading existing localStorage vault state for patch:', err);
         }
@@ -156,7 +166,7 @@ export async function apiCall<T>(endpoint: string, options: any = {}): Promise<T
           });
           if (diskJson) {
             try {
-              existingState = JSON.parse(diskJson);
+              existingState = JSON.parse(diskJson) as VaultStateSections;
             } catch (err) {
               console.warn('[apiCall] Failed parsing existing Tauri vault state for patch:', err);
             }
@@ -178,12 +188,12 @@ export async function apiCall<T>(endpoint: string, options: any = {}): Promise<T
       await invoke('save_vault_state', { stateJson: bodyStr }).catch((err) => {
         console.warn('[apiCall] save_vault_state Tauri IPC error:', err);
       });
-      return { success: true } as any;
+      return { success: true } as unknown as T;
     }
     if (endpoint === '/api/db/watchlist' && (!options.method || options.method === 'GET')) {
       const stored = localStorage.getItem('media_vault_watchlist_cache');
       const list = stored ? JSON.parse(stored) : [];
-      return { success: true, watchlist: list, count: list.length } as any;
+      return { success: true, watchlist: list, count: list.length } as unknown as T;
     }
     if (endpoint === '/api/db/reset') {
       await invoke('reset_database').catch((err) => {
@@ -197,7 +207,7 @@ export async function apiCall<T>(endpoint: string, options: any = {}): Promise<T
       } catch (err) {
         console.warn('[apiCall] Failed clearing localStorage vault state on reset:', err);
       }
-      return { success: true } as any;
+      return { success: true } as unknown as T;
     }
     if (endpoint === '/api/metadata/generate-synopsis') {
       const { title, type, year } = typeof options.body === 'string' ? JSON.parse(options.body) : options.body;
@@ -213,7 +223,7 @@ export async function apiCall<T>(endpoint: string, options: any = {}): Promise<T
   try {
     let effectiveUrl = endpoint;
     if (isTauri && effectiveUrl.startsWith('/')) {
-      const backendPort = (window as any).__EXPRESS_PORT__ || 3000;
+      const backendPort = getTauriWindow()?.__EXPRESS_PORT__ || 3000;
       effectiveUrl = `http://localhost:${backendPort}${effectiveUrl}`;
     }
     const res = await window.fetch(effectiveUrl, options);
@@ -222,7 +232,7 @@ export async function apiCall<T>(endpoint: string, options: any = {}): Promise<T
     return res.json();
   } catch (err) {
     // If backend fetch failed, use localDbFallback
-    let bodyObj: any = null;
+    let bodyObj: Record<string, unknown> | null = null;
     if (options.body && typeof options.body === 'string') {
       try {
         bodyObj = JSON.parse(options.body);

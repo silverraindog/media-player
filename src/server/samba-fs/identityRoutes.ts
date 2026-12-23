@@ -75,33 +75,35 @@ export function registerSambaIdentityRoutes(router: Router): void {
             ownerUid = stat.uid;
             ownerGid = stat.gid;
             modeHex = '0' + (stat.mode & 0o777).toString(8);
-          } catch (err: any) {
-            console.warn(`[whoami] stat failed on "${p}":`, err?.message || err);
+          } catch (err: unknown) {
+            console.warn(`[whoami] stat failed on "${p}":`, err instanceof Error ? err.message : err);
           }
 
           try {
             fs.accessSync(p, fs.constants.R_OK);
             readable = true;
-          } catch (e: any) { error = e.message; }
+          } catch (e: unknown) {
+            error = e instanceof Error ? e.message : String(e);
+          }
 
           try {
             fs.accessSync(p, fs.constants.W_OK);
             writable = true;
-          } catch (err: any) {
-            console.warn(`[whoami] W_OK probe failed on "${p}":`, err?.message || err);
+          } catch (err: unknown) {
+            console.warn(`[whoami] W_OK probe failed on "${p}":`, err instanceof Error ? err.message : err);
           }
 
           try {
             fs.accessSync(p, fs.constants.X_OK);
             executable = true;
-          } catch (err: any) {
-            console.warn(`[whoami] X_OK probe failed on "${p}":`, err?.message || err);
+          } catch (err: unknown) {
+            console.warn(`[whoami] X_OK probe failed on "${p}":`, err instanceof Error ? err.message : err);
           }
 
           try {
             itemCount = fs.readdirSync(p).length;
-          } catch (re: any) {
-            if (!error) error = re.message;
+          } catch (re: unknown) {
+            if (!error) error = re instanceof Error ? re.message : String(re);
           }
         }
 
@@ -147,8 +149,9 @@ export function registerSambaIdentityRoutes(router: Router): void {
         pathAudits,
         summary: `Active SMB mount connection is accessed as system user '${activeUser}' (UID: ${activeUid}, GID: ${activeGid}, Groups: ${activeGroups}). Target path '${targetMountPath}' is ${pathAudits.find(a => a.path === targetMountPath)?.readable ? 'readable' : 'unreadable'} and ${pathAudits.find(a => a.path === targetMountPath)?.writable ? 'writable' : 'read-only'}.`,
       });
-    } catch (err: any) {
-      return res.status(500).json({ success: false, error: err?.message });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return res.status(500).json({ success: false, error: msg });
     }
   });
 
@@ -167,10 +170,12 @@ export function registerSambaIdentityRoutes(router: Router): void {
       let resolvedPath: string;
       try {
         resolvedPath = assertAllowedSambaPath(resolveSambaFullPath('', targetPath), { rejectDotfiles: true });
-      } catch (err: any) {
-        return res.status(err instanceof SambaPathAccessError ? err.statusCode : 403).json({
+      } catch (err: unknown) {
+        const statusCode = err instanceof SambaPathAccessError ? err.statusCode : 403;
+        const message = err instanceof Error ? err.message : 'Access denied.';
+        return res.status(statusCode).json({
           success: false,
-          error: err?.message || 'Access denied.',
+          error: message,
         });
       }
       const userInfo = typeof os !== 'undefined' && os.userInfo ? os.userInfo() : { username: 'unknown' };
@@ -211,16 +216,17 @@ export function registerSambaIdentityRoutes(router: Router): void {
         try {
           await fs.promises.access(dir, fs.constants.R_OK);
           readable = true;
-        } catch (e: any) {
-          error = `Read Access Denied (EACCES/EPERM): ${e.message}`;
+        } catch (e: unknown) {
+          const msg = e instanceof Error ? e.message : String(e);
+          error = `Read Access Denied (EACCES/EPERM): ${msg}`;
         }
 
         if (readable) {
           try {
             await fs.promises.access(dir, fs.constants.W_OK);
             writable = true;
-          } catch (err: any) {
-            console.warn(`[diagnostic-walk] W_OK probe failed on "${dir}":`, err?.message || err);
+          } catch (err: unknown) {
+            console.warn(`[diagnostic-walk] W_OK probe failed on "${dir}":`, err instanceof Error ? err.message : err);
           }
 
           try {
@@ -252,8 +258,9 @@ export function registerSambaIdentityRoutes(router: Router): void {
                 await runDiagnosticWalk(subdir, currentDepth + 1, maxDepth);
               }
             }
-          } catch (re: any) {
-            error = `Readdir Error: ${re.message}`;
+          } catch (re: unknown) {
+            const msg = re instanceof Error ? re.message : String(re);
+            error = `Readdir Error: ${msg}`;
             visits.push({
               dir,
               exists: true,
@@ -293,9 +300,10 @@ export function registerSambaIdentityRoutes(router: Router): void {
         visits,
         summary: `Diagnostic walk completed on '${resolvedPath}'. Visited ${visits.length} directory node(s). ${visits.filter(v => v.error).length} folder error(s) detected.`,
       });
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('Diagnostic walk failed:', err);
-      return res.status(500).json({ success: false, error: err?.message });
+      const msg = err instanceof Error ? err.message : String(err);
+      return res.status(500).json({ success: false, error: msg });
     }
   });
 
@@ -306,7 +314,14 @@ export function registerSambaIdentityRoutes(router: Router): void {
       const euid = typeof process.getuid === 'function' ? process.getuid() : -1;
       const egid = typeof process.getgid === 'function' ? process.getgid() : -1;
 
-      const customMountsStatus: Record<string, any> = {};
+      interface MountStatusEntry {
+        exists: boolean;
+        readable: boolean;
+        writable: boolean;
+        fileCount: number;
+        error: string | null;
+      }
+      const customMountsStatus: Record<string, MountStatusEntry> = {};
       let mountsToCheck: string[] = [];
 
       if (req.body && Array.isArray(req.body.paths) && req.body.paths.length > 0) {
@@ -330,22 +345,24 @@ export function registerSambaIdentityRoutes(router: Router): void {
         let readable = false;
         let writable = false;
         let fileCount = 0;
-        let error = null;
+        let error: string | null = null;
         if (exists) {
           try {
             fs.accessSync(m, fs.constants.R_OK);
             readable = true;
-          } catch (e: any) { error = e.message; }
+          } catch (e: unknown) {
+            error = e instanceof Error ? e.message : String(e);
+          }
           try {
             fs.accessSync(m, fs.constants.W_OK);
             writable = true;
-          } catch (err: any) {
-            console.warn(`[user-info] W_OK probe failed on "${m}":`, err?.message || err);
+          } catch (err: unknown) {
+            console.warn(`[user-info] W_OK probe failed on "${m}":`, err instanceof Error ? err.message : err);
           }
           try {
             fileCount = fs.readdirSync(m).length;
-          } catch (re: any) {
-            if (!error) error = re.message;
+          } catch (re: unknown) {
+            if (!error) error = re instanceof Error ? re.message : String(re);
           }
         }
         customMountsStatus[m] = { exists, readable, writable, fileCount, error };
@@ -373,8 +390,9 @@ export function registerSambaIdentityRoutes(router: Router): void {
         customMountsStatus,
         explanation: `The server process executes local filesystem operations (under /Volumes, /mnt, or local cache) as POSIX system user '${activeUser}' (UID: ${activeUid}, GID: ${activeGid}, Groups: ${activeGid}(${activeGroupName})). SMB network connections (TCP 445/139) authenticate using the Samba username/guest credentials specified in Samba Settings.`,
       });
-    } catch (err: any) {
-      return res.status(500).json({ success: false, error: err?.message });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return res.status(500).json({ success: false, error: msg });
     }
   });
 }

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   LineChart,
   Line,
@@ -12,28 +12,18 @@ import {
   Youtube,
   LogIn,
   LogOut,
-  RefreshCw,
-  Search,
-  Play,
   ExternalLink,
-  Calendar,
-  Tv,
   AlertCircle,
-  AlertTriangle,
-  Key,
-  ShieldCheck,
   User as UserIcon,
   BarChart3,
   Terminal,
-  Laptop,
-  Globe,
-  Copy,
-  Check,
 } from 'lucide-react';
 import { auth, googleProvider, signInWithPopup, signOut, onAuthStateChanged, GoogleAuthProvider, User } from '../lib/firebase';
 import { fetchSubscriptions, fetchChannelUploads, loadGoogleIdentityScript, YouTubeSubscription, YouTubeVideo } from '../services/youtubeService';
 import { logger } from '../utils/loggerService';
 import { openExternalUrl } from '../utils/tauriBridge';
+import { YouTubeAuthPanel } from './youtube/YouTubeAuthPanel';
+import { YouTubeVideoFeed } from './youtube/YouTubeVideoFeed';
 
 interface SyncLog {
   timestamp: string;
@@ -41,16 +31,30 @@ interface SyncLog {
   type: 'info' | 'error' | 'warning';
 }
 
-const YouTubeSkeleton = () => (
-  <div className="space-y-6 animate-pulse">
-    <div className="h-32 bg-slate-800 rounded-2xl"></div>
-    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
-      {[...Array(8)].map((_, i) => (
-        <div key={i} className="h-64 bg-slate-800 rounded-2xl"></div>
-      ))}
-    </div>
-  </div>
-);
+interface GoogleTokenResponse {
+  access_token?: string;
+  error?: string;
+  error_description?: string;
+}
+
+interface GoogleTokenClient {
+  requestAccessToken: (opts?: { prompt?: string }) => void;
+}
+
+interface WindowWithGoogleOAuth extends Window {
+  google?: {
+    accounts?: {
+      oauth2?: {
+        initTokenClient: (config: {
+          client_id: string;
+          scope: string;
+          callback: (response: GoogleTokenResponse) => void;
+          error_callback?: (err: unknown) => void;
+        }) => GoogleTokenClient;
+      };
+    };
+  };
+}
 
 export const YouTubeTab: React.FC = () => {
   const [currentUser, setCurrentUser] = useState<User | null>(null);
@@ -77,15 +81,13 @@ export const YouTubeTab: React.FC = () => {
   const [syncLogs, setSyncLogs] = useState<SyncLog[]>([]);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
-  // Desktop WebView / iframe Sandbox & Popup Blocker Detection
-  const isTauriEnv = typeof window !== 'undefined' && (
-    Boolean((window as any).__TAURI_IPC__) ||
-    Boolean((window as any).__TAURI__) ||
-    window.location.protocol === 'tauri:' ||
-    window.location.origin.includes('tauri.localhost') ||
-    window.location.origin.includes('tauri://')
-  );
-  const isIframeEnv = typeof window !== 'undefined' && window.self !== window.top;
+  const isTauriEnv =
+    typeof window !== 'undefined' &&
+    (window.location.protocol === 'tauri:' ||
+      window.location.origin.includes('tauri.localhost') ||
+      window.location.origin.includes('tauri://') ||
+      Object.prototype.hasOwnProperty.call(window, '__TAURI_IPC__') ||
+      Object.prototype.hasOwnProperty.call(window, '__TAURI__'));
 
   const [popupBlocked, setPopupBlocked] = useState(isTauriEnv);
 
@@ -109,7 +111,6 @@ export const YouTubeTab: React.FC = () => {
     return 'http://localhost:3000';
   };
 
-  // Check location hash/query on mount for OAuth access token callback or errors
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const urlStr = window.location.href;
@@ -122,7 +123,6 @@ export const YouTubeTab: React.FC = () => {
         setAccessToken(extractedToken);
         localStorage.setItem('youtube_access_token', extractedToken);
         addLog('Extracted YouTube access token from browser OAuth redirect!', 'info');
-        // Clean hash from URL without reloading page
         if (window.history && window.history.replaceState) {
           window.history.replaceState(null, '', window.location.pathname);
         }
@@ -144,7 +144,6 @@ export const YouTubeTab: React.FC = () => {
     }
   }, []);
 
-  // Monitor Firebase Auth session state
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, (user) => {
       setCurrentUser(user);
@@ -152,7 +151,6 @@ export const YouTubeTab: React.FC = () => {
     return () => unsubscribe();
   }, []);
 
-  // Sync Timer: 30 minutes
   useEffect(() => {
     if (!accessToken) return;
 
@@ -170,8 +168,7 @@ export const YouTubeTab: React.FC = () => {
     const scope = encodeURIComponent(YOUTUBE_SCOPE);
     const rawRedirectUri = getSanitizedRedirectUri();
     const redirectUri = encodeURIComponent(rawRedirectUri);
-    
-    // Construct standard client-side OAuth Implicit flow URL with valid HTTP/HTTPS redirect_uri
+
     const oauthUrl = `https://accounts.google.com/o/oauth2/v2/auth?client_id=${GOOGLE_CLIENT_ID}&redirect_uri=${redirectUri}&response_type=token&scope=${scope}&prompt=consent`;
     openExternalUrl(oauthUrl);
     addLog(`Opening Google Authorization in system browser with redirect_uri: ${rawRedirectUri}`, 'info');
@@ -179,7 +176,6 @@ export const YouTubeTab: React.FC = () => {
     setPopupBlocked(true);
   };
 
-  // Load Google Identity script only while YouTubeTab is active (skipped in Tauri desktop shell)
   useEffect(() => {
     if (isTauriEnv) return;
     loadGoogleIdentityScript().catch((err) => {
@@ -195,16 +191,17 @@ export const YouTubeTab: React.FC = () => {
     }
 
     const loaded = await loadGoogleIdentityScript();
-    if (!loaded || !(window as any).google?.accounts?.oauth2) {
+    const oauth2 = (window as WindowWithGoogleOAuth).google?.accounts?.oauth2;
+    if (!loaded || !oauth2) {
       openGoogleOAuthInBrowser();
       return;
     }
 
     try {
-      const client = (window as any).google.accounts.oauth2.initTokenClient({
+      const client = oauth2.initTokenClient({
         client_id: GOOGLE_CLIENT_ID,
         scope: YOUTUBE_SCOPE,
-        callback: (response: any) => {
+        callback: (response: GoogleTokenResponse) => {
           if (response && response.access_token) {
             setAccessToken(response.access_token);
             localStorage.setItem('youtube_access_token', response.access_token);
@@ -218,17 +215,18 @@ export const YouTubeTab: React.FC = () => {
             setPopupBlocked(true);
           }
         },
-        error_callback: (err: any) => {
+        error_callback: (err: unknown) => {
           console.warn('Google Identity error callback:', err);
           setPopupBlocked(true);
           setErrorMsg('Popup was blocked by your browser or desktop environment. Please use the External Browser button or paste a token.');
         },
       });
       client.requestAccessToken({ prompt: 'select_account' });
-    } catch (e: any) {
+    } catch (e: unknown) {
+      const msg = e instanceof Error ? e.message : String(e);
       console.error('OAuth token client error:', e);
       setPopupBlocked(true);
-      setErrorMsg(`Popup failed (${e?.message || e}). Click below to authorize in your browser or paste a token.`);
+      setErrorMsg(`Popup failed (${msg}). Click below to authorize in your browser or paste a token.`);
     }
   };
 
@@ -250,31 +248,30 @@ export const YouTubeTab: React.FC = () => {
         setErrorMsg('Signed in with Google, but no YouTube read-only access token was returned. Re-authorize in your browser or paste a valid OAuth access token.');
         addLog('Signed in without a YouTube OAuth access token.', 'warning');
       }
-    } catch (e: any) {
+    } catch (e: unknown) {
+      const errObj = e as { code?: string; message?: string };
       console.warn('[YouTubeTab] Firebase Auth popup result:', e);
       const isCancelled =
-        e?.code === 'auth/cancelled-popup-request' ||
-        e?.code === 'auth/popup-blocked' ||
-        e?.code === 'auth/popup-closed-by-user';
+        errObj?.code === 'auth/cancelled-popup-request' ||
+        errObj?.code === 'auth/popup-blocked' ||
+        errObj?.code === 'auth/popup-closed-by-user';
 
       if (isCancelled) {
         addLog('Sign-in popup was closed or blocked.', 'warning');
         setPopupBlocked(true);
         setErrorMsg('Sign-in popup was blocked or closed. Use "Authorize in Default Browser" or paste a YouTube OAuth access token below.');
       } else {
-        setErrorMsg(`Google Sign-in failed (${e?.code || e?.message || e}). Verify your OAuth redirect URI or paste an access token below.`);
+        setErrorMsg(`Google Sign-in failed (${errObj?.code || errObj?.message || String(e)}). Verify your OAuth redirect URI or paste an access token below.`);
       }
     } finally {
       setIsLoading(false);
     }
   };
 
-
   const handleSaveManualToken = () => {
     let token = manualToken.trim();
     if (!token) return;
 
-    // Automatically parse access_token if user pasted the full redirect URL or query string
     if (token.includes('access_token=')) {
       const match = token.match(/access_token=([^&]+)/);
       if (match && match[1]) {
@@ -323,13 +320,12 @@ export const YouTubeTab: React.FC = () => {
         allVideos.push(...vids);
       }
 
-      // Sort by publishedAt descending
       allVideos.sort((a, b) => new Date(b.snippet.publishedAt).getTime() - new Date(a.snippet.publishedAt).getTime());
       setRecentVideos(allVideos);
       addLog('YouTube data sync completed successfully.', 'info');
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('YouTube API error:', err);
-      const msg = err?.message || 'Failed to connect to YouTube API. Please re-authenticate.';
+      const msg = err instanceof Error ? err.message : 'Failed to connect to YouTube API. Please re-authenticate.';
       setErrorMsg(msg);
       addLog(`Sync error: ${msg}`, 'error');
     } finally {
@@ -337,21 +333,24 @@ export const YouTubeTab: React.FC = () => {
     }
   };
 
-  const filteredVideos = recentVideos.filter((video) => {
-    if (selectedChannelId !== 'all' && video.snippet.channelId !== selectedChannelId) {
-      return false;
-    }
-    if (searchQuery.trim()) {
-      const q = searchQuery.toLowerCase();
-      const title = (video.snippet.title || '').toLowerCase();
-      const channel = (video.snippet.channelTitle || '').toLowerCase();
-      return title.includes(q) || channel.includes(q);
-    }
-    return true;
-  });
+  const filteredVideos = useMemo(
+    () =>
+      recentVideos.filter((video) => {
+        if (selectedChannelId !== 'all' && video.snippet.channelId !== selectedChannelId) {
+          return false;
+        }
+        if (searchQuery.trim()) {
+          const q = searchQuery.toLowerCase();
+          const title = (video.snippet.title || '').toLowerCase();
+          const channel = (video.snippet.channelTitle || '').toLowerCase();
+          return title.includes(q) || channel.includes(q);
+        }
+        return true;
+      }),
+    [recentVideos, selectedChannelId, searchQuery]
+  );
 
-  // Calculate daily upload frequency (last 7 days)
-  const chartData = React.useMemo(() => {
+  const chartData = useMemo(() => {
     const last7Days = Array.from({ length: 7 }, (_, i) => {
       const d = new Date();
       d.setDate(d.getDate() - i);
@@ -460,140 +459,22 @@ export const YouTubeTab: React.FC = () => {
         </div>
       )}
 
-      {/* Authentication / Token Input Box if not connected */}
+      {/* Authentication / Token Input Box */}
       {!currentUser && !accessToken && (
-        <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 sm:p-8 max-w-xl mx-auto shadow-xl text-center space-y-4">
-          <div className="w-16 h-16 rounded-2xl bg-red-500/10 text-red-400 flex items-center justify-center mx-auto border border-red-500/20">
-            <ShieldCheck className="w-8 h-8" />
-          </div>
-          <div className="space-y-1">
-            <div className="flex items-center justify-center gap-2">
-              <h3 className="text-base font-bold text-white">Google & YouTube Authorization</h3>
-              {isTauriEnv && (
-                <span className="px-2 py-0.5 rounded-full bg-cyan-950 text-cyan-300 border border-cyan-800/60 text-[10px] font-mono flex items-center gap-1">
-                  <Laptop className="w-3 h-3" /> Desktop Tauri
-                </span>
-              )}
-            </div>
-            <p className="text-xs text-slate-400">
-              Authenticate via Google OAuth to load your subscribed YouTube channels and track video releases.
-            </p>
-          </div>
-
-          {/* Desktop Sandbox / Popup Blocked Fallback Card */}
-          {(popupBlocked || isTauriEnv) && (
-            <div className="p-4 rounded-xl bg-amber-950/40 border border-amber-600/40 text-left space-y-3 animate-in fade-in duration-200">
-              <div className="flex items-center gap-2 text-amber-300 font-bold text-xs">
-                <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
-                <span>Desktop Sandbox / Browser Popup Restrained</span>
-              </div>
-              <p className="text-[11px] text-amber-200/90 leading-relaxed font-mono">
-                Embedded webview popups are blocked by security policy (<code className="text-amber-300">tauri://localhost</code>). Authorize directly in your default browser or paste an OAuth access token below.
-              </p>
-              <div className="flex flex-wrap gap-2 pt-1">
-                <button
-                  type="button"
-                  onClick={openGoogleOAuthInBrowser}
-                  className="px-3.5 py-2 rounded-xl bg-red-600 hover:bg-red-500 text-white font-bold text-xs flex items-center gap-1.5 shadow-lg shadow-red-950/40 transition cursor-pointer"
-                >
-                  <ExternalLink className="w-3.5 h-3.5" />
-                  <span>Authorize in Default Browser</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={handleGoogleIdentityDirect}
-                  className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold text-xs border border-slate-700 flex items-center gap-1.5 transition cursor-pointer"
-                >
-                  <Globe className="w-3.5 h-3.5 text-cyan-400" />
-                  <span>Try 1-Click Popup</span>
-                </button>
-              </div>
-            </div>
-          )}
-
-          <div className="pt-1 flex flex-col gap-3">
-            {!isTauriEnv && (
-              <div className="grid grid-cols-1 gap-2.5">
-                <button
-                  onClick={handleFirebaseGoogleSignIn}
-                  disabled={isLoading}
-                  className="py-3 px-4 rounded-xl bg-red-600 hover:bg-red-500 disabled:bg-red-900/50 text-white font-bold text-xs transition shadow-lg shadow-red-600/30 cursor-pointer flex items-center justify-center gap-2"
-                >
-                  <LogIn className="w-4 h-4" /> {isLoading ? 'Opening Sign In...' : 'Sign In with Google'}
-                </button>
-              </div>
-            )}
-
-            <div className="relative flex py-1 items-center">
-              <div className="flex-grow border-t border-slate-800"></div>
-              <span className="flex-shrink mx-4 text-[10px] text-slate-500 uppercase tracking-widest">
-                or connect with access token
-              </span>
-              <div className="flex-grow border-t border-slate-800"></div>
-            </div>
-
-            <div className="space-y-2">
-              <div className="flex gap-2">
-                <div className="relative flex-1">
-                  <Key className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-500" />
-                  <input
-                    type="password"
-                    value={manualToken}
-                    onChange={(e) => setManualToken(e.target.value)}
-                    placeholder="Paste access token (ya29...) or redirect URL..."
-                    className="w-full bg-slate-950 border border-slate-800 rounded-xl pl-10 pr-4 py-2 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-red-500 transition font-mono"
-                  />
-                </div>
-                <button
-                  onClick={handleSaveManualToken}
-                  className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-xs font-bold transition cursor-pointer"
-                >
-                  Connect
-                </button>
-              </div>
-
-              <div className="flex items-center justify-between text-[11px] text-slate-400 px-1">
-                <span>Auto-detects token from redirect URL</span>
-                <button
-                  type="button"
-                  onClick={openGoogleOAuthInBrowser}
-                  className="text-red-400 hover:text-red-300 font-semibold flex items-center gap-1 cursor-pointer"
-                >
-                  <ExternalLink className="w-3 h-3" />
-                  <span>Get token via Google OAuth</span>
-                </button>
-              </div>
-            </div>
-
-            {/* Authorized Redirect URI Inspector & Troubleshooting Panel */}
-            <div className="p-3.5 bg-slate-950 border border-slate-800 rounded-xl space-y-2 text-left">
-              <div className="flex items-center justify-between">
-                <span className="text-[11px] font-bold text-slate-300 flex items-center gap-1.5">
-                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" /> Authorized OAuth Redirect URI Config
-                </span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const currentUri = typeof window !== 'undefined' ? `${window.location.origin}${window.location.pathname.replace(/\/+$/, '')}` : 'http://localhost:3000';
-                    navigator.clipboard.writeText(currentUri);
-                    setCopiedKey('redirect_uri');
-                    setTimeout(() => setCopiedKey(null), 2000);
-                  }}
-                  className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-xs text-slate-300 font-mono flex items-center gap-1 transition cursor-pointer"
-                >
-                  {copiedKey === 'redirect_uri' ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3 text-slate-400" />}
-                  <span>{copiedKey === 'redirect_uri' ? 'Copied!' : 'Copy URI'}</span>
-                </button>
-              </div>
-              <p className="text-[11px] text-slate-400 font-mono bg-slate-900 p-2 rounded border border-slate-800/80 truncate">
-                {typeof window !== 'undefined' ? `${window.location.origin}${window.location.pathname.replace(/\/+$/, '')}` : 'http://localhost:3000'}
-              </p>
-              <p className="text-[10px] text-slate-500 leading-normal">
-                If Google displays <strong>Error 400: redirect_uri_mismatch</strong>, add this exact URL above into your Google Cloud Console Credentials under <em>Authorized redirect URIs</em> for Client ID <code className="text-slate-400 font-mono">{GOOGLE_CLIENT_ID}</code>.
-              </p>
-            </div>
-          </div>
-        </div>
+        <YouTubeAuthPanel
+          isTauriEnv={isTauriEnv}
+          popupBlocked={popupBlocked}
+          isLoading={isLoading}
+          manualToken={manualToken}
+          setManualToken={setManualToken}
+          copiedKey={copiedKey}
+          setCopiedKey={setCopiedKey}
+          googleClientId={GOOGLE_CLIENT_ID}
+          onOpenGoogleOAuthInBrowser={openGoogleOAuthInBrowser}
+          onHandleGoogleIdentityDirect={handleGoogleIdentityDirect}
+          onHandleFirebaseGoogleSignIn={handleFirebaseGoogleSignIn}
+          onSaveManualToken={handleSaveManualToken}
+        />
       )}
 
       {errorMsg && (
@@ -604,7 +485,7 @@ export const YouTubeTab: React.FC = () => {
           </div>
           <button
             onClick={() => setErrorMsg(null)}
-            className="text-slate-400 hover:text-white text-xs p-1"
+            className="text-slate-400 hover:text-white text-xs p-1 cursor-pointer"
           >
             ✕
           </button>
@@ -613,233 +494,44 @@ export const YouTubeTab: React.FC = () => {
 
       {/* Subscribed Channels & Feed */}
       {(currentUser || accessToken) && (
-        <div className="space-y-6">
-          {/* Controls Bar: Channel Filter & Search */}
-          <div className="flex flex-col md:flex-row items-stretch md:items-center justify-between gap-4 bg-slate-900 border border-slate-800 p-4 rounded-xl shadow-lg">
-            <div className="relative flex-1">
-              <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search recent updates by title or channel..."
-                className="w-full bg-slate-950 border border-slate-800 rounded-lg pl-10 pr-4 py-2 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-red-500/50 transition"
-              />
-            </div>
-
-            <div className="flex items-center gap-3">
-              <select
-                value={selectedChannelId}
-                onChange={(e) => setSelectedChannelId(e.target.value)}
-                className="bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-slate-300 focus:outline-none focus:border-red-500 transition cursor-pointer"
-              >
-                <option value="all">All Subscribed Channels ({subscriptions.length})</option>
-                {subscriptions.map((sub) => (
-                  <option key={sub.id} value={sub.snippet.resourceId.channelId}>
-                    {sub.snippet.title}
-                  </option>
-                ))}
-              </select>
-
-              <button
-                onClick={() => fetchYouTubeData(accessToken)}
-                disabled={isLoading || !accessToken}
-                className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold transition border border-slate-700 cursor-pointer disabled:opacity-50"
-                title="Sync Now"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? 'animate-spin' : ''}`} />
-                <span className="hidden sm:inline">Sync Now</span>
-              </button>
-            </div>
-          </div>
-
-          {/* Videos Grid */}
-          {isLoading && recentVideos.length === 0 ? (
-            <YouTubeSkeleton />
-          ) : filteredVideos.length === 0 ? (
-            <div className="bg-slate-900/60 border border-slate-800 rounded-2xl p-12 text-center space-y-4">
-              <div className="w-16 h-16 rounded-full bg-red-500/10 text-red-400 flex items-center justify-center mx-auto border border-red-500/20">
-                <Youtube className="w-8 h-8" />
-              </div>
-              <div className="space-y-1">
-                <h3 className="text-base font-bold text-white">No Video Updates Found</h3>
-                <p className="text-xs text-slate-400 max-w-md mx-auto">
-                  No recent uploads matched your filter. Try selecting a different channel or refreshing your feed.
-                </p>
-              </div>
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6">
-              {filteredVideos.map((video, index) => {
-                const videoId = typeof video.id === 'string' ? video.id : video.id?.videoId || video.snippet.resourceId?.videoId;
-                const thumb = video.snippet.thumbnails?.medium?.url || video.snippet.thumbnails?.high?.url || video.snippet.thumbnails?.default?.url;
-                const pubDate = new Date(video.snippet.publishedAt).toLocaleDateString(undefined, {
-                  month: 'short',
-                  day: 'numeric',
-                  year: 'numeric',
-                });
-
-                return (
-                  <div
-                    key={videoId || index}
-                    className="group bg-slate-900 border border-slate-800 hover:border-red-500/40 rounded-2xl overflow-hidden shadow-xl transition-all duration-300 flex flex-col"
-                  >
-                    {/* Thumbnail Cover */}
-                    <div className="relative aspect-video overflow-hidden bg-slate-950">
-                      {thumb ? (
-                        <img
-                          src={thumb}
-                          alt={video.snippet.title}
-                          className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
-                        />
-                      ) : (
-                        <div className="w-full h-full flex items-center justify-center bg-slate-900 text-slate-600">
-                          <Youtube className="w-10 h-10" />
-                        </div>
-                      )}
-                      <div className="absolute inset-0 bg-gradient-to-t from-slate-950 via-transparent to-transparent opacity-80" />
-
-                      {/* Play Button Overlay */}
-                      {videoId && (
-                        <div className="absolute inset-0 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity bg-black/40 backdrop-blur-[2px]">
-                          <button
-                            onClick={() => setActiveVideoUrl(`https://www.youtube.com/embed/${encodeURIComponent(videoId)}?autoplay=1`)}
-                            className="w-12 h-12 rounded-full bg-red-600 text-white flex items-center justify-center shadow-2xl hover:scale-110 transition cursor-pointer"
-                            title="Play Video"
-                          >
-                            <Play className="w-5 h-5 fill-white ml-0.5" />
-                          </button>
-                        </div>
-                      )}
-
-                      {/* Published Date Badge */}
-                      <div className="absolute top-2.5 left-2.5 flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-950/80 backdrop-blur-md border border-red-500/30 text-[10px] font-bold text-red-300">
-                        <Calendar className="w-3 h-3" />
-                        <span>{pubDate}</span>
-                      </div>
-                    </div>
-
-                    {/* Content Info */}
-                    <div className="p-4 flex-1 flex flex-col justify-between space-y-3">
-                      <div className="space-y-1.5">
-                        <h3 className="text-xs sm:text-sm font-bold text-white group-hover:text-red-300 transition line-clamp-2 leading-snug">
-                          {video.snippet.title}
-                        </h3>
-                        <p className="text-[11px] font-medium text-slate-400 truncate flex items-center gap-1">
-                          <Tv className="w-3 h-3 text-red-400 shrink-0" />
-                          <span>{video.snippet.channelTitle}</span>
-                        </p>
-                      </div>
-
-                      <div className="flex items-center justify-between pt-2 border-t border-slate-800 text-xs">
-                        {videoId ? (
-                          <a
-                            href={`https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}`}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="flex items-center gap-1.5 text-slate-400 hover:text-white transition text-[11px]"
-                          >
-                            <ExternalLink className="w-3.5 h-3.5 text-red-400" />
-                            <span>Open on YouTube</span>
-                          </a>
-                        ) : (
-                          <span className="text-[11px] text-slate-500">YouTube Upload</span>
-                        )}
-
-                        {videoId && (
-                          <button
-                            onClick={() => setActiveVideoUrl(`https://www.youtube.com/embed/${encodeURIComponent(videoId)}?autoplay=1`)}
-                            className="px-3 py-1 rounded-lg bg-red-600 hover:bg-red-500 text-white font-bold text-[11px] flex items-center gap-1 transition cursor-pointer shadow-md shadow-red-600/30"
-                          >
-                            <Play className="w-3 h-3 fill-white" />
-                            <span>Watch</span>
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* Video Player Modal */}
-      {activeVideoUrl && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4">
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-4xl overflow-hidden shadow-2xl flex flex-col">
-            <div className="flex items-center justify-between p-4 border-b border-slate-800 bg-slate-950">
-              <div className="flex items-center gap-2">
-                <Youtube className="w-5 h-5 text-red-500 animate-pulse" />
-                <h3 className="text-sm font-bold text-white">YouTube Video Player</h3>
-              </div>
-              <div className="flex items-center gap-2">
-                <a
-                  href={(() => {
-                    try {
-                      const match = activeVideoUrl.match(/\/embed\/([^/?]+)/);
-                      if (match && match[1]) {
-                        return `https://www.youtube.com/watch?v=${match[1]}`;
-                      }
-                    } catch (err) {
-                      console.warn('[YouTubeTab] Failed extracting YouTube watch URL:', err);
-                    }
-                    return 'https://www.youtube.com';
-                  })()}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 hover:text-white flex items-center gap-1.5 transition font-medium border border-slate-700"
-                  title="If embedding is restricted by the publisher, click here to watch directly on YouTube"
-                >
-                  <ExternalLink className="w-3.5 h-3.5 text-red-500" />
-                  <span>Watch on YouTube</span>
-                </a>
-                <button
-                  onClick={() => setActiveVideoUrl(null)}
-                  className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white transition cursor-pointer"
-                >
-                  ✕
-                </button>
-              </div>
-            </div>
-            <div className="relative aspect-video bg-black">
-              <iframe
-                src={activeVideoUrl}
-                title="YouTube video player"
-                className="w-full h-full border-0"
-                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-                allowFullScreen
-              />
-            </div>
-            <div className="p-3 bg-slate-950 text-slate-400 text-[11px] text-center border-t border-slate-800 flex items-center justify-center gap-1">
-              <AlertCircle className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-              <span>Publisher restricted embed playback (Playback ID error)? Click the <strong>Watch on YouTube</strong> button to open the video directly.</span>
-            </div>
-          </div>
-        </div>
+        <YouTubeVideoFeed
+          searchQuery={searchQuery}
+          setSearchQuery={setSearchQuery}
+          selectedChannelId={selectedChannelId}
+          setSelectedChannelId={setSelectedChannelId}
+          subscriptions={subscriptions}
+          filteredVideos={filteredVideos}
+          recentVideosCount={recentVideos.length}
+          isLoading={isLoading}
+          accessToken={accessToken}
+          activeVideoUrl={activeVideoUrl}
+          setActiveVideoUrl={setActiveVideoUrl}
+          onSyncNow={() => fetchYouTubeData(accessToken)}
+        />
       )}
 
       {/* Log Viewer */}
       {(currentUser || accessToken) && (
         <div className="bg-slate-950 border border-slate-800 rounded-xl p-4 mt-6">
           <div className="flex justify-between items-center mb-3">
-             <div className="flex items-center gap-2">
-               <Terminal className="w-4 h-4 text-slate-400" />
-               <h4 className="text-xs font-bold text-slate-300">Sync Events Log</h4>
-             </div>
-             <button onClick={() => setSyncLogs([])} className="text-[10px] text-slate-500 hover:text-red-400 transition cursor-pointer">Clear</button>
+            <div className="flex items-center gap-2">
+              <Terminal className="w-4 h-4 text-slate-400" />
+              <h4 className="text-xs font-bold text-slate-300">Sync Events Log</h4>
+            </div>
+            <button onClick={() => setSyncLogs([])} className="text-[10px] text-slate-500 hover:text-red-400 transition cursor-pointer">
+              Clear
+            </button>
           </div>
           <div className="text-[10px] font-mono text-slate-400 max-h-40 overflow-y-auto space-y-1">
-             {syncLogs.length === 0 ? (
-               <p className="text-slate-600 italic">No sync events logged yet.</p>
-             ) : (
-               syncLogs.map((log, i) => (
-                  <div key={i} className={log.type === 'error' ? 'text-rose-400' : log.type === 'warning' ? 'text-amber-400' : 'text-slate-400'}>
-                     [{log.timestamp}] {log.message}
-                  </div>
-               ))
-             )}
+            {syncLogs.length === 0 ? (
+              <p className="text-slate-600 italic">No sync events logged yet.</p>
+            ) : (
+              syncLogs.map((log, i) => (
+                <div key={i} className={log.type === 'error' ? 'text-rose-400' : log.type === 'warning' ? 'text-amber-400' : 'text-slate-400'}>
+                  [{log.timestamp}] {log.message}
+                </div>
+              ))
+            )}
           </div>
         </div>
       )}

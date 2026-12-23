@@ -1,11 +1,15 @@
 import React, { useState, useMemo } from 'react';
 import { MediaMetadata } from '../types';
 import { detectDuplicatesAndVersionBranches } from '../utils/duplicateDetector';
-import { Trash2, GitMerge, FileCode2, HardDrive, CheckCircle2, Film, Sparkles, ShieldCheck, ArrowRight, Layers } from 'lucide-react';
+import { auditMediaLibrary } from '../utils/libraryAudit';
+import { LibraryMetadataAuditView } from './dedup/LibraryMetadataAuditView';
+import { Trash2, GitMerge, FileCode2, CheckCircle2, Film, Sparkles, ShieldCheck, Layers, ClipboardCheck } from 'lucide-react';
 
 interface DeduplicationManagerTabProps {
   mediaLibrary: MediaMetadata[];
   onRemoveItem: (id: string) => void;
+  onOpenDetails?: (media: MediaMetadata) => void;
+  onOpenInNfoStudio?: (media: MediaMetadata) => void;
 }
 
 interface QualityEvaluation {
@@ -76,13 +80,18 @@ function evaluateQuality(item: MediaMetadata): QualityEvaluation {
 
 export const DeduplicationManagerTab: React.FC<DeduplicationManagerTabProps> = React.memo(({
   mediaLibrary,
-  onRemoveItem
+  onRemoveItem,
+  onOpenDetails,
+  onOpenInNfoStudio,
 }) => {
+  const [activeSubTab, setActiveSubTab] = useState<'duplicates' | 'audit'>('duplicates');
   const [selectedForDeletion, setSelectedForDeletion] = useState<Set<string>>(new Set());
   const [isDeleting, setIsDeleting] = useState(false);
   const [isAutoMerging, setIsAutoMerging] = useState(false);
   const [autoMergeToast, setAutoMergeToast] = useState<string | null>(null);
   const [deletedLog, setDeletedLog] = useState<string[]>([]);
+
+  const auditReport = useMemo(() => auditMediaLibrary(mediaLibrary), [mediaLibrary]);
 
   // Group duplicate and multi-version items
   const groupedItems = useMemo(() => {
@@ -192,32 +201,20 @@ export const DeduplicationManagerTab: React.FC<DeduplicationManagerTabProps> = R
     setTimeout(() => setAutoMergeToast(null), 5000);
   };
 
-  if (groupedItems.length === 0) {
-    return (
-      <div className="flex flex-col items-center justify-center p-12 bg-slate-900/50 rounded-2xl border border-slate-800">
-        <CheckCircle2 className="w-12 h-12 text-emerald-500 mb-4" />
-        <h2 className="text-xl font-bold text-white mb-2">No Duplicates Detected</h2>
-        <p className="text-slate-400 text-sm max-w-md text-center">
-          Your media library is clean. No multi-version branches or duplicate franchise entries were found.
-        </p>
-      </div>
-    );
-  }
-
   const totalRedundantCount = groupAnalysis.reduce((sum, g) => sum + g.redundant.length, 0);
 
   return (
-    <div className="space-y-6 pb-12 animate-in fade-in zoom-in-95 duration-300">
+    <div className="space-y-6 pb-12">
       {/* Toast Notification */}
       {autoMergeToast && (
-        <div className="p-4 rounded-xl bg-emerald-950/90 border border-emerald-500 text-emerald-200 text-xs font-semibold shadow-2xl flex items-center justify-between gap-3 animate-in fade-in slide-in-from-top-4">
+        <div className="p-4 rounded-xl bg-emerald-950/90 border border-emerald-500 text-emerald-200 text-xs font-semibold shadow-2xl flex items-center justify-between gap-3">
           <div className="flex items-center gap-2">
             <ShieldCheck className="w-5 h-5 text-emerald-400 shrink-0" />
             <span>{autoMergeToast}</span>
           </div>
           <button
             onClick={() => setAutoMergeToast(null)}
-            className="text-emerald-400 hover:text-white px-2 py-0.5 rounded bg-emerald-900/60 text-[11px]"
+            className="text-emerald-400 hover:text-white px-2 py-0.5 rounded bg-emerald-900/60 text-[11px] cursor-pointer"
           >
             Dismiss
           </button>
@@ -225,48 +222,93 @@ export const DeduplicationManagerTab: React.FC<DeduplicationManagerTabProps> = R
       )}
 
       {/* Header Banner */}
-      <div className="bg-slate-900/80 border border-slate-800/80 rounded-2xl p-6 backdrop-blur-sm shadow-xl">
+      <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-xl space-y-4">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="flex items-center gap-4">
             <div className="p-3 bg-amber-500/10 border border-amber-500/30 rounded-xl text-amber-400">
-              <GitMerge className="w-6 h-6" />
+              {activeSubTab === 'duplicates' ? <GitMerge className="w-6 h-6" /> : <ClipboardCheck className="w-6 h-6 text-indigo-400" />}
             </div>
             <div>
-              <h1 className="text-2xl font-bold tracking-tight text-white flex items-center gap-2">
-                Deduplication Manager
+              <h1 className="text-2xl font-bold tracking-tight text-white">
+                Deduplication & Metadata Audit
               </h1>
-              <p className="text-sm text-slate-400">
-                Found {groupedItems.length} duplicate groups with {totalRedundantCount} redundant version(s).
-                Auto-Merge automatically keeps the highest resolution and largest file size version.
+              <p className="text-sm text-slate-400 tabular-nums">
+                {groupedItems.length} duplicate group(s) ({totalRedundantCount} redundant) · {auditReport.flaggedItems.length} metadata issue(s) across {auditReport.totalItems} indexed items.
               </p>
             </div>
           </div>
-          <div className="flex flex-wrap items-center gap-3">
-            {/* Auto-Merge Button */}
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex bg-slate-950 border border-slate-800 p-1 rounded-xl text-xs">
+              <button
+                type="button"
+                id="dedup-subtab-duplicates"
+                onClick={() => setActiveSubTab('duplicates')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-semibold transition-colors tabular-nums cursor-pointer ${
+                  activeSubTab === 'duplicates' ? 'bg-amber-600 text-white' : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                <GitMerge className="w-3.5 h-3.5" />
+                <span>Duplicates ({groupedItems.length})</span>
+              </button>
+              <button
+                type="button"
+                id="dedup-subtab-audit"
+                onClick={() => setActiveSubTab('audit')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-semibold transition-colors tabular-nums cursor-pointer ${
+                  activeSubTab === 'audit' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                <ClipboardCheck className="w-3.5 h-3.5" />
+                <span>Metadata Audit ({auditReport.flaggedItems.length})</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {activeSubTab === 'duplicates' && groupedItems.length > 0 && (
+          <div className="flex flex-wrap items-center gap-3 pt-4 border-t border-slate-800">
             <button
               id="dedup-btn-automerge"
               disabled={isAutoMerging || isDeleting || totalRedundantCount === 0}
               onClick={handleAutoMerge}
-              className="px-4 py-2.5 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 disabled:opacity-50 text-white rounded-xl text-sm font-bold flex items-center gap-2 transition shadow-lg shadow-emerald-950/40 cursor-pointer active:scale-95"
+              className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white rounded-xl text-xs font-bold flex items-center gap-2 transition cursor-pointer"
               title="Automatically merge duplicates based on the highest resolution or file size discovered"
             >
               <Sparkles className={`w-4 h-4 ${isAutoMerging ? 'animate-spin' : ''}`} />
               <span>{isAutoMerging ? 'Merging Duplicates...' : `Auto-Merge All (${totalRedundantCount})`}</span>
             </button>
 
-            {/* Manual Selected Deletion */}
             <button
               id="dedup-btn-bulk-delete"
               disabled={selectedForDeletion.size === 0 || isDeleting || isAutoMerging}
               onClick={handleBulkDelete}
-              className="px-4 py-2.5 bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white rounded-xl text-sm font-bold flex items-center gap-2 transition cursor-pointer active:scale-95"
+              className="px-4 py-2 bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white rounded-xl text-xs font-bold flex items-center gap-2 transition cursor-pointer"
             >
               <Trash2 className={`w-4 h-4 ${isDeleting ? 'animate-pulse' : ''}`} />
               <span>{isDeleting ? 'Deleting...' : `Delete Selected (${selectedForDeletion.size})`}</span>
             </button>
           </div>
-        </div>
+        )}
       </div>
+
+      {activeSubTab === 'audit' ? (
+        <LibraryMetadataAuditView
+          auditReport={auditReport}
+          onOpenDetails={onOpenDetails}
+          onOpenInNfoStudio={onOpenInNfoStudio}
+          onRemoveItem={onRemoveItem}
+        />
+      ) : groupedItems.length === 0 ? (
+        <div className="flex flex-col items-center justify-center p-12 bg-slate-900 border border-slate-800 rounded-2xl">
+          <CheckCircle2 className="w-12 h-12 text-emerald-500 mb-4" />
+          <h2 className="text-xl font-bold text-white mb-2">No Duplicates Detected</h2>
+          <p className="text-slate-400 text-sm max-w-md text-center">
+            No multi-version branches or duplicate franchise entries were found. Switch to Metadata Audit above to inspect incomplete posters, synopses, or unlinked paths.
+          </p>
+        </div>
+      ) : (
+        <>
 
       {/* Deduplication Logs */}
       {deletedLog.length > 0 && (
@@ -426,6 +468,8 @@ export const DeduplicationManagerTab: React.FC<DeduplicationManagerTabProps> = R
           );
         })}
       </div>
+        </>
+      )}
     </div>
   );
 });

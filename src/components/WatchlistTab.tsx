@@ -20,8 +20,12 @@ import {
   CheckCircle2,
   AlertCircle,
   X,
+  CheckSquare,
+  Square,
+  Download,
+  FolderPlus,
 } from 'lucide-react';
-import { MediaMetadata, MediaType, WatchlistItem, SambaConfig } from '../types';
+import { MediaCollection, MediaMetadata, MediaType, WatchlistItem, SambaConfig } from '../types';
 
 interface WatchlistTabProps {
   onPlayMedia: (media: MediaMetadata) => void;
@@ -32,6 +36,9 @@ interface WatchlistTabProps {
   allMediaLibrary?: MediaMetadata[];
   onOpenInNfoStudio?: (media: MediaMetadata) => void;
   onWatchlistCountChange?: (count: number) => void;
+  customCollections?: MediaCollection[];
+  onAddItemsToCollection?: (collectionId: string, items: MediaMetadata[]) => Promise<void> | void;
+  onShowToast?: (msg: string) => void;
 }
 
 export const WatchlistTab: React.FC<WatchlistTabProps> = React.memo(({
@@ -43,6 +50,9 @@ export const WatchlistTab: React.FC<WatchlistTabProps> = React.memo(({
   allMediaLibrary = [],
   onOpenInNfoStudio,
   onWatchlistCountChange,
+  customCollections = [],
+  onAddItemsToCollection,
+  onShowToast,
 }) => {
   const [watchlist, setWatchlist] = useState<WatchlistItem[]>([]);
   const [counts, setCounts] = useState({ all: 0, series: 0, movie: 0, album: 0 });
@@ -56,9 +66,18 @@ export const WatchlistTab: React.FC<WatchlistTabProps> = React.memo(({
   >('added_at');
   const [pushedIds, setPushedIds] = useState<Record<string, boolean>>({});
   const [removingId, setRemovingId] = useState<string | null>(null);
+  const [smartPreset, setSmartPreset] = useState<'all' | 'top-rated' | 'recent-week' | 'vault-linked'>('all');
+  const [isSelectMode, setIsSelectMode] = useState(false);
+  const [selectedMediaIds, setSelectedMediaIds] = useState<Set<string>>(new Set());
+  const [targetCollectionId, setTargetCollectionId] = useState<string>('');
+  const [isBulkWorking, setIsBulkWorking] = useState(false);
 
   const hasActiveFilters =
-    selectedType !== 'all' || searchQuery.trim().length > 0 || minRating > 0 || sortBy !== 'added_at';
+    selectedType !== 'all' ||
+    searchQuery.trim().length > 0 ||
+    minRating > 0 ||
+    sortBy !== 'added_at' ||
+    smartPreset !== 'all';
 
   const fetchWatchlist = async () => {
     setIsLoading(true);
@@ -197,11 +216,104 @@ export const WatchlistTab: React.FC<WatchlistTabProps> = React.memo(({
   };
 
   const handleCardClick = (item: WatchlistItem) => {
+    if (isSelectMode) {
+      setSelectedMediaIds((prev) => {
+        const next = new Set(prev);
+        if (next.has(item.media_id)) next.delete(item.media_id);
+        else next.add(item.media_id);
+        return next;
+      });
+      return;
+    }
     const media = resolveMediaObject(item);
     onOpenDetails(media);
   };
 
-  const filteredItems = useMemo(() => watchlist, [watchlist]);
+  const filteredItems = useMemo(() => {
+    if (smartPreset === 'all') return watchlist;
+    if (smartPreset === 'top-rated') {
+      return watchlist.filter((item) => (item.rating || 0) >= 8);
+    }
+    if (smartPreset === 'recent-week') {
+      const weekAgoMs = Date.now() - 7 * 24 * 60 * 60 * 1000;
+      return watchlist.filter((item) => {
+        const ts = item.added_at ? new Date(item.added_at).getTime() : 0;
+        return Number.isFinite(ts) && ts >= weekAgoMs;
+      });
+    }
+    if (smartPreset === 'vault-linked') {
+      const libIds = new Set(allMediaLibrary.map((m) => m.id));
+      return watchlist.filter((item) => libIds.has(item.media_id));
+    }
+    return watchlist;
+  }, [watchlist, smartPreset, allMediaLibrary]);
+
+  const handleBulkRemoveSelected = async () => {
+    if (selectedMediaIds.size === 0) return;
+    setIsBulkWorking(true);
+    setError(null);
+    const idsToDelete = Array.from(selectedMediaIds);
+    const deletedSet = new Set<string>();
+    try {
+      for (const mediaId of idsToDelete) {
+        const res = await fetch(`/api/db/watchlist/${encodeURIComponent(mediaId)}`, { method: 'DELETE' });
+        if (res.ok) deletedSet.add(mediaId);
+      }
+      if (deletedSet.size > 0) {
+        const nextList = watchlist.filter((w) => !deletedSet.has(w.media_id));
+        setWatchlist(nextList);
+        const nextCounts = {
+          all: Math.max(0, counts.all - deletedSet.size),
+          series: nextList.filter((w) => w.media_type === 'series').length,
+          movie: nextList.filter((w) => w.media_type === 'movie').length,
+          album: nextList.filter((w) => w.media_type === 'album').length,
+        };
+        setCounts(nextCounts);
+        onWatchlistCountChange?.(nextCounts.all);
+        onShowToast?.(`Removed ${deletedSet.size} item(s) from Watchlist.`);
+      }
+      setSelectedMediaIds(new Set());
+      setIsSelectMode(false);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Bulk remove failed.');
+    } finally {
+      setIsBulkWorking(false);
+    }
+  };
+
+  const handleBulkAddToCollection = async () => {
+    if (selectedMediaIds.size === 0 || !targetCollectionId || !onAddItemsToCollection) return;
+    const selectedObjects = filteredItems
+      .filter((item) => selectedMediaIds.has(item.media_id))
+      .map(resolveMediaObject);
+    if (selectedObjects.length === 0) return;
+    setIsBulkWorking(true);
+    try {
+      await onAddItemsToCollection(targetCollectionId, selectedObjects);
+      onShowToast?.(`Added ${selectedObjects.length} watchlist item(s) to collection.`);
+      setSelectedMediaIds(new Set());
+      setIsSelectMode(false);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed adding selected items to collection.');
+    } finally {
+      setIsBulkWorking(false);
+    }
+  };
+
+  const handleBulkExportJson = () => {
+    const selectedObjects = filteredItems
+      .filter((item) => selectedMediaIds.has(item.media_id))
+      .map(resolveMediaObject);
+    if (selectedObjects.length === 0) return;
+    const blob = new Blob([JSON.stringify(selectedObjects, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `sambavault-watchlist-selection-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    onShowToast?.(`Exported ${selectedObjects.length} watchlist item(s) as JSON.`);
+  };
 
   const seriesCount = counts.series;
   const moviesCount = counts.movie;
@@ -384,6 +496,22 @@ export const WatchlistTab: React.FC<WatchlistTabProps> = React.memo(({
             <option value="title-desc">Title (Z–A)</option>
           </select>
 
+          <button
+            type="button"
+            onClick={() => {
+              setIsSelectMode((prev) => !prev);
+              setSelectedMediaIds(new Set());
+            }}
+            className={`flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-semibold transition cursor-pointer ${
+              isSelectMode
+                ? 'bg-amber-600 border-amber-500 text-white'
+                : 'bg-slate-900 border-slate-800 text-slate-300 hover:bg-slate-800'
+            }`}
+          >
+            <CheckSquare className="w-3.5 h-3.5" />
+            <span>{isSelectMode ? 'Done' : 'Bulk Select'}</span>
+          </button>
+
           {hasActiveFilters && (
             <button
               type="button"
@@ -392,6 +520,7 @@ export const WatchlistTab: React.FC<WatchlistTabProps> = React.memo(({
                 setSearchQuery('');
                 setMinRating(0);
                 setSortBy('added_at');
+                setSmartPreset('all');
               }}
               className="flex items-center gap-1 px-2.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 text-xs font-medium transition cursor-pointer"
             >
@@ -402,12 +531,107 @@ export const WatchlistTab: React.FC<WatchlistTabProps> = React.memo(({
         </div>
       </div>
 
+      {/* Smart Filters & Bulk Toolbar */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 bg-slate-900/70 border border-slate-800 rounded-xl px-3.5 py-2.5 text-xs">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="text-[11px] text-slate-500 font-medium mr-1">Smart Filters:</span>
+          {(
+            [
+              { id: 'all', label: 'All Saved' },
+              { id: 'top-rated', label: '8.0+ Rated' },
+              { id: 'recent-week', label: 'Added This Week' },
+              { id: 'vault-linked', label: 'Linked in Vault' },
+            ] as const
+          ).map((preset) => (
+            <button
+              key={preset.id}
+              type="button"
+              onClick={() => setSmartPreset(preset.id)}
+              className={`px-2.5 py-1 rounded-lg font-medium transition-colors cursor-pointer ${
+                smartPreset === preset.id
+                  ? 'bg-amber-600/25 text-amber-300 border border-amber-500/40'
+                  : 'bg-slate-950 text-slate-400 hover:text-slate-200 border border-slate-800'
+              }`}
+            >
+              {preset.label}
+            </button>
+          ))}
+        </div>
+
+        {isSelectMode && (
+          <div className="flex flex-wrap items-center gap-2 tabular-nums">
+            <span className="text-slate-300 font-semibold">{selectedMediaIds.size} selected</span>
+            <button
+              type="button"
+              onClick={() => setSelectedMediaIds(new Set(filteredItems.map((i) => i.media_id)))}
+              className="text-amber-400 hover:text-amber-300 font-medium cursor-pointer"
+            >
+              Select All ({filteredItems.length})
+            </button>
+            {selectedMediaIds.size > 0 && (
+              <button
+                type="button"
+                onClick={() => setSelectedMediaIds(new Set())}
+                className="text-slate-400 hover:text-white cursor-pointer"
+              >
+                Clear
+              </button>
+            )}
+            {onAddItemsToCollection && customCollections.length > 0 && (
+              <div className="flex items-center gap-1">
+                <select
+                  aria-label="Choose collection for bulk add"
+                  value={targetCollectionId}
+                  onChange={(e) => setTargetCollectionId(e.target.value)}
+                  className="bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-[11px] text-slate-200"
+                >
+                  <option value="">Add to Collection...</option>
+                  {customCollections.map((col) => (
+                    <option key={col.id} value={col.id}>
+                      {col.name}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  disabled={!targetCollectionId || selectedMediaIds.size === 0 || isBulkWorking}
+                  onClick={() => void handleBulkAddToCollection()}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white font-semibold cursor-pointer"
+                >
+                  <FolderPlus className="w-3.5 h-3.5" />
+                  <span>Add</span>
+                </button>
+              </div>
+            )}
+            <button
+              type="button"
+              disabled={selectedMediaIds.size === 0}
+              onClick={handleBulkExportJson}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-200 font-medium cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>Export</span>
+            </button>
+            <button
+              type="button"
+              disabled={selectedMediaIds.size === 0 || isBulkWorking}
+              onClick={() => void handleBulkRemoveSelected()}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 disabled:opacity-40 text-white font-semibold cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>Remove</span>
+            </button>
+          </div>
+        )}
+      </div>
+
       {/* Watchlist Grid */}
       {filteredItems.length > 0 ? (
         <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
           {filteredItems.map((item) => {
             const isPushed = Boolean(pushedIds[item.media_id]);
             const isRemoving = removingId === item.media_id;
+            const isSelected = selectedMediaIds.has(item.media_id);
             let genresList: string[] = [];
             try {
               if (item.genres) genresList = JSON.parse(item.genres);
@@ -420,10 +644,19 @@ export const WatchlistTab: React.FC<WatchlistTabProps> = React.memo(({
                 key={item.id || item.media_id}
                 id={`watchlist-card-${item.media_id}`}
                 onClick={() => handleCardClick(item)}
-                className="group relative bg-slate-900 border border-slate-800 hover:border-amber-500/60 rounded-2xl overflow-hidden transition-all duration-300 hover:shadow-xl hover:shadow-amber-500/10 flex flex-col cursor-pointer"
+                className={`group relative bg-slate-900 border rounded-2xl overflow-hidden transition-all duration-300 flex flex-col cursor-pointer ${
+                  isSelectMode && isSelected
+                    ? 'border-amber-500 ring-1 ring-amber-500/50 shadow-xl shadow-amber-500/10'
+                    : 'border-slate-800 hover:border-amber-500/60 hover:shadow-xl hover:shadow-amber-500/10'
+                }`}
               >
                 {/* Poster & Quick Action Overlay */}
                 <div className="relative aspect-[2/3] w-full bg-slate-950 overflow-hidden">
+                  {isSelectMode && (
+                    <div className="absolute top-2.5 left-2.5 z-20 p-1 rounded-md bg-slate-950/85 border border-slate-700 text-amber-400">
+                      {isSelected ? <CheckSquare className="w-4 h-4" /> : <Square className="w-4 h-4 text-slate-400" />}
+                    </div>
+                  )}
                   <img
                     src={item.poster_url || buildLocalPosterDataUri(item.title, item.media_type)}
                     alt={item.title}
@@ -435,7 +668,7 @@ export const WatchlistTab: React.FC<WatchlistTabProps> = React.memo(({
                   <div className="absolute inset-0 bg-gradient-to-t from-slate-950 via-transparent to-black/40 opacity-80 group-hover:opacity-90 transition-opacity" />
 
                   {/* Top Badges */}
-                  <div className="absolute top-2.5 left-2.5 right-2.5 flex items-center justify-between pointer-events-none">
+                  <div className={`absolute top-2.5 right-2.5 flex items-center justify-between pointer-events-none ${isSelectMode ? 'left-11' : 'left-2.5'}`}>
                     <span
                       className={`px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider backdrop-blur-md shadow-sm ${
                         item.media_type === 'series'

@@ -125,6 +125,7 @@ export default function App() {
   const [isFullDiskOverlayOpen, setIsFullDiskOverlayOpen] = useState(false);
   const [fullDiskStatus, setFullDiskStatus] = useState<FullDiskAccessStatus | null>(null);
   const [isBackupModalOpen, setIsBackupModalOpen] = useState(false);
+  const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
   const [removedMediaIds, setRemovedMediaIds] = useState<string[]>(() =>
@@ -601,6 +602,7 @@ export default function App() {
   const handleSaveCategorizedMedia = useCallback((m: MediaMetadata) => upsertMediaItems([m]), [upsertMediaItems]);
   const handleImportMediaBatch = useCallback((items: MediaMetadata[]) => upsertMediaItems(items), [upsertMediaItems]);
   const handleOpenApiDebugger = useCallback(() => setIsApiDebuggerOpen(true), []);
+  const handleToggleCommandPalette = useCallback(() => setIsCommandPaletteOpen((prev) => !prev), []);
   const handleOpenCollectionsTab = useCallback(() => setActiveTab('collections'), []);
   const handleNavigateToSearchAll = useCallback(() => {
     setSelectedSearchMediaType('all');
@@ -666,6 +668,7 @@ export default function App() {
         onExportLibraryBackup={handleExportLibraryBackup}
         onRefreshStatus={handleRefreshSambaStatus}
         onOpenApiDebugger={handleOpenApiDebugger}
+        onOpenCommandPalette={handleToggleCommandPalette}
       />
 
       <Header
@@ -807,6 +810,14 @@ export default function App() {
         dispatchMediaLibrary={dispatchMediaLibrary}
         setCustomCollections={setCustomCollections}
         persistVaultSnapshot={persistVaultSnapshot}
+        isCommandPaletteOpen={isCommandPaletteOpen}
+        setIsCommandPaletteOpen={setIsCommandPaletteOpen}
+        onScanSamba={handleScanRootSamba}
+        onQuickSync={handleQuickSync}
+        onTriggerLocalImport={handleTriggerLocalImport}
+        onOpenManualMatch={handleOpenEmptyManualMatch}
+        onOpenApiDebugger={handleOpenApiDebugger}
+        onExportLibraryBackup={handleExportLibraryBackup}
         showToast={showToast}
         toastMessage={toastMessage}
       />

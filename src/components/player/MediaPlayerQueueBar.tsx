@@ -1,7 +1,8 @@
 import React from 'react';
-import { Repeat, Repeat1, Shuffle, SkipBack, SkipForward } from 'lucide-react';
+import { Moon, Repeat, Repeat1, Shuffle, SkipBack, SkipForward } from 'lucide-react';
 import type { MediaType } from '../../types';
 import type { RepeatMode } from '../../utils/musicQueueHelpers';
+import { SLEEP_TIMER_OPTIONS, formatSleepTimerRemaining } from '../../utils/srtToVtt';
 
 interface MediaPlayerQueueBarProps {
   mediaType: MediaType;
@@ -18,6 +19,9 @@ interface MediaPlayerQueueBarProps {
   onToggleShuffle: () => void;
   onCycleRepeat: () => void;
   onToggleAutoAdvance: () => void;
+  sleepTimerMinutes?: number;
+  sleepRemainingSeconds?: number | null;
+  onSelectSleepTimer?: (minutes: number) => void;
 }
 
 export const MediaPlayerQueueBar: React.FC<MediaPlayerQueueBarProps> = ({
@@ -35,9 +39,12 @@ export const MediaPlayerQueueBar: React.FC<MediaPlayerQueueBarProps> = ({
   onToggleShuffle,
   onCycleRepeat,
   onToggleAutoAdvance,
+  sleepTimerMinutes = 0,
+  sleepRemainingSeconds = null,
+  onSelectSleepTimer,
 }) => {
   const showAlbumTransport = mediaType === 'album' && (totalTracks || 0) > 1;
-  if (!nextUpLabel && !showAlbumTransport) return null;
+  if (!nextUpLabel && !showAlbumTransport && !(mediaType === 'album' && onSelectSleepTimer)) return null;
 
   return (
     <div className="px-4 py-2 bg-slate-900/95 border-t border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -89,6 +96,35 @@ export const MediaPlayerQueueBar: React.FC<MediaPlayerQueueBarProps> = ({
               <span className="capitalize">Repeat: {repeatMode}</span>
             </button>
           </>
+        )}
+
+        {mediaType === 'album' && onSelectSleepTimer && (
+          <label
+            className={`inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium border transition-colors whitespace-nowrap ${
+              sleepRemainingSeconds !== null && sleepRemainingSeconds > 0
+                ? 'bg-amber-500/15 text-amber-300 border-amber-500/40'
+                : 'bg-slate-800 text-slate-400 border-slate-700 hover:text-slate-200'
+            }`}
+            title="Music Vault sleep timer"
+          >
+            <Moon className="w-3.5 h-3.5" />
+            <select
+              value={sleepTimerMinutes}
+              onChange={(e) => onSelectSleepTimer(parseInt(e.target.value, 10))}
+              aria-label="Sleep timer"
+              className="bg-transparent text-inherit text-[11px] font-mono tabular-nums focus:outline-none cursor-pointer"
+            >
+              {SLEEP_TIMER_OPTIONS.map((opt) => (
+                <option key={opt.minutes} value={opt.minutes} className="bg-slate-900 text-slate-100">
+                  {opt.minutes === 0
+                    ? 'Sleep: Off'
+                    : sleepTimerMinutes === opt.minutes && sleepRemainingSeconds !== null && sleepRemainingSeconds > 0
+                    ? `Sleep ${formatSleepTimerRemaining(sleepRemainingSeconds)}`
+                    : `Sleep: ${opt.label}`}
+                </option>
+              ))}
+            </select>
+          </label>
         )}
 
         <button

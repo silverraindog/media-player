@@ -14,6 +14,9 @@ import { useHlsStreamLifecycle } from './player/useHlsStreamLifecycle';
 import { useHlsPlaybackControls, formatHlsTime } from './player/useHlsPlaybackControls';
 import { useHlsSettingsSync } from './player/useHlsSettingsSync';
 import { clampSubtitleOffsetMs } from '../utils/subtitleSyncHelpers';
+import { parseSubtitleFileToVtt } from '../utils/srtToVtt';
+import { generateId } from '../utils/idGenerator';
+import type { LocalSubtitleTrack } from './player/HlsSubtitleSyncPanel';
 
 export interface StreamProbeData {
   format: {
@@ -106,6 +109,8 @@ interface HLSPlayerProps {
   fallbackStreamUrl?: string;
   onSwitchToDirect?: () => void;
   onEnded?: () => void;
+  initialSeekSeconds?: number;
+  onProgressUpdate?: (currentSeconds: number, durationSeconds: number) => void;
 }
 
 export const HLSPlayer: React.FC<HLSPlayerProps> = ({
@@ -124,6 +129,8 @@ export const HLSPlayer: React.FC<HLSPlayerProps> = ({
   onFallbackDirect,
   onSwitchToDirect,
   onEnded,
+  initialSeekSeconds,
+  onProgressUpdate,
 }) => {
   const videoRef = useRef<HTMLVideoElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -156,6 +163,9 @@ export const HLSPlayer: React.FC<HLSPlayerProps> = ({
   const [activeAudioTrack, setActiveAudioTrack] = useState<number>(0);
   const [activeSubtitleTrack, setActiveSubtitleTrack] = useState<number>(-1);
   const [subtitleOffset, setSubtitleOffset] = useState<number>(0);
+  const [localSubtitles, setLocalSubtitles] = useState<LocalSubtitleTrack[]>([]);
+  const [subtitleLoadError, setSubtitleLoadError] = useState<string | null>(null);
+  const localSubtitleUrlsRef = useRef<Set<string>>(new Set());
   const [retryCount, setRetryCount] = useState<number>(0);
   const [forceRemount, setForceRemount] = useState<number>(0);
   const [hlsStatus, setHlsStatus] = useState<'initializing' | 'streaming' | 'buffering' | 'error'>('initializing');
@@ -192,7 +202,64 @@ export const HLSPlayer: React.FC<HLSPlayerProps> = ({
     setSubtitleOffset,
     lastKnownTimeRef,
     initialSeekPendingRef,
+    initialSeekSeconds,
   });
+
+  useEffect(() => {
+    const urlsRef = localSubtitleUrlsRef.current;
+    return () => {
+      for (const url of urlsRef) {
+        URL.revokeObjectURL(url);
+      }
+      urlsRef.clear();
+    };
+  }, []);
+
+  const handleUploadSubtitleFile = useCallback(
+    async (file: File) => {
+      setSubtitleLoadError(null);
+      try {
+        if (!/\.(srt|vtt)$/i.test(file.name)) {
+          setSubtitleLoadError('Unsupported format. Please select a .srt or .vtt file.');
+          return;
+        }
+        const rawText = await file.text();
+        const parsed = parseSubtitleFileToVtt(file.name, rawText);
+        const blob = new Blob([parsed.vttContent], { type: 'text/vtt;charset=utf-8' });
+        const blobUrl = URL.createObjectURL(blob);
+        localSubtitleUrlsRef.current.add(blobUrl);
+        const trackItem: LocalSubtitleTrack = {
+          id: generateId('sub'),
+          label: parsed.label,
+          language: parsed.language,
+          blobUrl,
+          sourceFormat: parsed.sourceFormat,
+        };
+        const embeddedCount = probeData?.subtitleStreams?.length || 0;
+        setLocalSubtitles((prev) => {
+          const next = [...prev, trackItem];
+          setActiveSubtitleTrack(embeddedCount + next.length - 1);
+          return next;
+        });
+      } catch (err) {
+        setSubtitleLoadError(err instanceof Error ? err.message : 'Failed to load subtitle file.');
+      }
+    },
+    [probeData?.subtitleStreams?.length]
+  );
+
+  const handleRemoveLocalSubtitle = useCallback((id: string) => {
+    setLocalSubtitles((prev) => {
+      const target = prev.find((s) => s.id === id);
+      if (target) {
+        URL.revokeObjectURL(target.blobUrl);
+        localSubtitleUrlsRef.current.delete(target.blobUrl);
+      }
+      const next = prev.filter((s) => s.id !== id);
+      if (next.length === 0) setActiveSubtitleTrack(-1);
+      return next;
+    });
+  }, []);
 
   // 1. Fetch backend ffprobe metadata for this file
   const fetchProbeData = useCallback(
@@ -540,8 +607,16 @@ export const HLSPlayer: React.FC<HLSPlayerProps> = ({
           onPause={() => {
             playback.setIsPlaying(false);
             savePlaybackSettings();
+            if (onProgressUpdate && videoRef.current) {
+              onProgressUpdate(videoRef.current.currentTime, videoRef.current.duration || probeData?.format?.duration || 0);
+            }
           }}
-          onTimeUpdate={playback.handleTimeUpdate}
+          onTimeUpdate={() => {
+            playback.handleTimeUpdate();
+            if (onProgressUpdate && videoRef.current) {
+              onProgressUpdate(videoRef.current.currentTime, videoRef.current.duration || probeData?.format?.duration || 0);
+            }
+          }}
           onLoadedMetadata={playback.handleLoadedMetadata}
           onCanPlay={() => setHlsStatus('streaming')}
           onLoadedData={() => setHlsStatus('streaming')}
@@ -560,7 +635,18 @@ export const HLSPlayer: React.FC<HLSPlayerProps> = ({
           onEnded={onEnded}
           onClick={playback.togglePlay}
           playsInline
-        />
+        >
+          {localSubtitles.map((sub, idx) => (
+            <track
+              key={sub.id}
+              kind="subtitles"
+              label={sub.label}
+              srcLang={sub.language}
+              src={sub.blobUrl}
+              default={activeSubtitleTrack === (probeData?.subtitleStreams?.length || 0) + idx}
+            />
+          ))}
+        </video>
       </div>
 
       <HlsOverlayStack
@@ -577,6 +663,10 @@ export const HLSPlayer: React.FC<HLSPlayerProps> = ({
         onChangeSubtitleTrack={setActiveSubtitleTrack}
         subtitleOffset={subtitleOffset}
         onChangeSubtitleOffset={(nextMs) => setSubtitleOffset(clampSubtitleOffsetMs(nextMs))}
+        localSubtitles={localSubtitles}
+        onUploadSubtitleFile={(file) => void handleUploadSubtitleFile(file)}
+        onRemoveLocalSubtitle={handleRemoveLocalSubtitle}
+        subtitleLoadError={subtitleLoadError}
         showTranscodeQueue={showTranscodeQueue}
         onCloseTranscodeQueue={() => setShowTranscodeQueue(false)}
         showChaptersModal={showChaptersModal}

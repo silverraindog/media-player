@@ -19,10 +19,13 @@ import {
   Check,
   AlertTriangle,
   FileCheck,
+  Search,
+  FolderArchive,
 } from 'lucide-react';
 import { MediaMetadata, SambaConfig } from '../types';
 import { generateMetadataFile } from '../utils/nfoGenerator';
 import { downloadTextFile } from '../utils/zipDownloader';
+import { buildNfoBatchZipBlob } from '../utils/nfoBatchExport';
 import { CURATED_MEDIA_DATABASE } from '../data/curatedMedia';
 import {
   XmlSyntaxError,
@@ -37,18 +40,29 @@ export type { RequiredTagWarning };
 
 interface NfoStudioProps {
   initialMedia?: MediaMetadata | null;
+  mediaLibrary?: MediaMetadata[];
   sambaConfig: SambaConfig;
   onPushNfoToSamba: (media: MediaMetadata, xmlContent: string) => void;
+  onShowToast?: (msg: string) => void;
 }
 
 export const NfoStudio: React.FC<NfoStudioProps> = ({
   initialMedia,
+  mediaLibrary = [],
   sambaConfig,
   onPushNfoToSamba,
+  onShowToast,
 }) => {
-  const [selectedMedia, setSelectedMedia] = useState<MediaMetadata>(
-    initialMedia || CURATED_MEDIA_DATABASE[0]
+  const sourceCatalog = useMemo(
+    () => (mediaLibrary.length > 0 ? mediaLibrary : CURATED_MEDIA_DATABASE),
+    [mediaLibrary]
   );
+
+  const [selectedMedia, setSelectedMedia] = useState<MediaMetadata>(
+    initialMedia || sourceCatalog[0] || CURATED_MEDIA_DATABASE[0]
+  );
+  const [libraryQuery, setLibraryQuery] = useState('');
+  const [isExportingZip, setIsExportingZip] = useState(false);
   const [xmlCode, setXmlCode] = useState('');
   const [isCopied, setIsCopied] = useState(false);
   const [viewLayout, setViewLayout] = useState<'split' | 'preview' | 'editor'>('split');
@@ -61,6 +75,20 @@ export const NfoStudio: React.FC<NfoStudioProps> = ({
   });
   const [missingTags, setMissingTags] = useState<RequiredTagWarning[]>([]);
   const [showPushConfirm, setShowPushConfirm] = useState(false);
+
+  const filteredCatalog = useMemo(() => {
+    const needle = libraryQuery.trim().toLowerCase();
+    if (!needle) return sourceCatalog.slice(0, 100);
+    return sourceCatalog
+      .filter(
+        (m) =>
+          m.title.toLowerCase().includes(needle) ||
+          String(m.year || '').includes(needle) ||
+          m.type.toLowerCase().includes(needle) ||
+          (m.genres || []).some((g) => g.toLowerCase().includes(needle))
+      )
+      .slice(0, 100);
+  }, [sourceCatalog, libraryQuery]);
 
   const validateXmlContent = (xml: string, mediaProfile: MediaMetadata = selectedMedia) => {
     const result = validateNfoXmlContent(xml, mediaProfile);
@@ -133,8 +161,33 @@ export const NfoStudio: React.FC<NfoStudioProps> = ({
   };
 
   const handleSelectPreset = (id: string) => {
-    const found = CURATED_MEDIA_DATABASE.find((m) => m.id === id);
+    const found =
+      sourceCatalog.find((m) => m.id === id) || CURATED_MEDIA_DATABASE.find((m) => m.id === id);
     if (found) setSelectedMedia(found);
+  };
+
+  const handleBatchExportZip = async () => {
+    if (sourceCatalog.length === 0 || isExportingZip) return;
+    setIsExportingZip(true);
+    try {
+      const { blob, fileCount } = await buildNfoBatchZipBlob(sourceCatalog, {
+        [selectedMedia.id]: xmlCode,
+      });
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = 'sambavault-nfo-export.zip';
+      document.body.appendChild(anchor);
+      anchor.click();
+      document.body.removeChild(anchor);
+      URL.revokeObjectURL(url);
+      onShowToast?.(`Exported ${fileCount} NFO file${fileCount === 1 ? '' : 's'} to ZIP.`);
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'Failed to build NFO ZIP archive.';
+      onShowToast?.(message);
+    } finally {
+      setIsExportingZip(false);
+    }
   };
 
   // Parse lines for real-time syntax highlighted preview
@@ -246,23 +299,47 @@ export const NfoStudio: React.FC<NfoStudioProps> = ({
             </span>
           </div>
 
-          {/* Quick Preset Selector */}
-          <div>
-            <label className="block text-xs text-slate-400 font-medium mb-1.5">
-              Select Sample Media:
+          {/* Searchable Library Picker */}
+          <div className="space-y-2">
+            <label className="flex items-center justify-between text-xs text-slate-400 font-medium">
+              <span>
+                {mediaLibrary.length > 0 ? 'Search Your Library:' : 'Select Sample Media:'}
+              </span>
+              <span className="text-[10px] font-mono text-purple-400 tabular-nums">
+                {sourceCatalog.length} items
+              </span>
             </label>
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                id="nfo-library-search-input"
+                type="text"
+                value={libraryQuery}
+                onChange={(e) => setLibraryQuery(e.target.value)}
+                placeholder="Filter by title, year, or genre..."
+                className="w-full bg-slate-950 border border-slate-800 rounded-xl pl-8 pr-3 py-1.5 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-purple-500"
+              />
+            </div>
             <select
               id="nfo-preset-select"
-              value={selectedMedia.id}
+              value={filteredCatalog.some((m) => m.id === selectedMedia.id) ? selectedMedia.id : ''}
               onChange={(e) => handleSelectPreset(e.target.value)}
               className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-slate-200 focus:outline-none focus:border-purple-500 cursor-pointer"
             >
-              {CURATED_MEDIA_DATABASE.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.type === 'series' ? '📺 ' : m.type === 'movie' ? '🎬 ' : '🎵 '}
-                  {m.title} ({m.year})
+              {!filteredCatalog.some((m) => m.id === selectedMedia.id) && (
+                <option value="">{selectedMedia.title} (current)</option>
+              )}
+              {filteredCatalog.length === 0 ? (
+                <option value="" disabled>
+                  No matching items
                 </option>
-              ))}
+              ) : (
+                filteredCatalog.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    [{m.type.toUpperCase()}] {m.title} ({m.year})
+                  </option>
+                ))
+              )}
             </select>
           </div>
 
@@ -536,6 +613,23 @@ export const NfoStudio: React.FC<NfoStudioProps> = ({
                 >
                   <Download className="w-3.5 h-3.5" />
                   <span>Download .nfo</span>
+                </button>
+
+                <button
+                  id="btn-nfo-export-zip"
+                  onClick={() => {
+                    void handleBatchExportZip();
+                  }}
+                  disabled={isExportingZip || sourceCatalog.length === 0}
+                  title={`Export all ${sourceCatalog.length} NFO files in a single ZIP archive`}
+                  className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-semibold transition shadow-md shadow-indigo-600/20 cursor-pointer"
+                >
+                  {isExportingZip ? (
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <FolderArchive className="w-3.5 h-3.5" />
+                  )}
+                  <span>{isExportingZip ? 'Zipping...' : `Export All (.zip)`}</span>
                 </button>
 
                 {missingTags.length > 0 && (

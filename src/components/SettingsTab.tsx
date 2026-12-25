@@ -50,18 +50,27 @@ interface SettingsTabProps {
   onUpdateScanDepthLimit?: (depth: number) => void;
   transcodeConfig: TranscodeConfig;
   onUpdateTranscodeConfig: (config: TranscodeConfig) => void;
-  serverVersionInfo?: any;
+  serverVersionInfo?: Record<string, unknown>;
   mediaLibrary?: MediaMetadata[];
   sambaTree?: SambaShareNode[];
   customCollections?: MediaCollection[];
   onRemoveMediaItemsByIds?: (ids: string[]) => void;
 }
 
-export function validateTranscodePreset(preset: any): preset is TranscodePreset {
+interface IndexedDbWithDatabases {
+  databases?: () => Promise<Array<{ name?: string }>>;
+}
+
+interface TauriCarrier {
+  __TAURI__?: unknown;
+}
+
+export function validateTranscodePreset(preset: unknown): preset is TranscodePreset {
   if (!preset || typeof preset !== 'object') return false;
-  const hasId = typeof preset.id === 'string' && preset.id.trim().length > 0;
-  const hasName = typeof preset.name === 'string' && preset.name.trim().length > 0;
-  const hasResolution = typeof preset.resolution === 'string' && preset.resolution.length > 0;
+  const candidate = preset as Record<string, unknown>;
+  const hasId = typeof candidate.id === 'string' && candidate.id.trim().length > 0;
+  const hasName = typeof candidate.name === 'string' && candidate.name.trim().length > 0;
+  const hasResolution = typeof candidate.resolution === 'string' && candidate.resolution.length > 0;
   return hasId && hasName && hasResolution;
 }
 
@@ -159,10 +168,11 @@ export const SettingsTab: React.FC<SettingsTabProps> = React.memo(({
       // 4. Clear all IndexedDB databases across the app
       if (typeof window !== 'undefined' && window.indexedDB) {
         try {
-          if ((window.indexedDB as any).databases) {
-            const dbs = await (window.indexedDB as any).databases();
+          const idb = window.indexedDB as unknown as IndexedDbWithDatabases;
+          if (typeof idb.databases === 'function') {
+            const dbs = await idb.databases();
             if (Array.isArray(dbs)) {
-              dbs.forEach((db: any) => {
+              dbs.forEach((db) => {
                 if (db.name) {
                   try {
                     window.indexedDB.deleteDatabase(db.name);
@@ -224,9 +234,10 @@ export const SettingsTab: React.FC<SettingsTabProps> = React.memo(({
       setTimeout(() => {
         window.location.reload();
       }, 500);
-    } catch (e: any) {
+    } catch (e: unknown) {
+      const message = e instanceof Error ? e.message : String(e);
       console.error('Failed to reset database:', e);
-      logger.error(`Database reset failed: ${e?.message || e}`, 'Database');
+      logger.error(`Database reset failed: ${message}`, 'Database');
       setIsConfirmingReset(false);
     } finally {
       setIsResetting(false);
@@ -316,8 +327,8 @@ export const SettingsTab: React.FC<SettingsTabProps> = React.memo(({
           }
         }, 1000);
       }
-    } catch (e: any) {
-      const errorMsg = `Permission request error: ${e?.message || e}`;
+    } catch (e: unknown) {
+      const errorMsg = `Permission request error: ${e instanceof Error ? e.message : String(e)}`;
       setFdaToast({
         type: 'error',
         message: errorMsg,
@@ -351,8 +362,8 @@ export const SettingsTab: React.FC<SettingsTabProps> = React.memo(({
         });
         setFdaActionMessage('⚠️ Full Disk Access is still pending. Ensure SambaVault is enabled in System Settings > Privacy & Security > Full Disk Access.');
       }
-    } catch (e: any) {
-      const errorMsg = `Permission verification error: ${e?.message || e}`;
+    } catch (e: unknown) {
+      const errorMsg = `Permission verification error: ${e instanceof Error ? e.message : String(e)}`;
       setFdaToast({
         type: 'error',
         message: errorMsg,
@@ -392,7 +403,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = React.memo(({
         await syncScheduler.triggerSyncNow('manual_button');
       }
       setScheduleConfig(syncScheduler.getConfig());
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('Trigger sync failed:', err);
     } finally {
       setIsSyncRunning(false);
@@ -465,10 +476,11 @@ export const SettingsTab: React.FC<SettingsTabProps> = React.memo(({
               onClick={async () => {
                 try {
                   let resText = '';
-                  if (typeof window !== 'undefined' && (window as any).__TAURI__) {
-                    // @ts-ignore
+                  const carrier =
+                    typeof window !== 'undefined' ? (window as unknown as TauriCarrier) : null;
+                  if (carrier?.__TAURI__) {
                     const { invoke } = await import('@tauri-apps/api/tauri');
-                    resText = await invoke('diagnostic_check_full_disk_access');
+                    resText = await invoke<string>('diagnostic_check_full_disk_access');
                   } else {
                     resText = 'Web Environment: Local permissions ready.';
                   }
@@ -476,8 +488,8 @@ export const SettingsTab: React.FC<SettingsTabProps> = React.memo(({
                     type: 'success',
                     message: resText,
                   });
-                } catch (e: any) {
-                  const errMsg = e?.message || String(e);
+                } catch (e: unknown) {
+                  const errMsg = e instanceof Error ? e.message : String(e);
                   console.error('FDA Diagnostic error:', errMsg);
                   setFdaToast({
                     type: 'error',
@@ -540,7 +552,12 @@ export const SettingsTab: React.FC<SettingsTabProps> = React.memo(({
                 <label className="text-[10px] uppercase font-bold text-slate-500">Output Codec</label>
                 <select
                   value={transcodeConfig?.codec || 'h264'}
-                  onChange={(e) => onUpdateTranscodeConfig({ ...transcodeConfig, codec: e.target.value as any })}
+                  onChange={(e) =>
+                    onUpdateTranscodeConfig({
+                      ...transcodeConfig,
+                      codec: e.target.value as TranscodeConfig['codec'],
+                    })
+                  }
                   className="w-full bg-slate-900 border border-slate-800 rounded px-2 py-1.5 text-xs text-white"
                 >
                   <option value="h264">H.264 (Compatible)</option>
@@ -552,7 +569,12 @@ export const SettingsTab: React.FC<SettingsTabProps> = React.memo(({
                 <label className="text-[10px] uppercase font-bold text-slate-500">Target Resolution</label>
                 <select
                   value={transcodeConfig?.resolution || '1080p'}
-                  onChange={(e) => onUpdateTranscodeConfig({ ...transcodeConfig, resolution: e.target.value as any })}
+                  onChange={(e) =>
+                    onUpdateTranscodeConfig({
+                      ...transcodeConfig,
+                      resolution: e.target.value as TranscodeConfig['resolution'],
+                    })
+                  }
                   className="w-full bg-slate-900 border border-slate-800 rounded px-2 py-1.5 text-xs text-white"
                 >
                   <option value="720p">720p</option>

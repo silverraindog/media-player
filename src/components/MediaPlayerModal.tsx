@@ -25,6 +25,13 @@ import { MediaPlayerShortcutsOverlay } from './player/MediaPlayerShortcutsOverla
 import { MediaPlayerQueueBar } from './player/MediaPlayerQueueBar';
 import { motion, useReducedMotion } from 'motion/react';
 import { useMediaPlayerQueue } from './player/useMediaPlayerQueue';
+import {
+  computeWatchProgressPayload,
+  findResumeHistoryEntry,
+  formatResumeTimestamp,
+  shouldAutoResume,
+} from '../utils/playbackResumeHelpers';
+import type { WatchHistoryItem } from '../types';
 
 const MediaPlayerDiagnosticOverlay = lazy(() =>
   import('./player/MediaPlayerDiagnosticOverlay').then((m) => ({ default: m.MediaPlayerDiagnosticOverlay }))
@@ -42,6 +49,14 @@ export interface MediaPlayerModalProps {
   media: MediaMetadata;
   initialEpisode?: EpisodeMetadata;
   initialTrack?: TrackMetadata;
+  initialSeekSeconds?: number;
+  onMinimizeToMiniPlayer?: (payload: {
+    media: MediaMetadata;
+    track?: TrackMetadata;
+    currentSeconds: number;
+    sleepTimerMinutes: number;
+    sleepRemainingSeconds: number | null;
+  }) => void;
   onClose: () => void;
   sambaConfig: SambaConfig;
   mediaLibrary?: MediaMetadata[];
@@ -56,6 +71,8 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
   media,
   initialEpisode,
   initialTrack,
+  initialSeekSeconds,
+  onMinimizeToMiniPlayer,
   onClose,
   sambaConfig,
   mediaLibrary = [],
@@ -105,6 +122,18 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
   const [fallbackPlaybackUrl, setFallbackPlaybackUrl] = useState<string | null>(null);
   const [isBufferingCache, setIsBufferingCache] = useState(false);
   const [bufferSecondsRemaining, setBufferSecondsRemaining] = useState(10);
+  const [resolvedResumeSeconds, setResolvedResumeSeconds] = useState<number | undefined>(
+    typeof initialSeekSeconds === 'number' && initialSeekSeconds > 0 ? initialSeekSeconds : undefined
+  );
+  const [resumeBannerText, setResumeBannerText] = useState<string | null>(
+    typeof initialSeekSeconds === 'number' && initialSeekSeconds > 0
+      ? `Resuming at ${formatResumeTimestamp(initialSeekSeconds)}`
+      : null
+  );
+  const [sleepTimerMinutes, setSleepTimerMinutes] = useState(0);
+  const [sleepRemainingSeconds, setSleepRemainingSeconds] = useState<number | null>(null);
+  const lastHistorySaveRef = useRef(0);
+  const currentPlaybackRef = useRef<{ time: number; duration: number }>({ time: 0, duration: 0 });
 
   const activeFilePath = useMemo(() => {
     let resolved = '';
@@ -306,7 +335,93 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
     setDuration(0);
   }, [streamUrl]);
 
-  const handleTimeUpdate = (time: number) => {
+  useEffect(() => {
+    if (!isOpen || media.type === 'album') return;
+    if (typeof initialSeekSeconds === 'number' && initialSeekSeconds > 0) {
+      setResolvedResumeSeconds(initialSeekSeconds);
+      setResumeBannerText(`Resuming at ${formatResumeTimestamp(initialSeekSeconds)}`);
+      const hideTimer = window.setTimeout(() => setResumeBannerText(null), 5000);
+      return () => window.clearTimeout(hideTimer);
+    }
+
+    let cancelled = false;
+    fetch(resolveBackendUrl('/api/db/history?limit=100'))
+      .then((r) => r.json())
+      .then((data) => {
+        if (cancelled || !data?.success || !Array.isArray(data.history)) return;
+        const match = findResumeHistoryEntry(data.history as WatchHistoryItem[], media.id, currentEpisode);
+        if (
+          match &&
+          typeof match.playback_position_seconds === 'number' &&
+          shouldAutoResume(match.playback_position_seconds, match.duration_seconds)
+        ) {
+          setResolvedResumeSeconds(match.playback_position_seconds);
+          setResumeBannerText(`Resuming from ${formatResumeTimestamp(match.playback_position_seconds)}`);
+          window.setTimeout(() => setResumeBannerText(null), 5000);
+        } else {
+          setResolvedResumeSeconds(undefined);
+        }
+      })
+      .catch(() => {
+        // Silent fallback if backend history is unreachable
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, media.id, media.type, currentEpisode, initialSeekSeconds]);
+
+  useEffect(() => {
+    if (sleepRemainingSeconds === null || sleepRemainingSeconds <= 0) return;
+    const interval = window.setInterval(() => {
+      setSleepRemainingSeconds((prev) => {
+        if (prev === null) return null;
+        if (prev <= 1) {
+          const el =
+            audioRef.current ||
+            videoRef.current ||
+            (playerContainerRef.current?.querySelector('video,audio') as HTMLMediaElement | null);
+          el?.pause();
+          setIsPlaying(false);
+          setSleepTimerMinutes(0);
+          return null;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => window.clearInterval(interval);
+  }, [sleepRemainingSeconds]);
+
+  const persistWatchHistory = useCallback(
+    (timeSeconds: number, durSeconds: number, force = false) => {
+      if (media.type === 'album' || !Number.isFinite(timeSeconds) || timeSeconds < 5) return;
+      const now = Date.now();
+      if (!force && now - lastHistorySaveRef.current < 15000) return;
+      lastHistorySaveRef.current = now;
+      const payload = computeWatchProgressPayload({
+        media,
+        episode: currentEpisode,
+        positionSeconds: timeSeconds,
+        durationSeconds: durSeconds,
+      });
+      fetch(resolveBackendUrl('/api/db/history'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        keepalive: force,
+        body: JSON.stringify(payload),
+      }).catch(() => {
+        // Non-blocking history sync
+      });
+    },
+    [media, currentEpisode]
+  );
+
+  const handleTimeUpdate = (time: number, dur?: number) => {
+    const effectiveDur = typeof dur === 'number' && Number.isFinite(dur) && dur > 0 ? dur : duration;
+    currentPlaybackRef.current = { time, duration: effectiveDur };
+    if (effectiveDur > 0 && media.type !== 'album') {
+      persistWatchHistory(time, effectiveDur, false);
+    }
     if (Math.abs(time - lastPruneTime) > 30) {
       setLastPruneTime(time);
       fetch(resolveBackendUrl('/api/samba/transcode/prune'), {
@@ -318,6 +433,15 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
       });
     }
   };
+
+  useEffect(() => {
+    return () => {
+      const snap = currentPlaybackRef.current;
+      if (snap.time >= 5) {
+        persistWatchHistory(snap.time, snap.duration, true);
+      }
+    };
+  }, [persistWatchHistory]);
 
   const getActiveVideoElement = useCallback((): HTMLVideoElement | null => {
     if (videoRef.current) return videoRef.current;
@@ -487,6 +611,22 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
           onForceTranscode={handleStartTranscode}
           showShortcuts={showShortcuts}
           onToggleShortcuts={() => setShowShortcuts((prev) => !prev)}
+          onMinimize={
+            media.type === 'album' && onMinimizeToMiniPlayer
+              ? () => {
+                  const el =
+                    audioRef.current ||
+                    (playerContainerRef.current?.querySelector('video,audio') as HTMLMediaElement | null);
+                  onMinimizeToMiniPlayer({
+                    media,
+                    track: currentTrack,
+                    currentSeconds: el?.currentTime || currentPlaybackRef.current.time || 0,
+                    sleepTimerMinutes,
+                    sleepRemainingSeconds,
+                  });
+                }
+              : undefined
+          }
           onClose={onClose}
         />
 
@@ -587,10 +727,17 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
                 directCurrentTime={directCurrentTime}
                 onDirectTimeUpdate={(secs) => {
                   setDirectCurrentTime(secs);
-                  handleTimeUpdate(secs);
+                  handleTimeUpdate(secs, videoRef.current?.duration || duration);
                 }}
+                onDurationChange={(dur) => setDuration(dur)}
+                initialSeekSeconds={resolvedResumeSeconds}
                 onPlay={() => setIsPlaying(true)}
-                onPause={() => setIsPlaying(false)}
+                onPause={() => {
+                  setIsPlaying(false);
+                  if (videoRef.current) {
+                    persistWatchHistory(videoRef.current.currentTime, videoRef.current.duration || duration, true);
+                  }
+                }}
                 showEqualizer={showEqualizer}
                 onToggleEqualizer={() => {
                   setShowTranscodeQueue(false);
@@ -629,12 +776,21 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
                 initialHwAccel={hardwareAccel}
                 initialCodec={selectedCodec}
                 initialForceTranscode={useTranscode || transcodeStatus.state === 'ready'}
+                initialSeekSeconds={resolvedResumeSeconds}
+                onProgressUpdate={(curr, dur) => {
+                  handleTimeUpdate(curr, dur);
+                }}
                 fallbackStreamUrl={streamUrl}
                 onClose={onClose}
                 onFallbackDirect={() => setPlayerEngine('direct')}
                 onSwitchToDirect={() => setPlayerEngine('direct')}
                 onEnded={handlePlaybackEnded}
               />
+            )}
+            {resumeBannerText && (
+              <div className="pointer-events-none absolute top-4 left-1/2 -translate-x-1/2 z-40 px-3 py-1.5 rounded-full bg-indigo-950/90 border border-indigo-400/40 text-indigo-200 text-xs font-medium shadow-lg">
+                {resumeBannerText}
+              </div>
             )}
           </div>
 
@@ -678,6 +834,12 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
           onToggleShuffle={handleToggleShuffle}
           onCycleRepeat={handleCycleRepeat}
           onToggleAutoAdvance={handleToggleAutoAdvance}
+          sleepTimerMinutes={sleepTimerMinutes}
+          sleepRemainingSeconds={sleepRemainingSeconds}
+          onSelectSleepTimer={(mins) => {
+            setSleepTimerMinutes(mins);
+            setSleepRemainingSeconds(mins > 0 ? mins * 60 : null);
+          }}
         />
 
         <MediaPlayerFooter

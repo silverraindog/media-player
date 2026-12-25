@@ -5,7 +5,7 @@ import { WebAudioEqualizerPanel } from './WebAudioEqualizerPanel';
 import { ChapterMarkersModal } from './ChapterMarkersModal';
 import { HdrInspectorModal } from './HdrInspectorModal';
 import { TranscodeQueuePanel } from './TranscodeQueuePanel';
-import { HlsSubtitleSyncPanel } from './HlsSubtitleSyncPanel';
+import { HlsSubtitleSyncPanel, type LocalSubtitleTrack } from './HlsSubtitleSyncPanel';
 
 interface HlsOverlayStackProps {
   mediaElement: HTMLVideoElement | null;
@@ -21,6 +21,10 @@ interface HlsOverlayStackProps {
   onChangeSubtitleTrack: (trackIdx: number) => void;
   subtitleOffset: number;
   onChangeSubtitleOffset: (nextOffsetMs: number) => void;
+  localSubtitles?: LocalSubtitleTrack[];
+  onUploadSubtitleFile?: (file: File) => void;
+  onRemoveLocalSubtitle?: (id: string) => void;
+  subtitleLoadError?: string | null;
   showTranscodeQueue: boolean;
   onCloseTranscodeQueue: () => void;
   showChaptersModal: boolean;
@@ -44,6 +48,10 @@ export const HlsOverlayStack: React.FC<HlsOverlayStackProps> = ({
   onChangeSubtitleTrack,
   subtitleOffset,
   onChangeSubtitleOffset,
+  localSubtitles,
+  onUploadSubtitleFile,
+  onRemoveLocalSubtitle,
+  subtitleLoadError,
   showTranscodeQueue,
   onCloseTranscodeQueue,
   showChaptersModal,
@@ -67,6 +75,10 @@ export const HlsOverlayStack: React.FC<HlsOverlayStackProps> = ({
       onChangeSubtitleTrack={onChangeSubtitleTrack}
       subtitleOffset={subtitleOffset}
       onChangeSubtitleOffset={onChangeSubtitleOffset}
+      localSubtitles={localSubtitles}
+      onUploadSubtitleFile={onUploadSubtitleFile}
+      onRemoveLocalSubtitle={onRemoveLocalSubtitle}
+      subtitleLoadError={subtitleLoadError}
     />
 
     <AnimatePresence>

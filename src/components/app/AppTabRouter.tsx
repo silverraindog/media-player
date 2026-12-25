@@ -99,6 +99,7 @@ interface AppTabRouterProps {
   handleNavigateToVaultTab: () => void;
   handleNavigateToStatsTab: () => void;
   handleOpenHistoryDetails: (mediaId: string) => void;
+  handleResumeFromHistory: (historyItem: import('../../types').WatchHistoryItem) => void;
   handleCreateCollection: (col: MediaCollection) => Promise<void>;
   handleUpdateCollection: (col: MediaCollection) => Promise<void>;
   handleDeleteCollection: (id: string) => Promise<void>;
@@ -224,7 +225,10 @@ export const AppTabRouter: React.FC<AppTabRouterProps> = (props) => {
       {activeTab === 'history' && (
         <ErrorBoundary tabName="Watch History">
           <Suspense fallback={TabLoadingFallback}>
-            <WatchHistoryTab onOpenDetails={props.handleOpenHistoryDetails} />
+            <WatchHistoryTab
+              onOpenDetails={props.handleOpenHistoryDetails}
+              onResumeMedia={props.handleResumeFromHistory}
+            />
           </Suspense>
         </ErrorBoundary>
       )}
@@ -349,8 +353,10 @@ export const AppTabRouter: React.FC<AppTabRouterProps> = (props) => {
           <Suspense fallback={TabLoadingFallback}>
             <NfoStudio
               initialMedia={props.nfoTargetMedia}
+              mediaLibrary={props.mediaLibrary}
               sambaConfig={props.sambaConfig}
               onPushNfoToSamba={(media, xml) => props.handlePushToSamba(media, xml)}
+              onShowToast={props.showToast}
             />
           </Suspense>
         </ErrorBoundary>

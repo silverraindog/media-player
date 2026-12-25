@@ -128,7 +128,34 @@ import {
   MIN_SUBTITLE_OFFSET_MS,
   type CueWithOriginals,
 } from '../src/utils/subtitleSyncHelpers';
-import type { MediaCollection, MediaMetadata, SambaConfig, SambaShareNode } from '../src/types';
+import type { MediaCollection, MediaMetadata, SambaConfig, SambaShareNode, WatchHistoryItem, WatchlistItem } from '../src/types';
+import {
+  computeWatchProgressPayload,
+  findResumeHistoryEntry,
+  formatResumeTimestamp,
+  resolveEpisodeFromHistory,
+  shouldAutoResume,
+} from '../src/utils/playbackResumeHelpers';
+import {
+  convertSrtToVtt,
+  formatSleepTimerRemaining,
+  isSrtContent,
+  isVttContent,
+  parseSubtitleFileToVtt,
+} from '../src/utils/srtToVtt';
+import {
+  evaluateSmartCollection,
+  formatSmartRuleSummary,
+  loadSmartCollections,
+  saveSmartCollections,
+} from '../src/utils/smartCollectionRules';
+import { buildWatchlistCsv, buildWatchlistJson } from '../src/utils/watchlistExport';
+import {
+  buildNfoBatchZipBlob,
+  buildNfoEntryPath,
+  sanitizeArchiveEntryName,
+} from '../src/utils/nfoBatchExport';
+import JSZip from 'jszip';
 
 let passed = 0;
 let failed = 0;
@@ -2396,6 +2423,276 @@ async function main() {
     assert.equal(cues[0].startTime, 0);
     assert.equal(cues[0].endTime, 2.5);
     assert.equal(cues[1].startTime, 10.0);
+  });
+
+  await test('playbackResumeHelpers formats timestamps, gates auto-resume, computes payloads, and resolves episodes', () => {
+    assert.equal(formatResumeTimestamp(0), '0:00');
+    assert.equal(formatResumeTimestamp(75), '1:15');
+    assert.equal(formatResumeTimestamp(3723), '1:02:03');
+
+    assert.equal(shouldAutoResume(5, 1000), false);
+    assert.equal(shouldAutoResume(10, 1000), true);
+    assert.equal(shouldAutoResume(950, 1000), false);
+    assert.equal(shouldAutoResume(949, 1000), true);
+
+    const series: MediaMetadata = {
+      id: 'ser-1',
+      title: 'Severance',
+      type: 'series',
+      year: 2022,
+      overview: 'Macrodata refinement.',
+      genres: ['Sci-Fi', 'Thriller'],
+      rating: 8.7,
+      posterUrl: 'https://example.com/sev.jpg',
+      seasons: [
+        {
+          seasonNumber: 1,
+          episodes: [
+            { episodeNumber: 1, seasonNumber: 1, title: 'Good News About Hell' },
+            { episodeNumber: 2, seasonNumber: 1, title: 'Half Loop' },
+          ],
+        },
+      ],
+    };
+
+    const payload = computeWatchProgressPayload({
+      media: series,
+      episode: series.seasons![0].episodes![1],
+      positionSeconds: 600,
+      durationSeconds: 3000,
+    });
+    assert.equal(payload.id, 'hist-ser-1-s1e2');
+    assert.equal(payload.progress_percentage, 20);
+    assert.equal(payload.is_completed, 0);
+    assert.equal(payload.season_number, 1);
+    assert.equal(payload.episode_number, 2);
+
+    const donePayload = computeWatchProgressPayload({
+      media: series,
+      episode: series.seasons![0].episodes![0],
+      positionSeconds: 2900,
+      durationSeconds: 3000,
+    });
+    assert.equal(donePayload.is_completed, 1);
+
+    const histEntries: WatchHistoryItem[] = [
+      {
+        id: 'h1',
+        media_id: 'ser-1',
+        series_id: 'ser-1',
+        media_type: 'series',
+        title: 'Severance',
+        season_number: 1,
+        episode_number: 1,
+        playback_position_seconds: 120,
+        duration_seconds: 3000,
+        watched_at: '2026-01-01T10:00:00Z',
+      },
+      {
+        id: 'h2',
+        media_id: 'ser-1',
+        series_id: 'ser-1',
+        media_type: 'series',
+        title: 'Severance',
+        season_number: 1,
+        episode_number: 2,
+        playback_position_seconds: 600,
+        duration_seconds: 3000,
+        watched_at: '2026-01-02T10:00:00Z',
+      },
+    ];
+    assert.equal(findResumeHistoryEntry(histEntries, 'ser-1')?.id, 'h2');
+    assert.equal(findResumeHistoryEntry(histEntries, 'ser-1', series.seasons![0].episodes![0])?.id, 'h1');
+    assert.equal(resolveEpisodeFromHistory(series, histEntries[1])?.title, 'Half Loop');
+  });
+
+  await test('srtToVtt converts SRT timestamps, handles BOM/CRLF, detects language, and formats sleep timer', () => {
+    const srt = '\uFEFF1\r\n00:00:01,500 --> 00:00:04,250\r\nHello world\r\n\r\n2\r\n00:01:00,000 --> 00:01:02,000\r\nLine two\r\n';
+    assert.equal(isSrtContent(srt), true);
+    assert.equal(isVttContent(srt), false);
+
+    const vtt = convertSrtToVtt(srt);
+    assert.equal(isVttContent(vtt), true);
+    assert.ok(vtt.includes('00:00:01.500 --> 00:00:04.250'));
+    assert.ok(vtt.includes('00:01:00.000 --> 00:01:02.000'));
+    assert.ok(!vtt.includes(',500'));
+    assert.ok(!/^1$/m.test(vtt));
+
+    const parsed = parseSubtitleFileToVtt('Dune.Part.Two.es.srt', srt);
+    assert.equal(parsed.language, 'es');
+    assert.equal(parsed.label, 'Dune.Part.Two.es');
+
+    const parsedVtt = parseSubtitleFileToVtt('Movie.fr.vtt', vtt);
+    assert.equal(parsedVtt.language, 'fr');
+    assert.ok(isVttContent(parsedVtt.vttContent));
+
+    assert.equal(formatSleepTimerRemaining(0), '0:00');
+    assert.equal(formatSleepTimerRemaining(90), '1:30');
+    assert.equal(formatSleepTimerRemaining(3605), '60:05');
+  });
+
+  await test('smartCollectionRules evaluates compound rules, summarizes them, and persists to localStorage', () => {
+    const library: MediaMetadata[] = [
+      {
+        id: 'm1',
+        title: 'Interstellar',
+        type: 'movie',
+        year: 2014,
+        overview: 'Space exploration epic.',
+        genres: ['Sci-Fi', 'Drama'],
+        rating: 8.7,
+        resolution: '4K',
+        posterUrl: '',
+      },
+      {
+        id: 'm2',
+        title: 'Dune',
+        type: 'movie',
+        year: 2021,
+        overview: 'Desert planet saga.',
+        genres: ['Sci-Fi', 'Adventure'],
+        rating: 8.1,
+        resolution: '4K HDR',
+        posterUrl: '',
+      },
+      {
+        id: 's1',
+        title: 'Andor',
+        type: 'series',
+        year: 2022,
+        overview: 'Rebellion begins.',
+        genres: ['Sci-Fi', 'Action'],
+        rating: 8.4,
+        posterUrl: '',
+      },
+    ];
+
+    const matches = evaluateSmartCollection(library, {
+      mediaType: 'movie',
+      genre: 'sci-fi',
+      minRating: 8.0,
+      yearMin: 2015,
+      yearMax: 2025,
+      keyword: '4k',
+    });
+    assert.deepEqual(matches.map((m) => m.id), ['m2']);
+
+    assert.equal(
+      formatSmartRuleSummary({ mediaType: 'movie', genre: 'Sci-Fi', minRating: 8, yearMin: 2015, keyword: '4K' }),
+      'Movies • Genre: Sci-Fi • Rating ≥ 8.0 • 2015+ • "4K"'
+    );
+
+    const store = new Map<string, string>();
+    const mockStorage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        store.set(k, String(v));
+      },
+      removeItem: (k: string) => {
+        store.delete(k);
+      },
+    };
+    const g = globalThis as { window?: unknown; localStorage?: unknown };
+    const prevWindow = g.window;
+    const prevLocalStorage = g.localStorage;
+    g.window = { localStorage: mockStorage };
+    g.localStorage = mockStorage;
+    try {
+      saveSmartCollections([
+        {
+          id: 'sc-1',
+          name: '4K Sci-Fi',
+          rule: { genre: 'Sci-Fi', keyword: '4K' },
+          createdAt: '2026-01-01T00:00:00Z',
+        },
+      ]);
+      const loaded = loadSmartCollections();
+      assert.equal(loaded.length, 1);
+      assert.equal(loaded[0].name, '4K Sci-Fi');
+    } finally {
+      if (prevWindow === undefined) delete g.window;
+      else g.window = prevWindow;
+      if (prevLocalStorage === undefined) delete g.localStorage;
+      else g.localStorage = prevLocalStorage;
+    }
+  });
+
+  await test('watchlistExport generates valid JSON and formula-injection-safe CSV', () => {
+    const items: WatchlistItem[] = [
+      {
+        id: 'w1',
+        media_id: 'm1',
+        title: '=HYPERLINK("http://evil")',
+        media_type: 'movie',
+        year: 2024,
+        rating: 8.5,
+        genres: '["Sci-Fi","Drama"]',
+        synopsis: 'Quote "test", line\nbreak',
+        added_at: '2026-01-01T00:00:00Z',
+      },
+    ];
+    const csv = buildWatchlistCsv(items);
+    const lines = csv.split('\n');
+    assert.equal(lines[0], 'Title,Type,Year,Rating,Genres,Synopsis,Added At,Media ID');
+    assert.ok(lines[1].includes(`"'=HYPERLINK(""http://evil"")"`));
+    assert.ok(lines[1].includes('"Quote ""test"", line break"'));
+
+    const parsedJson = JSON.parse(buildWatchlistJson(items));
+    assert.equal(parsedJson.count, 1);
+    assert.equal(parsedJson.items[0].media_id, 'm1');
+  });
+
+  await test('nfoBatchExport sanitizes archive paths, deduplicates collisions, and produces valid ZIP', async () => {
+    assert.equal(sanitizeArchiveEntryName('Movie: Part 1? *2024*'), 'Movie_ Part 1_ _2024_');
+    const items: MediaMetadata[] = [
+      {
+        id: 'dup-1',
+        title: 'Dune',
+        type: 'movie',
+        year: 2021,
+        overview: 'First entry',
+        genres: ['Sci-Fi'],
+        rating: 8.2,
+        posterUrl: '',
+      },
+      {
+        id: 'dup-2',
+        title: 'Dune',
+        type: 'movie',
+        year: 2021,
+        overview: 'Second entry',
+        genres: ['Sci-Fi'],
+        rating: 8.2,
+        posterUrl: '',
+      },
+      {
+        id: 'ser-1',
+        title: 'Severance',
+        type: 'series',
+        year: 2022,
+        overview: 'Show',
+        genres: ['Drama'],
+        rating: 8.7,
+        posterUrl: '',
+      },
+    ];
+    assert.equal(buildNfoEntryPath(items[0]), 'Movies/Dune (2021)/movie.nfo');
+    assert.equal(buildNfoEntryPath(items[2]), 'TV Shows/Severance (2022)/tvshow.nfo');
+
+    const { blob, fileCount } = await buildNfoBatchZipBlob(items, {
+      'dup-1': '<movie><title>Custom Override</title></movie>',
+    });
+    assert.equal(fileCount, 3);
+    const buffer = await blob.arrayBuffer();
+    const zip = await JSZip.loadAsync(buffer);
+    const names = Object.keys(zip.files).filter((name) => !zip.files[name].dir).sort();
+    assert.deepEqual(names, [
+      'Movies/Dune (2021)/movie-dup-2.nfo',
+      'Movies/Dune (2021)/movie.nfo',
+      'TV Shows/Severance (2022)/tvshow.nfo',
+    ]);
+    const overrideXml = await zip.file('Movies/Dune (2021)/movie.nfo')?.async('text');
+    assert.equal(overrideXml, '<movie><title>Custom Override</title></movie>');
   });
 
   console.log(`\nUnit tests summary: ${passed} passed, ${failed} failed\n`);

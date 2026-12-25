@@ -1,9 +1,13 @@
-import React from 'react';
+import React, { useRef, useState, useEffect, useCallback } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { SlidersHorizontal, Bookmark, PictureInPicture2, Activity } from 'lucide-react';
+import { SlidersHorizontal, Bookmark, PictureInPicture2, Activity, Captions } from 'lucide-react';
 import { WebAudioEqualizerPanel } from './WebAudioEqualizerPanel';
 import { ChapterMarkersModal } from './ChapterMarkersModal';
 import { TranscodeQueuePanel } from './TranscodeQueuePanel';
+import { HlsSubtitleSyncPanel, type LocalSubtitleTrack } from './HlsSubtitleSyncPanel';
+import { parseSubtitleFileToVtt } from '../../utils/srtToVtt';
+import { applySubtitleOffsetToTrack, clampSubtitleOffsetMs } from '../../utils/subtitleSyncHelpers';
+import { generateId } from '../../utils/idGenerator';
 
 interface DirectStreamPlayerStageProps {
   videoRef: React.RefObject<HTMLVideoElement | null>;
@@ -28,6 +32,8 @@ interface DirectStreamPlayerStageProps {
   isPipSupported: boolean;
   onSwitchToHls: () => void;
   onEnded?: () => void;
+  initialSeekSeconds?: number;
+  onDurationChange?: (durationSeconds: number) => void;
 }
 
 export const DirectStreamPlayerStage: React.FC<DirectStreamPlayerStageProps> = ({
@@ -53,7 +59,81 @@ export const DirectStreamPlayerStage: React.FC<DirectStreamPlayerStageProps> = (
   isPipSupported,
   onSwitchToHls,
   onEnded,
-}) => (
+  initialSeekSeconds,
+  onDurationChange,
+}) => {
+  const [showSubtitleSync, setShowSubtitleSync] = useState(false);
+  const [localSubtitles, setLocalSubtitles] = useState<LocalSubtitleTrack[]>([]);
+  const [activeSubtitleTrack, setActiveSubtitleTrack] = useState(-1);
+  const [subtitleOffset, setSubtitleOffset] = useState(0);
+  const [subtitleLoadError, setSubtitleLoadError] = useState<string | null>(null);
+  const hasAppliedSeekRef = useRef(false);
+  const subUrlsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    hasAppliedSeekRef.current = false;
+  }, [src, initialSeekSeconds]);
+
+  useEffect(() => {
+    const urls = subUrlsRef.current;
+    return () => {
+      for (const u of urls) URL.revokeObjectURL(u);
+      urls.clear();
+    };
+  }, []);
+
+  useEffect(() => {
+    const vid = videoRef.current;
+    if (!vid) return;
+    const tracks = vid.textTracks;
+    for (let i = 0; i < tracks.length; i++) {
+      const tr = tracks[i];
+      if (i === activeSubtitleTrack) {
+        tr.mode = 'showing';
+        applySubtitleOffsetToTrack(tr, subtitleOffset);
+      } else {
+        tr.mode = 'disabled';
+      }
+    }
+  }, [activeSubtitleTrack, subtitleOffset, localSubtitles.length, videoRef]);
+
+  const handleUploadSubtitleFile = useCallback(async (file: File) => {
+    setSubtitleLoadError(null);
+    if (!/\.(srt|vtt)$/i.test(file.name)) {
+      setSubtitleLoadError('Unsupported format. Please select a .srt or .vtt file.');
+      return;
+    }
+    try {
+      const parsed = parseSubtitleFileToVtt(file.name, await file.text());
+      const blobUrl = URL.createObjectURL(new Blob([parsed.vttContent], { type: 'text/vtt;charset=utf-8' }));
+      subUrlsRef.current.add(blobUrl);
+      setLocalSubtitles((prev) => {
+        const next = [
+          ...prev,
+          { id: generateId('dsub'), label: parsed.label, language: parsed.language, blobUrl, sourceFormat: parsed.sourceFormat },
+        ];
+        setActiveSubtitleTrack(next.length - 1);
+        return next;
+      });
+    } catch (err) {
+      setSubtitleLoadError(err instanceof Error ? err.message : 'Failed to load subtitle file.');
+    }
+  }, []);
+
+  const handleRemoveLocalSubtitle = useCallback((id: string) => {
+    setLocalSubtitles((prev) => {
+      const target = prev.find((s) => s.id === id);
+      if (target) {
+        URL.revokeObjectURL(target.blobUrl);
+        subUrlsRef.current.delete(target.blobUrl);
+      }
+      const next = prev.filter((s) => s.id !== id);
+      if (next.length === 0) setActiveSubtitleTrack(-1);
+      return next;
+    });
+  }, []);
+
+  return (
   <div className="relative w-full h-full flex flex-col items-center justify-center bg-black p-4">
     <div className="w-full max-w-5xl aspect-video bg-black rounded-xl overflow-hidden shadow-2xl relative flex items-center justify-center border border-slate-800">
       <video
@@ -67,14 +147,55 @@ export const DirectStreamPlayerStage: React.FC<DirectStreamPlayerStageProps> = (
         onPlay={onPlay}
         onPause={onPause}
         onEnded={onEnded}
+        onLoadedMetadata={(e) => {
+          const vid = e.currentTarget;
+          if (onDurationChange && Number.isFinite(vid.duration) && vid.duration > 0) {
+            onDurationChange(vid.duration);
+          }
+          if (
+            !hasAppliedSeekRef.current &&
+            typeof initialSeekSeconds === 'number' &&
+            initialSeekSeconds > 0 &&
+            Number.isFinite(vid.duration) &&
+            initialSeekSeconds < vid.duration
+          ) {
+            hasAppliedSeekRef.current = true;
+            vid.currentTime = initialSeekSeconds;
+          }
+        }}
         onTimeUpdate={(e) => onDirectTimeUpdate(e.currentTarget.currentTime)}
-      />
+      >
+        {localSubtitles.map((sub, idx) => (
+          <track
+            key={sub.id}
+            kind="subtitles"
+            label={sub.label}
+            srcLang={sub.language}
+            src={sub.blobUrl}
+            default={idx === activeSubtitleTrack}
+          />
+        ))}
+      </video>
     </div>
 
     <WebAudioEqualizerPanel
       mediaElement={videoRef.current}
       isOpen={showEqualizer}
       onClose={onCloseEqualizer}
+    />
+
+    <HlsSubtitleSyncPanel
+      isOpen={showSubtitleSync}
+      onClose={() => setShowSubtitleSync(false)}
+      probeData={null}
+      activeSubtitleTrack={activeSubtitleTrack}
+      onChangeSubtitleTrack={setActiveSubtitleTrack}
+      subtitleOffset={subtitleOffset}
+      onChangeSubtitleOffset={(ms) => setSubtitleOffset(clampSubtitleOffsetMs(ms))}
+      localSubtitles={localSubtitles}
+      onUploadSubtitleFile={(file) => void handleUploadSubtitleFile(file)}
+      onRemoveLocalSubtitle={handleRemoveLocalSubtitle}
+      subtitleLoadError={subtitleLoadError}
     />
 
     <AnimatePresence>
@@ -149,6 +270,24 @@ export const DirectStreamPlayerStage: React.FC<DirectStreamPlayerStageProps> = (
         type="button"
         whileHover={{ scale: 1.05, y: -1 }}
         whileTap={{ scale: 0.95 }}
+        onClick={() => {
+          onCloseEqualizer();
+          onCloseTranscodeQueue();
+          setShowSubtitleSync((prev) => !prev);
+        }}
+        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-medium transition-colors cursor-pointer ${
+          showSubtitleSync || localSubtitles.length > 0
+            ? 'bg-indigo-600/80 text-white'
+            : 'bg-slate-800 text-slate-300 hover:bg-slate-700 hover:text-white'
+        }`}
+      >
+        <Captions className="w-3.5 h-3.5" />
+        <span>Subtitles</span>
+      </motion.button>
+      <motion.button
+        type="button"
+        whileHover={{ scale: 1.05, y: -1 }}
+        whileTap={{ scale: 0.95 }}
         onClick={onToggleTranscodeQueue}
         className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-medium transition-colors cursor-pointer ${
           showTranscodeQueue
@@ -191,4 +330,5 @@ export const DirectStreamPlayerStage: React.FC<DirectStreamPlayerStageProps> = (
       </motion.button>
     </div>
   </div>
-);
+  );
+};

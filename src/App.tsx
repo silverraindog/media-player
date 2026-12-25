@@ -48,6 +48,9 @@ import { useSambaScan } from './hooks/useSambaScan';
 import { useCollectionsCrud } from './hooks/useCollectionsCrud';
 import { generateId } from './utils/idGenerator';
 import { APP_VERSION, APP_RELEASE_TAG } from './version';
+import type { MiniPlayerState } from './components/player/AudioMiniPlayerBar';
+import { resolveEpisodeFromHistory } from './utils/playbackResumeHelpers';
+import type { WatchHistoryItem } from './types';
 
 const SyncProgressBar = lazy(() => import('./components/SyncProgressBar').then((m) => ({ default: m.SyncProgressBar })));
 
@@ -108,7 +111,9 @@ export default function App() {
     media: MediaMetadata | null;
     episode?: EpisodeMetadata;
     track?: TrackMetadata;
+    initialSeekSeconds?: number;
   }>({ isOpen: false, media: null });
+  const [miniPlayerState, setMiniPlayerState] = useState<MiniPlayerState | null>(null);
 
   const [playerRecoveryError, setPlayerRecoveryError] = useState<string | null>(null);
   const [playerMountKey, setPlayerMountKey] = useState<number>(1);
@@ -539,7 +544,8 @@ export default function App() {
   }, [sambaTree, classifierSettings]);
 
   const handlePlayMedia = useCallback(
-    (media: MediaMetadata, episode?: EpisodeMetadata, track?: TrackMetadata) => {
+    (media: MediaMetadata, episode?: EpisodeMetadata, track?: TrackMetadata, initialSeekSeconds?: number) => {
+      setMiniPlayerState(null);
       setPlayerRecoveryError(null);
       setPlayerMountKey((k) => k + 1);
       setPlayerState({
@@ -547,6 +553,7 @@ export default function App() {
         media,
         episode,
         track,
+        initialSeekSeconds,
       });
     },
     []
@@ -619,6 +626,25 @@ export default function App() {
       if (found) setDetailModalMedia(found);
     },
     [mediaByIdMap]
+  );
+  const handleResumeFromHistory = useCallback(
+    (historyItem: WatchHistoryItem) => {
+      const targetId = historyItem.media_id || historyItem.series_id || '';
+      const found = mediaByIdMap.get(targetId);
+      if (!found) {
+        showToast(`Could not locate "${historyItem.title}" in your library.`);
+        return;
+      }
+      const episode = resolveEpisodeFromHistory(found, historyItem);
+      const seekPos =
+        !historyItem.is_completed &&
+        typeof historyItem.playback_position_seconds === 'number' &&
+        historyItem.playback_position_seconds >= 10
+          ? historyItem.playback_position_seconds
+          : undefined;
+      handlePlayMedia(found, episode, undefined, seekPos);
+    },
+    [mediaByIdMap, handlePlayMedia, showToast]
   );
   const handlePopulateFromSambaTree = useCallback(() => {
     extractAllMediaFromSambaTreeAsync(sambaTree)
@@ -754,6 +780,7 @@ export default function App() {
         handleNavigateToVaultTab={handleNavigateToVaultTab}
         handleNavigateToStatsTab={handleNavigateToStatsTab}
         handleOpenHistoryDetails={handleOpenHistoryDetails}
+        handleResumeFromHistory={handleResumeFromHistory}
         handleCreateCollection={handleCreateCollection}
         handleUpdateCollection={handleUpdateCollection}
         handleDeleteCollection={handleDeleteCollection}
@@ -781,6 +808,8 @@ export default function App() {
         setSambaConfig={setSambaConfig}
         playerState={playerState}
         setPlayerState={setPlayerState}
+        miniPlayerState={miniPlayerState}
+        setMiniPlayerState={setMiniPlayerState}
         playerRecoveryError={playerRecoveryError}
         setPlayerRecoveryError={setPlayerRecoveryError}
         playerMountKey={playerMountKey}

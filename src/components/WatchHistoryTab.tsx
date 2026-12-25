@@ -24,12 +24,17 @@ import {
   ArrowUpDown,
 } from 'lucide-react';
 import { WatchHistoryItem, WatchHistoryStats, MediaType } from '../types';
+import { formatResumeTimestamp, shouldAutoResume } from '../utils/playbackResumeHelpers';
 
 interface WatchHistoryTabProps {
   onOpenDetails?: (mediaId: string) => void;
+  onResumeMedia?: (item: WatchHistoryItem) => void;
 }
 
-export const WatchHistoryTab: React.FC<WatchHistoryTabProps> = ({ onOpenDetails }) => {
+export const WatchHistoryTab: React.FC<WatchHistoryTabProps> = ({
+  onOpenDetails,
+  onResumeMedia,
+}) => {
   const [historyItems, setHistoryItems] = useState<WatchHistoryItem[]>([]);
   const [historyStats, setHistoryStats] = useState<WatchHistoryStats | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
@@ -615,6 +620,39 @@ export const WatchHistoryTab: React.FC<WatchHistoryTabProps> = ({ onOpenDetails 
                         style={{ width: `${Math.min(100, Math.max(5, progress))}%` }}
                       />
                     </div>
+                    {onResumeMedia && (
+                      <div className="pt-1">
+                        {(() => {
+                          const canResume =
+                            !isCompleted &&
+                            typeof item.playback_position_seconds === 'number' &&
+                            shouldAutoResume(item.playback_position_seconds, item.duration_seconds);
+                          return (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onResumeMedia(item);
+                              }}
+                              className={`w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold transition cursor-pointer ${
+                                canResume
+                                  ? 'bg-indigo-600 hover:bg-indigo-500 text-white shadow-sm shadow-indigo-600/25'
+                                  : 'bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700'
+                              }`}
+                            >
+                              <PlayCircle className="w-3.5 h-3.5" />
+                              <span>
+                                {canResume
+                                  ? `Resume ${formatResumeTimestamp(item.playback_position_seconds || 0)}`
+                                  : isCompleted
+                                  ? 'Play Again'
+                                  : 'Play'}
+                              </span>
+                            </button>
+                          );
+                        })()}
+                      </div>
+                    )}
                   </div>
                 </div>
               </div>

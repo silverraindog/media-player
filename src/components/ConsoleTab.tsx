@@ -17,6 +17,7 @@ import type { ScannerProgressLogItem } from './console/ConsoleScanVisualizers';
 import { ConsoleScannerLogsTab } from './console/ConsoleScannerLogsTab';
 import { ConsoleFfmpegMonitorTab } from './console/ConsoleFfmpegMonitorTab';
 import { ConsoleSystemLogStream } from './console/ConsoleSystemLogStream';
+import { useScannerLogsStream } from './console/useScannerLogsStream';
 import {
   ConsoleDiagnosticPanels,
   ConsoleDiagnosticTabBar,
@@ -89,7 +90,7 @@ export const ConsoleTab: React.FC<ConsoleTabProps> = ({
   const [ffmpegViewMode, setFfmpegViewMode] = useState<'all' | 'errors' | 'warnings'>('all');
 
   // Transcode Queue State
-  const [transcodeQueue, setTranscodeQueue] = useState<any[]>([]);
+  const [transcodeQueue, setTranscodeQueue] = useState<Array<Record<string, unknown>>>([]);
   const [queueLoading, setQueueLoading] = useState(false);
 
   const fetchTranscodeQueue = async () => {
@@ -153,10 +154,10 @@ export const ConsoleTab: React.FC<ConsoleTabProps> = ({
   const [scanDebugSourceFilter, setScanDebugSourceFilter] = useState<'all' | 'performFastScan' | 'scanSambaVolume'>('all');
 
   // Real-Time Scanner Logs State (file-by-file monitor)
-  const [scannerLogs, setScannerLogs] = useState<ScannerProgressLogItem[]>([]);
   const [scannerFilterQuery, setScannerFilterQuery] = useState('');
   const [isScannerPaused, setIsScannerPaused] = useState(false);
-  const [totalScannedCounter, setTotalScannedCounter] = useState(0);
+  const { scannerLogs, totalScannedCounter, clearScannerLogs } =
+    useScannerLogsStream(isScannerPaused);
 
   // Modals
   const [isPathTesterOpen, setIsPathTesterOpen] = useState(false);
@@ -243,102 +244,6 @@ export const ConsoleTab: React.FC<ConsoleTabProps> = ({
     };
   }, [isPaused]);
 
-  // Real-Time Scanner Logs Listener (Listens to Tauri & custom progress events)
-  useEffect(() => {
-    let isDisposed = false;
-    let unlistenTauri: (() => void) | null = null;
-    let fallbackItemNumber = 0;
-
-    const parseLogTextForError = (text: string) => {
-      const lower = text.toLowerCase();
-      if (lower.includes('os error 13') || lower.includes('permission denied') || lower.includes('eacces')) {
-        return 'os error 13 (Permission denied)';
-      }
-      if (lower.includes('os error 20') || lower.includes('not a directory')) {
-        return 'os error 20 (Not a directory)';
-      }
-      if (lower.includes('os error 2') || lower.includes('no such file')) {
-        return 'os error 2 (No such file or directory)';
-      }
-      const match = text.match(/os error \d+/i);
-      return match ? match[0] : undefined;
-    };
-
-    const handleProgressData = (payload: any) => {
-      if (isDisposed || isScannerPaused || !payload) return;
-
-      const rawFile = payload.current_file || payload.currentFile || payload.path || '';
-      const rawPath = payload.current_path || payload.currentPath || rawFile;
-      const count = payload.scanned_count || payload.scannedCount || 0;
-      const isDir = Boolean(payload.is_dir || payload.isDir);
-
-      if (count > 0) {
-        setTotalScannedCounter(count);
-      }
-
-      const cleanPath = rawFile.replace(/^\[Scanner\]\s*/i, '').trim();
-      const isBarrier =
-        cleanPath.toLowerCase().includes('permission denied') ||
-        cleanPath.toLowerCase().includes('access denied') ||
-        cleanPath.toLowerCase().includes('os error');
-
-      const errorCode = isBarrier ? parseLogTextForError(cleanPath) || 'os error 13' : undefined;
-
-      const now = Date.now();
-      fallbackItemNumber += 1;
-      const newEntry: ScannerProgressLogItem = {
-        id: generateId('scan-log'),
-        timestamp: new Date(now).toLocaleTimeString(),
-        createdAt: now,
-        itemNumber: count || fallbackItemNumber,
-        rawPath: rawPath || cleanPath,
-        sanitizedPath: cleanPath,
-        isDir,
-        status: isBarrier ? 'permission_denied' : 'scanned',
-        systemErrorCode: errorCode,
-        details: isBarrier ? `Access barrier encountered at path: ${rawPath}` : undefined,
-      };
-
-      setScannerLogs((prev) => [newEntry, ...prev.slice(0, 999)]);
-    };
-
-    // 1. Direct Tauri event listener if running in desktop app
-    if (typeof window !== 'undefined' && (window as any).__TAURI__) {
-      import('@tauri-apps/api/event')
-        .then(({ listen }) => {
-          listen('scan-progress', (event: any) => {
-            if (event && event.payload) {
-              handleProgressData(event.payload);
-            }
-          }).then((unlisten) => {
-            if (isDisposed) {
-              unlisten();
-            } else {
-              unlistenTauri = unlisten;
-            }
-          }).catch((err) => {
-            console.warn('[ConsoleTab] Failed to register Tauri scan-progress listener:', err);
-          });
-        })
-        .catch((err) => {
-          console.warn('[ConsoleTab] Failed to import Tauri event API:', err);
-        });
-    }
-
-    // 2. Custom DOM event listener for browser / bridge forwarding
-    const customListener = (e: any) => {
-      handleProgressData(e.detail);
-    };
-    window.addEventListener('samba-scan-progress', customListener);
-    window.addEventListener('scan-progress-stream', customListener);
-
-    return () => {
-      isDisposed = true;
-      if (unlistenTauri) unlistenTauri();
-      window.removeEventListener('samba-scan-progress', customListener);
-      window.removeEventListener('scan-progress-stream', customListener);
-    };
-  }, [isScannerPaused]);
 
   // Auto-scroll on logs
   useEffect(() => {
@@ -515,7 +420,7 @@ export const ConsoleTab: React.FC<ConsoleTabProps> = ({
   };
 
   const handleClearScannerLogs = () => {
-    setScannerLogs([]);
+    clearScannerLogs();
   };
 
   return (

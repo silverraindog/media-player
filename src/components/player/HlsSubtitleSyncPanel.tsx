@@ -1,6 +1,6 @@
-import React from 'react';
+import React, { useRef } from 'react';
 import { motion, AnimatePresence, useReducedMotion } from 'motion/react';
-import { Captions, RotateCcw, X } from 'lucide-react';
+import { Captions, RotateCcw, Upload, Trash2, X } from 'lucide-react';
 import type { StreamProbeData } from '../HLSPlayer';
 import {
   MAX_SUBTITLE_OFFSET_MS,
@@ -10,6 +10,14 @@ import {
   formatSubtitleOffsetSeconds,
 } from '../../utils/subtitleSyncHelpers';
 
+export interface LocalSubtitleTrack {
+  id: string;
+  label: string;
+  language: string;
+  blobUrl: string;
+  sourceFormat: 'srt' | 'vtt';
+}
+
 interface HlsSubtitleSyncPanelProps {
   isOpen: boolean;
   onClose: () => void;
@@ -18,6 +26,10 @@ interface HlsSubtitleSyncPanelProps {
   onChangeSubtitleTrack: (trackIdx: number) => void;
   subtitleOffset: number;
   onChangeSubtitleOffset: (nextOffsetMs: number) => void;
+  localSubtitles?: LocalSubtitleTrack[];
+  onUploadSubtitleFile?: (file: File) => void;
+  onRemoveLocalSubtitle?: (id: string) => void;
+  subtitleLoadError?: string | null;
 }
 
 export const HlsSubtitleSyncPanel: React.FC<HlsSubtitleSyncPanelProps> = ({
@@ -28,8 +40,13 @@ export const HlsSubtitleSyncPanel: React.FC<HlsSubtitleSyncPanelProps> = ({
   onChangeSubtitleTrack,
   subtitleOffset,
   onChangeSubtitleOffset,
+  localSubtitles = [],
+  onUploadSubtitleFile,
+  onRemoveLocalSubtitle,
+  subtitleLoadError,
 }) => {
   const prefersReducedMotion = useReducedMotion();
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const streams = probeData?.subtitleStreams || [];
   const clampedOffset = clampSubtitleOffsetMs(subtitleOffset);
 
@@ -79,20 +96,81 @@ export const HlsSubtitleSyncPanel: React.FC<HlsSubtitleSyncPanelProps> = ({
                 const lang = s.tags?.language ? `[${s.tags.language.toUpperCase()}]` : '';
                 const trackTitle = s.tags?.title || `Track ${idx + 1}`;
                 return (
-                  <option key={idx} value={idx}>
+                  <option key={`emb-${idx}`} value={idx}>
                     {lang} {trackTitle} ({s.codec_name.toUpperCase()})
                   </option>
                 );
               })}
+              {localSubtitles.map((sub, idx) => (
+                <option key={sub.id} value={streams.length + idx}>
+                  [{sub.language.toUpperCase()}] {sub.label} ({sub.sourceFormat.toUpperCase()} Local)
+                </option>
+              ))}
             </select>
-            {streams.length === 0 && (
+            {streams.length === 0 && localSubtitles.length === 0 && (
               <p className="text-[11px] text-slate-500">
-                No embedded subtitle streams detected; sync offset will apply to loaded text tracks.
+                No embedded subtitle streams detected; load a local .SRT or .VTT file below.
               </p>
             )}
           </div>
 
-          <div className="space-y-2">
+          {onUploadSubtitleFile && (
+            <div className="space-y-2 border-t border-slate-800 pt-3">
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".srt,.vtt,text/vtt,application/x-subrip"
+                className="hidden"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (file) onUploadSubtitleFile(file);
+                  e.target.value = '';
+                }}
+              />
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/30 border border-indigo-500/40 text-indigo-200 text-xs font-semibold transition-colors cursor-pointer"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                <span>Load Local .SRT / .VTT</span>
+              </button>
+              {subtitleLoadError && (
+                <p className="text-[11px] text-rose-400">{subtitleLoadError}</p>
+              )}
+              {localSubtitles.length > 0 && (
+                <div className="space-y-1 max-h-24 overflow-y-auto pr-1">
+                  {localSubtitles.map((sub, idx) => (
+                    <div
+                      key={sub.id}
+                      className="flex items-center justify-between gap-2 px-2 py-1 rounded bg-slate-900 border border-slate-800 text-[11px]"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => onChangeSubtitleTrack(streams.length + idx)}
+                        className="truncate text-left text-slate-200 hover:text-indigo-300 cursor-pointer flex-1"
+                        title={`Activate ${sub.label}`}
+                      >
+                        [{sub.language.toUpperCase()}] {sub.label}.{sub.sourceFormat}
+                      </button>
+                      {onRemoveLocalSubtitle && (
+                        <button
+                          type="button"
+                          onClick={() => onRemoveLocalSubtitle(sub.id)}
+                          className="p-0.5 text-slate-500 hover:text-rose-400 cursor-pointer shrink-0"
+                          title="Remove subtitle track"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          <div className="space-y-2 border-t border-slate-800 pt-3">
             <div className="flex items-center justify-between text-xs">
               <span className="text-slate-400">Timing Offset</span>
               <span className="font-mono tabular-nums text-indigo-300 font-semibold">

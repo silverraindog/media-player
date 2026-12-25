@@ -11,6 +11,7 @@ import {
   Network,
   Eye,
   Keyboard,
+  Minimize2,
 } from 'lucide-react';
 import { MediaMetadata, EpisodeMetadata, TrackMetadata } from '../../types';
 
@@ -37,6 +38,7 @@ export interface MediaPlayerHeaderProps {
   onForceTranscode: () => void;
   showShortcuts?: boolean;
   onToggleShortcuts?: () => void;
+  onMinimize?: () => void;
   onClose: () => void;
 }
 
@@ -63,6 +65,7 @@ export const MediaPlayerHeader: React.FC<MediaPlayerHeaderProps> = ({
   onForceTranscode,
   showShortcuts = false,
   onToggleShortcuts,
+  onMinimize,
   onClose,
 }) => {
   return (
@@ -247,6 +250,18 @@ export const MediaPlayerHeader: React.FC<MediaPlayerHeaderProps> = ({
             aria-label="Keyboard Shortcuts"
           >
             <Keyboard className="w-4 h-4" />
+          </button>
+        )}
+
+        {onMinimize && (
+          <button
+            type="button"
+            onClick={onMinimize}
+            className="p-2 text-slate-400 hover:text-emerald-300 hover:bg-slate-800 rounded-lg transition-colors cursor-pointer"
+            title="Minimize to Mini-Player"
+            aria-label="Minimize to Mini-Player"
+          >
+            <Minimize2 className="w-4 h-4" />
           </button>
         )}
 

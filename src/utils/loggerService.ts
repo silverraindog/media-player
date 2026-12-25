@@ -94,8 +94,14 @@ class LoggerService {
     if (this.persistTimer) return;
     this.persistTimer = setTimeout(() => {
       this.persistTimer = null;
-      if (typeof window !== 'undefined' && 'requestIdleCallback' in window) {
-        (window as any).requestIdleCallback(() => this.persistToStorageSync(), { timeout: 1500 });
+      const idleHost =
+        typeof window !== 'undefined'
+          ? (window as unknown as {
+              requestIdleCallback?: (cb: () => void, opts?: { timeout?: number }) => number;
+            })
+          : null;
+      if (idleHost?.requestIdleCallback) {
+        idleHost.requestIdleCallback(() => this.persistToStorageSync(), { timeout: 1500 });
       } else {
         this.persistToStorageSync();
       }
@@ -249,7 +255,7 @@ class LoggerService {
     level: ConsoleLogLevel,
     category: ConsoleLogCategory,
     message: string,
-    details?: any
+    details?: unknown
   ): ConsoleLogEntry | null {
     // If level is debug and debug mode is disabled, drop it
     if (level === 'debug' && !this.debugEnabled) {
@@ -299,14 +305,25 @@ class LoggerService {
 
       if (isCriticalNetworkError) {
         let extractedPaths: string[] = [];
-        if (details && Array.isArray(details.failedPaths)) {
-          extractedPaths = details.failedPaths;
-        } else if (details && typeof details.path === 'string') {
-          extractedPaths = [details.path];
-        } else if (details && Array.isArray(details.items)) {
-          extractedPaths = details.items
-            .map((it: any) => (typeof it === 'string' ? it : it?.path || it?.rel_path))
-            .filter(Boolean);
+        if (typeof details === 'object' && details !== null) {
+          const record = details as Record<string, unknown>;
+          if (Array.isArray(record.failedPaths)) {
+            extractedPaths = record.failedPaths.filter((p): p is string => typeof p === 'string');
+          } else if (typeof record.path === 'string') {
+            extractedPaths = [record.path];
+          } else if (Array.isArray(record.items)) {
+            extractedPaths = record.items
+              .map((it: unknown) => {
+                if (typeof it === 'string') return it;
+                if (typeof it === 'object' && it !== null) {
+                  const obj = it as { path?: unknown; rel_path?: unknown };
+                  if (typeof obj.path === 'string') return obj.path;
+                  if (typeof obj.rel_path === 'string') return obj.rel_path;
+                }
+                return null;
+              })
+              .filter((p): p is string => Boolean(p));
+          }
         }
 
         let cat: SyncIncident['category'] = 'Network';
@@ -335,23 +352,23 @@ class LoggerService {
     return entry;
   }
 
-  public info(message: string, category: ConsoleLogCategory = 'Sync', details?: any) {
+  public info(message: string, category: ConsoleLogCategory = 'Sync', details?: unknown) {
     return this.log('info', category, message, details);
   }
 
-  public success(message: string, category: ConsoleLogCategory = 'Sync', details?: any) {
+  public success(message: string, category: ConsoleLogCategory = 'Sync', details?: unknown) {
     return this.log('success', category, message, details);
   }
 
-  public warn(message: string, category: ConsoleLogCategory = 'Sync', details?: any) {
+  public warn(message: string, category: ConsoleLogCategory = 'Sync', details?: unknown) {
     return this.log('warn', category, message, details);
   }
 
-  public error(message: string, category: ConsoleLogCategory = 'Sync', details?: any) {
+  public error(message: string, category: ConsoleLogCategory = 'Sync', details?: unknown) {
     return this.log('error', category, message, details);
   }
 
-  public debug(message: string, category: ConsoleLogCategory = 'Sync', details?: any) {
+  public debug(message: string, category: ConsoleLogCategory = 'Sync', details?: unknown) {
     return this.log('debug', category, message, details);
   }
 }

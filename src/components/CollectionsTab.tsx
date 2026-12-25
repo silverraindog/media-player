@@ -29,6 +29,7 @@ import {
 import { CollectionCollageThumbnail } from './collections/CollectionCollageThumbnail';
 import { CollectionDetailView } from './collections/CollectionDetailView';
 import { CollectionAddItemsModal, CollectionEditorModal } from './collections/CollectionModals';
+import { SmartCollectionsSection } from './collections/SmartCollectionsSection';
 
 export interface CollectionsTabProps {
   mediaLibrary: MediaMetadata[];
@@ -245,8 +246,8 @@ export const CollectionsTab: React.FC<CollectionsTabProps> = React.memo(({
       }
 
       setIsEditorOpen(false);
-    } catch (err: any) {
-      setFormError(err?.message || 'Failed to save collection.');
+    } catch (err: unknown) {
+      setFormError(err instanceof Error ? err.message : 'Failed to save collection.');
     } finally {
       setIsSaving(false);
     }
@@ -286,9 +287,9 @@ export const CollectionsTab: React.FC<CollectionsTabProps> = React.memo(({
     try {
       await execute();
       setRetryAction(null);
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.warn('[CollectionsTab] Failed removing item from collection:', err);
-      setActionError(err?.message || 'Failed to remove item from collection.');
+      setActionError(err instanceof Error ? err.message : 'Failed to remove item from collection.');
       setRetryAction(() => execute);
     }
   };
@@ -371,9 +372,9 @@ export const CollectionsTab: React.FC<CollectionsTabProps> = React.memo(({
     try {
       await execute();
       setRetryAction(null);
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.warn('[CollectionsTab] Failed adding item to collection:', err);
-      setActionError(err?.message || 'Failed to add item to collection.');
+      setActionError(err instanceof Error ? err.message : 'Failed to add item to collection.');
       setRetryAction(() => execute);
     }
   };
@@ -391,9 +392,9 @@ export const CollectionsTab: React.FC<CollectionsTabProps> = React.memo(({
     try {
       await execute();
       setRetryAction(null);
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.warn('[CollectionsTab] Failed deleting collection:', err);
-      setActionError(err?.message || 'Failed to delete collection.');
+      setActionError(err instanceof Error ? err.message : 'Failed to delete collection.');
       setRetryAction(() => execute);
     }
   };
@@ -452,8 +453,8 @@ export const CollectionsTab: React.FC<CollectionsTabProps> = React.memo(({
                   try {
                     await retryAction();
                     setRetryAction(null);
-                  } catch (err: any) {
-                    setActionError(err?.message || 'Retry failed.');
+                  } catch (err: unknown) {
+                    setActionError(err instanceof Error ? err.message : 'Retry failed.');
                   }
                 }}
                 className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-semibold flex items-center gap-1.5 transition cursor-pointer shadow-sm"
@@ -569,6 +570,12 @@ export const CollectionsTab: React.FC<CollectionsTabProps> = React.memo(({
               </div>
             </div>
           </div>
+
+          <SmartCollectionsSection
+            mediaLibrary={mediaLibrary}
+            onOpenDetails={onOpenDetails}
+            onPlayMedia={onPlayMedia}
+          />
 
           <div className="flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3">
             <div className="flex items-center gap-1.5 bg-slate-900 border border-slate-800 p-1 rounded-lg">

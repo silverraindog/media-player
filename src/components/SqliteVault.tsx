@@ -175,8 +175,11 @@ export const SqliteVault: React.FC<SqliteVaultProps> = ({
 
       if (typeof window !== 'undefined' && window.indexedDB) {
         try {
-          if ((window.indexedDB as any).databases) {
-            const dbs = await (window.indexedDB as any).databases();
+          const idb = window.indexedDB as unknown as {
+            databases?: () => Promise<Array<{ name?: string }>>;
+          };
+          if (typeof idb.databases === 'function') {
+            const dbs = await idb.databases();
             if (Array.isArray(dbs)) {
               for (const db of dbs) {
                 if (db.name) {
@@ -225,12 +228,12 @@ export const SqliteVault: React.FC<SqliteVaultProps> = ({
       setTimeout(() => {
         window.location.reload();
       }, 500);
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('[SqliteVault] Reset database failed:', err);
       sqliteBatchWriter.unlockWrites();
       setResetStatusAlert({
         type: 'error',
-        message: err?.message || 'Failed to wipe SQLite database.',
+        message: err instanceof Error ? err.message : 'Failed to wipe SQLite database.',
       });
     } finally {
       setIsResettingDb(false);
@@ -293,9 +296,9 @@ export const SqliteVault: React.FC<SqliteVaultProps> = ({
       if (failures.length > 0) {
         setLoadError(`Failed to load ${failures.join(', ')} from the local SQLite database.`);
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('Error fetching SQLite data:', err);
-      setLoadError(err?.message || 'Failed to connect to the local SQLite database.');
+      setLoadError(err instanceof Error ? err.message : 'Failed to connect to the local SQLite database.');
     } finally {
       setIsLoading(false);
     }
@@ -321,9 +324,9 @@ export const SqliteVault: React.FC<SqliteVaultProps> = ({
       } else {
         setLoadError('Failed to save synopsis update to SQLite.');
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error(err);
-      setLoadError(err?.message || 'Failed to save synopsis update to SQLite.');
+      setLoadError(err instanceof Error ? err.message : 'Failed to save synopsis update to SQLite.');
     }
   };
 
@@ -338,9 +341,9 @@ export const SqliteVault: React.FC<SqliteVaultProps> = ({
         setLoadError('Failed to delete record from SQLite.');
       }
       setPendingDeleteId(null);
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error(err);
-      setLoadError(err?.message || 'Failed to delete record from SQLite.');
+      setLoadError(err instanceof Error ? err.message : 'Failed to delete record from SQLite.');
     } finally {
       setIsDeletingItem(false);
     }
@@ -386,9 +389,9 @@ export const SqliteVault: React.FC<SqliteVaultProps> = ({
       } else {
         setLoadError('Failed to save watch progress update to SQLite.');
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error(err);
-      setLoadError(err?.message || 'Failed to save watch progress update to SQLite.');
+      setLoadError(err instanceof Error ? err.message : 'Failed to save watch progress update to SQLite.');
     }
   };
 
@@ -416,9 +419,9 @@ export const SqliteVault: React.FC<SqliteVaultProps> = ({
       } else {
         setLoadError('Failed to advance episode progress in SQLite.');
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error(err);
-      setLoadError(err?.message || 'Failed to advance episode progress in SQLite.');
+      setLoadError(err instanceof Error ? err.message : 'Failed to advance episode progress in SQLite.');
     }
   };
 
@@ -437,8 +440,8 @@ export const SqliteVault: React.FC<SqliteVaultProps> = ({
       } else {
         setQueryError(data.message || data.error || 'Query error');
       }
-    } catch (err: any) {
-      setQueryError(err?.message || 'Execution error');
+    } catch (err: unknown) {
+      setQueryError(err instanceof Error ? err.message : 'Execution error');
     } finally {
       setIsExecutingSql(false);
     }

@@ -29,12 +29,18 @@ interface SambaMountHubProps {
   isConnected: boolean;
   onTestConnection: () => Promise<void> | void;
   isTesting: boolean;
-  connectionDetails: any;
+  connectionDetails: Record<string, unknown> | null;
   isMountedInFinder: boolean;
   mountedVolumeInfo: VolumeMountInfo | null;
-  systemVolumes: any[];
+  systemVolumes: Array<string | Record<string, unknown>>;
   isDesktopApp: boolean;
   onSyncPath?: (path: string) => void;
+}
+
+function getErrorMessage(err: unknown, fallback = 'Unexpected error'): string {
+  if (err instanceof Error && err.message) return err.message;
+  if (typeof err === 'string' && err) return err;
+  return fallback;
 }
 
 export const SambaMountHub: React.FC<SambaMountHubProps> = ({
@@ -87,7 +93,7 @@ export const SambaMountHub: React.FC<SambaMountHubProps> = ({
     checked: boolean;
     exists: boolean;
     message: string;
-    details?: any;
+    details?: unknown;
   } | null>(null);
 
   // Dedicated Mount Path fs.access Diagnostic State
@@ -98,13 +104,13 @@ export const SambaMountHub: React.FC<SambaMountHubProps> = ({
   // WhoAmI Diagnostic Tool State
   const [isWhoAmIModalOpen, setIsWhoAmIModalOpen] = useState(false);
   const [isQueryingWhoAmI, setIsQueryingWhoAmI] = useState(false);
-  const [whoAmIData, setWhoAmIData] = useState<any | null>(null);
+  const [whoAmIData, setWhoAmIData] = useState<Record<string, unknown> | null>(null);
 
   // Network Diagnostics State
   const [isDiagnosticsModalOpen, setIsDiagnosticsModalOpen] = useState(false);
   const [diagnosticsHost, setDiagnosticsHost] = useState(sambaConfig.server || '192.168.1.100');
   const [isRunningDiagnostics, setIsRunningDiagnostics] = useState(false);
-  const [diagnosticsData, setDiagnosticsData] = useState<any | null>(null);
+  const [diagnosticsData, setDiagnosticsData] = useState<Record<string, unknown> | null>(null);
   const [networkProbeResult, setNetworkProbeResult] = useState<{ success: boolean; output: string } | null>(null);
   const [isRunningNetworkProbe, setIsRunningNetworkProbe] = useState(false);
 
@@ -159,11 +165,11 @@ export const SambaMountHub: React.FC<SambaMountHubProps> = ({
       if (onTestConnection) {
         await onTestConnection();
       }
-    } catch (e: any) {
+    } catch (e: unknown) {
       setHostPathVerifyResult({
         checked: true,
         exists: false,
-        message: `Error verifying path: ${e?.message || String(e)}`,
+        message: `Error verifying path: ${getErrorMessage(e, String(e))}`,
       });
     } finally {
       setIsVerifyingHostPath(false);
@@ -189,7 +195,8 @@ export const SambaMountHub: React.FC<SambaMountHubProps> = ({
         errorCode: res.errorCode || null,
         message: res.message,
       });
-    } catch (err: any) {
+    } catch (err: unknown) {
+      const message = getErrorMessage(err, 'CHECK_FAILED');
       setMountAccessResult({
         checked: true,
         accessible: false,
@@ -199,8 +206,8 @@ export const SambaMountHub: React.FC<SambaMountHubProps> = ({
         writable: false,
         rawPath: pathToCheck,
         resolvedPath: pathToCheck,
-        errorCode: err?.message || 'CHECK_FAILED',
-        message: `fs.access check failed: ${err?.message || err}`,
+        errorCode: message,
+        message: `fs.access check failed: ${message}`,
       });
     } finally {
       setIsCheckingMountAccess(false);
@@ -220,7 +227,7 @@ export const SambaMountHub: React.FC<SambaMountHubProps> = ({
       if (sambaConfig.mountPath) userAddedPaths.push(sambaConfig.mountPath);
 
       if (Array.isArray(sambaConfig.customMountPaths)) {
-        sambaConfig.customMountPaths.forEach((cp: any) => {
+        sambaConfig.customMountPaths.forEach((cp: CustomMountPath | string) => {
           if (cp && typeof cp === 'object' && cp.path) {
             userAddedPaths.push(cp.path);
           } else if (typeof cp === 'string') {
@@ -259,10 +266,10 @@ export const SambaMountHub: React.FC<SambaMountHubProps> = ({
       });
       const data = await res.json();
       setWhoAmIData(data);
-    } catch (err: any) {
+    } catch (err: unknown) {
       setWhoAmIData({
         success: false,
-        error: err?.message || 'Failed to query connection user identity',
+        error: getErrorMessage(err, 'Failed to query connection user identity'),
       });
     } finally {
       setIsQueryingWhoAmI(false);
@@ -275,8 +282,8 @@ export const SambaMountHub: React.FC<SambaMountHubProps> = ({
     try {
       const res = await runSambaNetworkProbe(sambaConfig.server, sambaConfig.share);
       setNetworkProbeResult(res);
-    } catch (err: any) {
-      setNetworkProbeResult({ success: false, output: err?.message || 'Network probe failed' });
+    } catch (err: unknown) {
+      setNetworkProbeResult({ success: false, output: getErrorMessage(err, 'Network probe failed') });
     } finally {
       setIsRunningNetworkProbe(false);
     }
@@ -313,9 +320,10 @@ export const SambaMountHub: React.FC<SambaMountHubProps> = ({
           message: data.message || 'Permission fix failed',
         });
       }
-    } catch (err: any) {
-      setPermissionLogs((prev) => [...prev, `[ERROR] Failed to execute permission fixer: ${err?.message}`]);
-      setPermissionResult({ success: false, message: err?.message || 'Network error' });
+    } catch (err: unknown) {
+      const message = getErrorMessage(err, 'Network error');
+      setPermissionLogs((prev) => [...prev, `[ERROR] Failed to execute permission fixer: ${message}`]);
+      setPermissionResult({ success: false, message });
     } finally {
       setIsFixingPermissions(false);
     }
@@ -332,7 +340,7 @@ export const SambaMountHub: React.FC<SambaMountHubProps> = ({
     if (sambaConfig.baseMountPath) targetSet.add(sambaConfig.baseMountPath.trim());
 
     if (Array.isArray(sambaConfig.customMountPaths)) {
-      sambaConfig.customMountPaths.forEach((cp: any) => {
+      sambaConfig.customMountPaths.forEach((cp: CustomMountPath | string) => {
         const pathVal = typeof cp === 'string' ? cp : cp?.path;
         if (pathVal) targetSet.add(pathVal.trim());
       });
@@ -369,9 +377,10 @@ export const SambaMountHub: React.FC<SambaMountHubProps> = ({
           message: data.message || 'Bulk permission correction failed',
         });
       }
-    } catch (err: any) {
-      setPermissionLogs((prev) => [...prev, `[ERROR] Bulk permission sequence failed: ${err?.message}`]);
-      setPermissionResult({ success: false, message: err?.message || 'Network error' });
+    } catch (err: unknown) {
+      const message = getErrorMessage(err, 'Network error');
+      setPermissionLogs((prev) => [...prev, `[ERROR] Bulk permission sequence failed: ${message}`]);
+      setPermissionResult({ success: false, message });
     } finally {
       setIsFixingPermissions(false);
     }
@@ -389,10 +398,11 @@ export const SambaMountHub: React.FC<SambaMountHubProps> = ({
       });
       const data = await res.json();
       setDiagnosticsData(data);
-    } catch (err: any) {
+    } catch (err: unknown) {
+      const message = getErrorMessage(err, 'Network diagnostic suite failed');
       setDiagnosticsData({
         success: false,
-        logs: [`[ERROR] Network diagnostic suite failed: ${err?.message}`],
+        logs: [`[ERROR] Network diagnostic suite failed: ${message}`],
       });
     } finally {
       setIsRunningDiagnostics(false);

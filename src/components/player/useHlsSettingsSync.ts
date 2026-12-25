@@ -8,6 +8,7 @@ export interface UseHlsSettingsSyncOptions {
   setSubtitleOffset: (val: number) => void;
   lastKnownTimeRef: MutableRefObject<number>;
   initialSeekPendingRef: MutableRefObject<number | null>;
+  initialSeekSeconds?: number;
 }
 
 export function useHlsSettingsSync({
@@ -17,6 +18,7 @@ export function useHlsSettingsSync({
   setSubtitleOffset,
   lastKnownTimeRef,
   initialSeekPendingRef,
+  initialSeekSeconds,
 }: UseHlsSettingsSyncOptions) {
   const settingsLoadedRef = useRef(false);
   const subtitleOffsetRef = useRef(subtitleOffset);
@@ -59,8 +61,12 @@ export function useHlsSettingsSync({
 
   useEffect(() => {
     settingsLoadedRef.current = false;
-    lastKnownTimeRef.current = 0;
-    initialSeekPendingRef.current = null;
+    const explicitSeek =
+      typeof initialSeekSeconds === 'number' && Number.isFinite(initialSeekSeconds) && initialSeekSeconds > 0
+        ? initialSeekSeconds
+        : null;
+    lastKnownTimeRef.current = explicitSeek ?? 0;
+    initialSeekPendingRef.current = explicitSeek;
     lastSavedSettingsRef.current = null;
     let cancelled = false;
     fetch(resolveBackendUrl(`/api/media/settings/${encodeURIComponent(mediaId)}`))
@@ -70,15 +76,16 @@ export function useHlsSettingsSync({
         if (d.success && d.settings) {
           const loadedOffset = d.settings.subtitle_offset_ms || 0;
           const loadedSeconds = d.settings.last_watched_seconds > 0 ? d.settings.last_watched_seconds : 0;
+          const effectiveSeek = explicitSeek ?? (loadedSeconds > 0 ? loadedSeconds : 0);
           setSubtitleOffset(loadedOffset);
-          if (loadedSeconds > 0) {
-            initialSeekPendingRef.current = loadedSeconds;
-            lastKnownTimeRef.current = loadedSeconds;
+          if (effectiveSeek > 0) {
+            initialSeekPendingRef.current = effectiveSeek;
+            lastKnownTimeRef.current = effectiveSeek;
           }
           lastSavedSettingsRef.current = {
             mediaId,
             subtitleOffsetMs: Math.round(loadedOffset),
-            lastWatchedSeconds: Math.floor(loadedSeconds),
+            lastWatchedSeconds: Math.floor(effectiveSeek),
           };
         }
       })
@@ -89,7 +96,7 @@ export function useHlsSettingsSync({
     return () => {
       cancelled = true;
     };
-  }, [mediaId, setSubtitleOffset, lastKnownTimeRef, initialSeekPendingRef]);
+  }, [mediaId, initialSeekSeconds, setSubtitleOffset, lastKnownTimeRef, initialSeekPendingRef]);
 
   useEffect(() => {
     if (!settingsLoadedRef.current) return;

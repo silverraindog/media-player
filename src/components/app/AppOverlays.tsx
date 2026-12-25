@@ -19,6 +19,7 @@ import { ErrorBoundary } from '../ErrorBoundary';
 import { FullDiskAccessStatus, checkFullDiskAccess, openMacOSSecurityPrivacy } from '../../utils/permissionsManager';
 import { parseTitleAndYear, parsedFileToMediaMetadata } from '../../utils/mediaExtractor';
 import { generateId } from '../../utils/idGenerator';
+import { AudioMiniPlayerBar, type MiniPlayerState } from '../player/AudioMiniPlayerBar';
 
 const MediaDetailModal = lazy(() => import('../MediaDetailModal').then((m) => ({ default: m.MediaDetailModal })));
 const MediaPlayerModal = lazy(() => import('../MediaPlayerModal').then((m) => ({ default: m.MediaPlayerModal })));
@@ -45,6 +46,7 @@ interface AppOverlaysProps {
     media: MediaMetadata | null;
     episode?: EpisodeMetadata;
     track?: TrackMetadata;
+    initialSeekSeconds?: number;
   };
   setPlayerState: React.Dispatch<
     React.SetStateAction<{
@@ -52,8 +54,11 @@ interface AppOverlaysProps {
       media: MediaMetadata | null;
       episode?: EpisodeMetadata;
       track?: TrackMetadata;
+      initialSeekSeconds?: number;
     }>
   >;
+  miniPlayerState: MiniPlayerState | null;
+  setMiniPlayerState: React.Dispatch<React.SetStateAction<MiniPlayerState | null>>;
   playerRecoveryError: string | null;
   setPlayerRecoveryError: (err: string | null) => void;
   playerMountKey: number;
@@ -109,6 +114,8 @@ export const AppOverlays: React.FC<AppOverlaysProps> = ({
   setSambaConfig,
   playerState,
   setPlayerState,
+  miniPlayerState,
+  setMiniPlayerState,
   playerRecoveryError,
   setPlayerRecoveryError,
   playerMountKey,
@@ -257,6 +264,17 @@ export const AppOverlays: React.FC<AppOverlaysProps> = ({
                 media={playerState.media}
                 initialEpisode={playerState.episode}
                 initialTrack={playerState.track}
+                initialSeekSeconds={playerState.initialSeekSeconds}
+                onMinimizeToMiniPlayer={(payload) => {
+                  setPlayerState({ isOpen: false, media: null });
+                  setMiniPlayerState({
+                    media: payload.media,
+                    track: payload.track,
+                    initialTimeSeconds: payload.currentSeconds,
+                    sleepTimerMinutes: payload.sleepTimerMinutes,
+                    sleepRemainingSeconds: payload.sleepRemainingSeconds,
+                  });
+                }}
                 onClose={() => {
                   setPlayerRecoveryError(null);
                   setPlayerState({ isOpen: false, media: null });
@@ -407,6 +425,28 @@ export const AppOverlays: React.FC<AppOverlaysProps> = ({
             showToast={showToast}
           />
         </Suspense>
+      )}
+
+      {!playerState.isOpen && miniPlayerState && (
+        <AudioMiniPlayerBar
+          miniPlayer={miniPlayerState}
+          sambaConfig={sambaConfig}
+          onTrackChange={(track) =>
+            setMiniPlayerState((prev) =>
+              prev ? { ...prev, track, initialTimeSeconds: 0 } : prev
+            )
+          }
+          onExpand={(media, track, currentSeconds) => {
+            setMiniPlayerState(null);
+            setPlayerState({
+              isOpen: true,
+              media,
+              track,
+              initialSeekSeconds: currentSeconds,
+            });
+          }}
+          onClose={() => setMiniPlayerState(null)}
+        />
       )}
 
       {toastMessage && (

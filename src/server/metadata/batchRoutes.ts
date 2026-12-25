@@ -110,34 +110,73 @@ Return a JSON array where each object has:
         return res.status(400).json({ error: 'Items array is required' });
       }
 
-      const results: any[] = [];
+      const results: Array<Record<string, unknown>> = [];
       const ai = getGenAI();
 
-      for (const item of items) {
-        if (!item || typeof item !== 'object') continue;
-        let enrichedData: any = null;
+      for (const rawItem of items) {
+        if (!rawItem || typeof rawItem !== 'object') continue;
+        const item = rawItem as {
+          id?: string;
+          title?: string;
+          type?: string;
+          year?: unknown;
+          hasPoster?: boolean;
+          hasSynopsis?: boolean;
+          forcePosterRepair?: boolean;
+        };
+        const title = String(item.title || '').trim();
+        if (!title) continue;
+
+        let enrichedData: Record<string, unknown> | null = null;
+        const parsedYear = toOptionalInt(item.year);
 
         if (!item.hasPoster || !item.hasSynopsis || item.forcePosterRepair) {
-          const omdb = await fetchFromOMDb(String(item.title || ''), item.type, toOptionalInt(item.year));
+          const omdb = await fetchFromOMDb(title, item.type || 'movie', parsedYear);
           if (omdb && omdb.Response !== 'False') {
+            const parsedOmdbYear = parseInt(String(omdb.Year || ''), 10);
+            const parsedOmdbRating = parseFloat(String(omdb.imdbRating || ''));
             enrichedData = {
               id: item.id,
-              title: omdb.Title || item.title,
-              year: parseInt(omdb.Year, 10) || toOptionalInt(item.year) || item.year,
+              title: omdb.Title || title,
+              year: Number.isFinite(parsedOmdbYear) ? parsedOmdbYear : parsedYear,
               overview: item.hasSynopsis && !item.forcePosterRepair ? undefined : omdb.Plot,
-              posterUrl: omdb.Poster !== 'N/A' ? omdb.Poster : undefined,
-              rating: parseFloat(omdb.imdbRating) || undefined,
-              genres: omdb.Genre ? omdb.Genre.split(', ') : undefined,
-              cast: omdb.Actors ? omdb.Actors.split(', ').map((a: string) => ({ name: a, role: 'Cast' })) : undefined,
+              posterUrl: omdb.Poster && omdb.Poster !== 'N/A' ? omdb.Poster : undefined,
+              rating: Number.isFinite(parsedOmdbRating) ? parsedOmdbRating : undefined,
+              genres: omdb.Genre ? String(omdb.Genre).split(', ').filter(Boolean) : undefined,
+              cast: omdb.Actors
+                ? String(omdb.Actors)
+                    .split(', ')
+                    .filter(Boolean)
+                    .map((a: string) => ({ name: a, role: 'Cast' }))
+                : undefined,
               source: 'omdb-batch',
             };
+          } else {
+            const known = resolveMediaKnowledge(title, item.type || 'all', parsedYear) as Record<
+              string,
+              unknown
+            > | null;
+            if (known) {
+              enrichedData = {
+                id: item.id,
+                title: known.title || title,
+                year: typeof known.year === 'number' ? known.year : parsedYear,
+                overview: !item.hasSynopsis && typeof known.overview === 'string' ? known.overview : undefined,
+                posterUrl: typeof known.posterUrl === 'string' ? known.posterUrl : undefined,
+                fanartUrl: typeof known.fanartUrl === 'string' ? known.fanartUrl : undefined,
+                rating: typeof known.rating === 'number' ? known.rating : undefined,
+                genres: Array.isArray(known.genres) ? known.genres : undefined,
+                source: 'knowledge-batch',
+              };
+            }
           }
         }
 
         if (ai) {
-          if (!enrichedData) enrichedData = { id: item.id, title: item.title, source: 'ai-pending' };
-          enrichedData.triggerAiFanart = (item.forcePosterRepair || !item.hasPoster) && (!enrichedData || !enrichedData.posterUrl);
-          enrichedData.triggerAiSynopsis = !item.hasSynopsis && (!enrichedData || !enrichedData.overview);
+          if (!enrichedData) enrichedData = { id: item.id, title, source: 'ai-pending' };
+          enrichedData.triggerAiFanart =
+            (item.forcePosterRepair || !item.hasPoster) && !enrichedData.posterUrl;
+          enrichedData.triggerAiSynopsis = !item.hasSynopsis && !enrichedData.overview;
         }
 
         if (enrichedData) {

@@ -13,6 +13,7 @@ import { HlsOverlayStack } from './player/HlsOverlayStack';
 import { useHlsStreamLifecycle } from './player/useHlsStreamLifecycle';
 import { useHlsPlaybackControls, formatHlsTime } from './player/useHlsPlaybackControls';
 import { useHlsSettingsSync } from './player/useHlsSettingsSync';
+import { clampSubtitleOffsetMs } from '../utils/subtitleSyncHelpers';
 
 export interface StreamProbeData {
   format: {
@@ -142,6 +143,7 @@ export const HLSPlayer: React.FC<HLSPlayerProps> = ({
   // Overlay panel visibility
   const [showProbeDetails, setShowProbeDetails] = useState(false);
   const [showEqualizer, setShowEqualizer] = useState(false);
+  const [showSubtitleSync, setShowSubtitleSync] = useState(false);
   const [showChaptersModal, setShowChaptersModal] = useState(false);
   const [showHdrInspector, setShowHdrInspector] = useState(false);
   const [showTranscodeQueue, setShowTranscodeQueue] = useState(false);
@@ -401,7 +403,8 @@ export const HLSPlayer: React.FC<HLSPlayerProps> = ({
   });
 
   const bufferSecondsAhead = Math.max(0, playback.bufferedEnd - playback.currentTime);
-  const keepChromeVisible = playback.showControls || showEqualizer || showProbeDetails || showTranscodeQueue;
+  const keepChromeVisible =
+    playback.showControls || showEqualizer || showSubtitleSync || showProbeDetails || showTranscodeQueue;
 
   return (
     <div
@@ -428,7 +431,7 @@ export const HLSPlayer: React.FC<HLSPlayerProps> = ({
         activeSubtitleTrack={activeSubtitleTrack}
         onChangeSubtitleTrack={setActiveSubtitleTrack}
         subtitleOffset={subtitleOffset}
-        onAdjustSubtitleOffset={(delta) => setSubtitleOffset((prev) => prev + delta)}
+        onAdjustSubtitleOffset={(delta) => setSubtitleOffset((prev) => clampSubtitleOffsetMs(prev + delta))}
         activePreset={activePreset}
         onChangePreset={setActivePreset}
         onClose={onClose}
@@ -568,6 +571,12 @@ export const HLSPlayer: React.FC<HLSPlayerProps> = ({
         currentTime={playback.currentTime}
         showEqualizer={showEqualizer}
         onCloseEqualizer={() => setShowEqualizer(false)}
+        showSubtitleSync={showSubtitleSync}
+        onCloseSubtitleSync={() => setShowSubtitleSync(false)}
+        activeSubtitleTrack={activeSubtitleTrack}
+        onChangeSubtitleTrack={setActiveSubtitleTrack}
+        subtitleOffset={subtitleOffset}
+        onChangeSubtitleOffset={(nextMs) => setSubtitleOffset(clampSubtitleOffsetMs(nextMs))}
         showTranscodeQueue={showTranscodeQueue}
         onCloseTranscodeQueue={() => setShowTranscodeQueue(false)}
         showChaptersModal={showChaptersModal}
@@ -599,13 +608,22 @@ export const HLSPlayer: React.FC<HLSPlayerProps> = ({
         onToggleFullscreen={playback.toggleFullscreen}
         onToggleEqualizer={() => {
           setShowTranscodeQueue(false);
+          setShowSubtitleSync(false);
           setShowEqualizer((prev) => !prev);
         }}
         showEqualizer={showEqualizer}
+        onToggleSubtitleSync={() => {
+          setShowTranscodeQueue(false);
+          setShowEqualizer(false);
+          setShowSubtitleSync((prev) => !prev);
+        }}
+        showSubtitleSync={showSubtitleSync}
+        subtitleOffset={subtitleOffset}
         onOpenChapters={() => setShowChaptersModal(true)}
         onOpenHdrInspector={() => setShowHdrInspector(true)}
         onToggleTranscodeQueue={() => {
           setShowEqualizer(false);
+          setShowSubtitleSync(false);
           setShowTranscodeQueue((prev) => !prev);
         }}
         showTranscodeQueue={showTranscodeQueue}

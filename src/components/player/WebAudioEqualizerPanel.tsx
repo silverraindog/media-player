@@ -1,22 +1,24 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { motion, AnimatePresence, useReducedMotion } from 'motion/react';
-import { SlidersHorizontal, X, RotateCcw, Power } from 'lucide-react';
+import { SlidersHorizontal, X, RotateCcw, Power, BookmarkPlus, Trash2 } from 'lucide-react';
+import {
+  BUILTIN_EQ_PRESETS,
+  CustomEqPreset,
+  DEFAULT_EQ_SETTINGS,
+  EqPresetId,
+  EqSettings,
+  deleteCustomEqPreset,
+  hasActiveCustomEq,
+  loadCustomEqPresets,
+  loadSavedEqSettings,
+  saveCustomEqPreset,
+  saveEqSettings,
+} from '../../utils/playerAudioPreferences';
 
 interface WebAudioEqualizerPanelProps {
   mediaElement: HTMLVideoElement | HTMLAudioElement | null;
   isOpen: boolean;
   onClose: () => void;
-}
-
-type EqPreset = 'normal' | 'cinematic' | 'dialogue' | 'night' | 'music' | 'custom';
-
-interface EqSettings {
-  bassGain: number;
-  midGain: number;
-  trebleGain: number;
-  audioBoost: number;
-  enabled: boolean;
-  activePreset: EqPreset;
 }
 
 interface MediaAudioGraph {
@@ -30,50 +32,9 @@ interface MediaAudioGraph {
   analyser: AnalyserNode;
 }
 
-const STORAGE_KEY = 'sambavault_web_audio_eq_v1';
-
-const DEFAULT_SETTINGS: EqSettings = {
-  bassGain: 0,
-  midGain: 0,
-  trebleGain: 0,
-  audioBoost: 1.0,
-  enabled: true,
-  activePreset: 'normal',
-};
-
-const PRESET_VALUES: Record<Exclude<EqPreset, 'custom'>, Omit<EqSettings, 'enabled' | 'activePreset'>> = {
-  normal: { bassGain: 0, midGain: 0, trebleGain: 0, audioBoost: 1.0 },
-  cinematic: { bassGain: 6, midGain: 2, trebleGain: 4, audioBoost: 1.2 },
-  dialogue: { bassGain: -3, midGain: 7, trebleGain: 3, audioBoost: 1.5 },
-  night: { bassGain: -6, midGain: 4, trebleGain: -2, audioBoost: 1.8 },
-  music: { bassGain: 4, midGain: -1, trebleGain: 5, audioBoost: 1.1 },
-};
-
 // WeakMap prevents duplicate createMediaElementSource() calls on the same <video>/<audio>
 // element when toggling the EQ panel closed/open, and allows GC when the element unmounts.
 const audioGraphCache = new WeakMap<HTMLMediaElement, MediaAudioGraph>();
-
-function loadSavedSettings(): EqSettings {
-  if (typeof window === 'undefined') return DEFAULT_SETTINGS;
-  try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return DEFAULT_SETTINGS;
-    const parsed = JSON.parse(raw) as Partial<EqSettings>;
-    return {
-      bassGain: typeof parsed.bassGain === 'number' ? Math.max(-15, Math.min(15, parsed.bassGain)) : 0,
-      midGain: typeof parsed.midGain === 'number' ? Math.max(-15, Math.min(15, parsed.midGain)) : 0,
-      trebleGain: typeof parsed.trebleGain === 'number' ? Math.max(-15, Math.min(15, parsed.trebleGain)) : 0,
-      audioBoost: typeof parsed.audioBoost === 'number' ? Math.max(1.0, Math.min(3.0, parsed.audioBoost)) : 1.0,
-      enabled: typeof parsed.enabled === 'boolean' ? parsed.enabled : true,
-      activePreset:
-        parsed.activePreset && ['normal', 'cinematic', 'dialogue', 'night', 'music', 'custom'].includes(parsed.activePreset)
-          ? parsed.activePreset
-          : 'normal',
-    };
-  } catch {
-    return DEFAULT_SETTINGS;
-  }
-}
 
 function getOrCreateAudioGraph(mediaElement: HTMLMediaElement): MediaAudioGraph | null {
   const existing = audioGraphCache.get(mediaElement);
@@ -136,7 +97,9 @@ export const WebAudioEqualizerPanel: React.FC<WebAudioEqualizerPanelProps> = ({
   isOpen,
   onClose,
 }) => {
-  const [settings, setSettings] = useState<EqSettings>(() => loadSavedSettings());
+  const [settings, setSettings] = useState<EqSettings>(() => loadSavedEqSettings());
+  const [customPresets, setCustomPresets] = useState<CustomEqPreset[]>(() => loadCustomEqPresets());
+  const [presetNameInput, setPresetNameInput] = useState('');
   const [audioError, setAudioError] = useState<string | null>(null);
   const prefersReducedMotion = useReducedMotion();
   const graphRef = useRef<MediaAudioGraph | null>(null);
@@ -157,76 +120,93 @@ export const WebAudioEqualizerPanel: React.FC<WebAudioEqualizerPanelProps> = ({
   }, []);
 
   useEffect(() => {
-    try {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(settings));
-    } catch {
-      // Ignore storage quota errors
-    }
+    saveEqSettings(settings);
   }, [settings]);
 
+  // Automatically attach Web Audio graph whenever mediaElement mounts if a non-flat EQ preset
+  // is saved from a prior session, OR when the EQ drawer is opened.
   useEffect(() => {
-    if (!isOpen || !mediaElement) return;
-    setAudioError(null);
+    if (!mediaElement) return;
+    const alreadyCached = audioGraphCache.get(mediaElement);
+    const shouldAttach = isOpen || Boolean(alreadyCached) || hasActiveCustomEq(settings);
+    if (!shouldAttach) return;
 
+    setAudioError(null);
     let graph: MediaAudioGraph | null = null;
     try {
       graph = getOrCreateAudioGraph(mediaElement);
       if (!graph) {
-        setAudioError('Web Audio API is not supported in this browser.');
+        if (isOpen) setAudioError('Web Audio API is not supported in this browser.');
         return;
       }
       graphRef.current = graph;
       if (graph.ctx.state === 'suspended') {
         graph.ctx.resume().catch(() => {
-          // Will resume automatically on next user gesture
+          // Will resume automatically on playback user gesture
         });
       }
       applyGraphParams(graph, settings);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Unable to attach Web Audio equalizer.';
       console.warn('[WebAudioEqualizer] Failed initializing Web Audio graph:', err);
-      setAudioError(msg);
+      if (isOpen) setAudioError(msg);
       return;
     }
 
+    const handleMediaPlay = () => {
+      if (graph && graph.ctx.state === 'suspended') {
+        graph.ctx.resume().catch(() => {});
+      }
+    };
+    mediaElement.addEventListener('play', handleMediaPlay);
+
+    return () => {
+      mediaElement.removeEventListener('play', handleMediaPlay);
+    };
+  }, [isOpen, mediaElement, applyGraphParams, settings]);
+
+  // Render spectrum analyzer only while drawer is open
+  useEffect(() => {
+    if (!isOpen || !mediaElement) return;
+    const graph = graphRef.current || audioGraphCache.get(mediaElement) || null;
     const canvas = canvasRef.current;
-    if (canvas && graph) {
-      const canvasCtx = canvas.getContext('2d');
-      const analyser = graph.analyser;
-      const bufferLength = analyser.frequencyBinCount;
-      const dataArray = new Uint8Array(bufferLength);
+    if (!canvas || !graph) return;
 
-      const draw = () => {
-        animationFrameRef.current = requestAnimationFrame(draw);
-        if (!canvasCtx) return;
+    const canvasCtx = canvas.getContext('2d');
+    const analyser = graph.analyser;
+    const bufferLength = analyser.frequencyBinCount;
+    const dataArray = new Uint8Array(bufferLength);
 
-        analyser.getByteFrequencyData(dataArray);
-        canvasCtx.fillStyle = 'rgba(15, 23, 42, 0.92)';
-        canvasCtx.fillRect(0, 0, canvas.width, canvas.height);
+    const draw = () => {
+      animationFrameRef.current = requestAnimationFrame(draw);
+      if (!canvasCtx) return;
 
-        const gap = 2;
-        const barWidth = Math.max(2, (canvas.width - gap * (bufferLength - 1)) / bufferLength);
-        let x = 0;
+      analyser.getByteFrequencyData(dataArray);
+      canvasCtx.fillStyle = 'rgba(15, 23, 42, 0.92)';
+      canvasCtx.fillRect(0, 0, canvas.width, canvas.height);
 
-        for (let i = 0; i < bufferLength; i++) {
-          const normalized = dataArray[i] / 255;
-          const barHeight = Math.max(2, normalized * (canvas.height - 4));
-          const gradient = canvasCtx.createLinearGradient(0, canvas.height, 0, 0);
-          if (settings.enabled) {
-            gradient.addColorStop(0, '#6366f1');
-            gradient.addColorStop(1, '#10b981');
-          } else {
-            gradient.addColorStop(0, '#475569');
-            gradient.addColorStop(1, '#64748b');
-          }
+      const gap = 2;
+      const barWidth = Math.max(2, (canvas.width - gap * (bufferLength - 1)) / bufferLength);
+      let x = 0;
 
-          canvasCtx.fillStyle = gradient;
-          canvasCtx.fillRect(x, canvas.height - barHeight, barWidth, barHeight);
-          x += barWidth + gap;
+      for (let i = 0; i < bufferLength; i++) {
+        const normalized = dataArray[i] / 255;
+        const barHeight = Math.max(2, normalized * (canvas.height - 4));
+        const gradient = canvasCtx.createLinearGradient(0, canvas.height, 0, 0);
+        if (settings.enabled) {
+          gradient.addColorStop(0, '#6366f1');
+          gradient.addColorStop(1, '#10b981');
+        } else {
+          gradient.addColorStop(0, '#475569');
+          gradient.addColorStop(1, '#64748b');
         }
-      };
-      draw();
-    }
+
+        canvasCtx.fillStyle = gradient;
+        canvasCtx.fillRect(x, canvas.height - barHeight, barWidth, barHeight);
+        x += barWidth + gap;
+      }
+    };
+    draw();
 
     return () => {
       if (animationFrameRef.current !== null) {
@@ -234,7 +214,7 @@ export const WebAudioEqualizerPanel: React.FC<WebAudioEqualizerPanelProps> = ({
         animationFrameRef.current = null;
       }
     };
-  }, [isOpen, mediaElement, applyGraphParams, settings.enabled]);
+  }, [isOpen, mediaElement, settings.enabled]);
 
   useEffect(() => {
     const graph = graphRef.current || (mediaElement ? audioGraphCache.get(mediaElement) ?? null : null);
@@ -242,17 +222,54 @@ export const WebAudioEqualizerPanel: React.FC<WebAudioEqualizerPanelProps> = ({
     applyGraphParams(graph, settings);
   }, [settings, mediaElement, applyGraphParams]);
 
-  const applyPreset = (preset: Exclude<EqPreset, 'custom'>) => {
+  const applyPreset = (preset: Exclude<EqPresetId, 'custom'>) => {
     setSettings((prev) => ({
       ...prev,
-      ...PRESET_VALUES[preset],
+      ...BUILTIN_EQ_PRESETS[preset],
       enabled: true,
       activePreset: preset,
+      activeCustomPresetId: undefined,
     }));
   };
 
+  const applyCustomPreset = (preset: CustomEqPreset) => {
+    setSettings({
+      bassGain: preset.bassGain,
+      midGain: preset.midGain,
+      trebleGain: preset.trebleGain,
+      audioBoost: preset.audioBoost,
+      enabled: true,
+      activePreset: 'custom',
+      activeCustomPresetId: preset.id,
+    });
+  };
+
+  const handleSaveCustomPreset = () => {
+    const trimmed = presetNameInput.trim();
+    if (!trimmed) return;
+    const updated = saveCustomEqPreset(trimmed, settings);
+    setCustomPresets(updated);
+    const saved = updated.find((p) => p.name.toLowerCase() === trimmed.toLowerCase());
+    if (saved) {
+      setSettings((prev) => ({
+        ...prev,
+        activePreset: 'custom',
+        activeCustomPresetId: saved.id,
+      }));
+    }
+    setPresetNameInput('');
+  };
+
+  const handleDeleteCustomPreset = (id: string) => {
+    const updated = deleteCustomEqPreset(id);
+    setCustomPresets(updated);
+    if (settings.activeCustomPresetId === id) {
+      setSettings((prev) => ({ ...prev, activeCustomPresetId: undefined }));
+    }
+  };
+
   const handleReset = () => {
-    setSettings({ ...DEFAULT_SETTINGS });
+    setSettings({ ...DEFAULT_EQ_SETTINGS });
   };
 
   const toggleEnabled = () => {
@@ -277,7 +294,7 @@ export const WebAudioEqualizerPanel: React.FC<WebAudioEqualizerPanelProps> = ({
           }
           onClick={(e) => e.stopPropagation()}
           onMouseDown={(e) => e.stopPropagation()}
-          className="absolute right-4 bottom-20 z-50 bg-slate-950/95 backdrop-blur-2xl border border-indigo-500/40 rounded-2xl shadow-2xl shadow-indigo-950/60 p-5 w-80 text-slate-100 space-y-4"
+          className="absolute right-4 bottom-20 z-50 bg-slate-950/95 backdrop-blur-2xl border border-indigo-500/40 rounded-2xl shadow-2xl shadow-indigo-950/60 p-5 w-80 max-h-[75vh] overflow-y-auto text-slate-100 space-y-4"
         >
           <div className="flex items-center justify-between border-b border-slate-800 pb-3">
             <div className="flex items-center gap-2">
@@ -393,6 +410,73 @@ export const WebAudioEqualizerPanel: React.FC<WebAudioEqualizerPanelProps> = ({
             })}
           </div>
 
+          <div className="space-y-2">
+            <div className="flex items-center gap-1.5">
+              <input
+                type="text"
+                value={presetNameInput}
+                onChange={(e) => setPresetNameInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    handleSaveCustomPreset();
+                  }
+                }}
+                placeholder="Save custom preset name..."
+                maxLength={32}
+                className="flex-1 min-w-0 bg-slate-900 border border-slate-800 rounded-lg px-2.5 py-1.5 text-[11px] text-slate-100 placeholder-slate-500 focus:outline-none focus:border-indigo-500"
+              />
+              <button
+                type="button"
+                onClick={handleSaveCustomPreset}
+                disabled={!presetNameInput.trim()}
+                className="px-2.5 py-1.5 rounded-lg bg-indigo-600/80 hover:bg-indigo-500 disabled:opacity-40 text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+                title="Save current EQ levels as custom preset"
+              >
+                <BookmarkPlus className="w-3.5 h-3.5" />
+                <span>Save</span>
+              </button>
+            </div>
+
+            {customPresets.length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {customPresets.map((preset) => {
+                  const isActive =
+                    settings.activePreset === 'custom' &&
+                    settings.activeCustomPresetId === preset.id &&
+                    settings.enabled;
+                  return (
+                    <div
+                      key={preset.id}
+                      className={`inline-flex items-center rounded-lg border text-[11px] overflow-hidden ${
+                        isActive
+                          ? 'bg-indigo-600/25 border-indigo-500/60 text-white'
+                          : 'bg-slate-900 border-slate-800 text-slate-300'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => applyCustomPreset(preset)}
+                        className="px-2 py-1 hover:bg-slate-800/70 transition-colors cursor-pointer truncate max-w-[140px]"
+                        title={`Bass ${preset.bassGain}dB · Mid ${preset.midGain}dB · Treble ${preset.trebleGain}dB · Boost ${Math.round(preset.audioBoost * 100)}%`}
+                      >
+                        {preset.name}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteCustomPreset(preset.id)}
+                        className="p-1 text-slate-400 hover:text-rose-400 hover:bg-slate-800/80 transition-colors cursor-pointer"
+                        aria-label={`Delete preset ${preset.name}`}
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
           <motion.div
             animate={{ opacity: settings.enabled ? 1 : 0.45 }}
             transition={{ duration: 0.2 }}
@@ -401,7 +485,7 @@ export const WebAudioEqualizerPanel: React.FC<WebAudioEqualizerPanelProps> = ({
             <div>
               <div className="flex justify-between text-xs text-slate-400 mb-1">
                 <span>Bass (250 Hz)</span>
-                <span className="font-mono text-slate-200">
+                <span className="font-mono tabular-nums text-slate-200">
                   {settings.bassGain > 0 ? `+${settings.bassGain}` : settings.bassGain} dB
                 </span>
               </div>
@@ -413,7 +497,13 @@ export const WebAudioEqualizerPanel: React.FC<WebAudioEqualizerPanelProps> = ({
                 value={settings.bassGain}
                 onChange={(e) => {
                   const val = Number(e.target.value);
-                  setSettings((prev) => ({ ...prev, bassGain: val, enabled: true, activePreset: 'custom' }));
+                  setSettings((prev) => ({
+                    ...prev,
+                    bassGain: val,
+                    enabled: true,
+                    activePreset: 'custom',
+                    activeCustomPresetId: undefined,
+                  }));
                 }}
                 className="w-full accent-indigo-500 hover:accent-indigo-400 transition-colors cursor-pointer"
               />
@@ -422,7 +512,7 @@ export const WebAudioEqualizerPanel: React.FC<WebAudioEqualizerPanelProps> = ({
             <div>
               <div className="flex justify-between text-xs text-slate-400 mb-1">
                 <span>Midrange (1.5 kHz)</span>
-                <span className="font-mono text-slate-200">
+                <span className="font-mono tabular-nums text-slate-200">
                   {settings.midGain > 0 ? `+${settings.midGain}` : settings.midGain} dB
                 </span>
               </div>
@@ -434,7 +524,13 @@ export const WebAudioEqualizerPanel: React.FC<WebAudioEqualizerPanelProps> = ({
                 value={settings.midGain}
                 onChange={(e) => {
                   const val = Number(e.target.value);
-                  setSettings((prev) => ({ ...prev, midGain: val, enabled: true, activePreset: 'custom' }));
+                  setSettings((prev) => ({
+                    ...prev,
+                    midGain: val,
+                    enabled: true,
+                    activePreset: 'custom',
+                    activeCustomPresetId: undefined,
+                  }));
                 }}
                 className="w-full accent-indigo-500 hover:accent-indigo-400 transition-colors cursor-pointer"
               />
@@ -443,7 +539,7 @@ export const WebAudioEqualizerPanel: React.FC<WebAudioEqualizerPanelProps> = ({
             <div>
               <div className="flex justify-between text-xs text-slate-400 mb-1">
                 <span>Treble (4 kHz)</span>
-                <span className="font-mono text-slate-200">
+                <span className="font-mono tabular-nums text-slate-200">
                   {settings.trebleGain > 0 ? `+${settings.trebleGain}` : settings.trebleGain} dB
                 </span>
               </div>
@@ -455,7 +551,13 @@ export const WebAudioEqualizerPanel: React.FC<WebAudioEqualizerPanelProps> = ({
                 value={settings.trebleGain}
                 onChange={(e) => {
                   const val = Number(e.target.value);
-                  setSettings((prev) => ({ ...prev, trebleGain: val, enabled: true, activePreset: 'custom' }));
+                  setSettings((prev) => ({
+                    ...prev,
+                    trebleGain: val,
+                    enabled: true,
+                    activePreset: 'custom',
+                    activeCustomPresetId: undefined,
+                  }));
                 }}
                 className="w-full accent-indigo-500 hover:accent-indigo-400 transition-colors cursor-pointer"
               />
@@ -469,7 +571,7 @@ export const WebAudioEqualizerPanel: React.FC<WebAudioEqualizerPanelProps> = ({
                   initial={prefersReducedMotion ? false : { scale: 1.15 }}
                   animate={{ scale: 1 }}
                   transition={{ duration: 0.16 }}
-                  className="font-mono text-emerald-300"
+                  className="font-mono tabular-nums text-emerald-300"
                 >
                   {Math.round(settings.audioBoost * 100)}%
                 </motion.span>
@@ -482,7 +584,13 @@ export const WebAudioEqualizerPanel: React.FC<WebAudioEqualizerPanelProps> = ({
                 value={settings.audioBoost}
                 onChange={(e) => {
                   const val = Number(e.target.value);
-                  setSettings((prev) => ({ ...prev, audioBoost: val, enabled: true, activePreset: 'custom' }));
+                  setSettings((prev) => ({
+                    ...prev,
+                    audioBoost: val,
+                    enabled: true,
+                    activePreset: 'custom',
+                    activeCustomPresetId: undefined,
+                  }));
                 }}
                 className="w-full accent-emerald-500 hover:accent-emerald-400 transition-colors cursor-pointer"
               />

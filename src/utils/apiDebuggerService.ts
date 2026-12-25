@@ -1,23 +1,14 @@
 import { generateId } from './idGenerator';
 import { isLegacyStockArtworkUrl } from './artworkFallback';
-
-/**
- * API Debugger & Network Interceptor Service
- * 
- * Captures all outbound HTTP requests and inbound responses across the entire application,
- * with specialized diagnostics for metadata queries (OMDb, TVMaze, TMDB, /api/metadata/*).
- * Accurately diagnoses 404 Not Found, 301/302 Redirects, HTML SPA Fallbacks (e.g. in Tauri),
- * and 500 Server Errors.
- */
 import { localDbFallback } from './localDatabaseFallback';
 import { clearOfflineCacheActive } from './offlineStatusStore';
 
 export type ApiRequestCategory =
-  | 'metadata-primary'    // OMDb API
-  | 'metadata-secondary'  // TVMaze, TMDB, iTunes fallback
-  | 'internal-api'        // /api/* routes
-  | 'samba'               // /api/samba/* routes
-  | 'asset'               // Images, posters, thumbnails
+  | 'metadata-primary'
+  | 'metadata-secondary'
+  | 'internal-api'
+  | 'samba'
+  | 'asset'
   | 'other';
 
 export type ApiErrorType =
@@ -37,47 +28,58 @@ export interface ApiLogEntry {
   url: string;
   targetDomain: string;
   category: ApiRequestCategory;
-  
-  // Outbound Request Data
+
   requestHeaders: Record<string, string>;
-  requestBody?: any;
+  requestBody?: unknown;
   rawRequestBody?: string;
 
-  // Inbound Response Data
   status: number;
   statusText: string;
   redirected: boolean;
   responseHeaders: Record<string, string>;
-  responseBody?: any;
+  responseBody?: unknown;
   rawResponseBody?: string;
   responseType: 'json' | 'html' | 'text' | 'image' | 'error';
-  
-  // Failure & Diagnostic Info
+
   isFailed: boolean;
   isMetadataRequest: boolean;
   errorType?: ApiErrorType;
   errorMessage?: string;
-  queryTarget?: string; // e.g. "24"
+  queryTarget?: string;
   diagnosticNote?: string;
 }
 
 type Subscriber = (logs: ApiLogEntry[]) => void;
 
+interface TauriGlobalsCarrier {
+  __TAURI__?: unknown;
+  __TAURI_IPC__?: unknown;
+}
+
+interface ParsedApiResponseShape {
+  Response?: string;
+  Error?: string;
+  success?: boolean;
+  error?: string;
+  history?: unknown[];
+  watchlist?: unknown[];
+}
+
 const MAX_RETAINED_BODY_CHARS = 4096;
-const MAX_CLONE_CONTENT_LENGTH = 262144; // 256 KB when actively inspecting
-const MAX_BACKGROUND_CLONE_LENGTH = 65536; // 64 KB when explicitly capturing in background
+const MAX_CLONE_CONTENT_LENGTH = 262144;
+const MAX_BACKGROUND_CLONE_LENGTH = 65536;
 
 function truncateBodyString(raw: string, maxChars: number): string {
   if (!raw) return '';
   return raw.length > maxChars ? `${raw.substring(0, maxChars)}... [truncated, ${raw.length} chars total]` : raw;
 }
 
-function compactStructuredBody(raw: string, parsed?: any): any {
+function compactStructuredBody(raw: string, parsed?: unknown): unknown {
   if (!raw) return undefined;
   if (raw.length <= MAX_RETAINED_BODY_CHARS) {
     if (parsed !== undefined) return parsed;
     try {
-      return JSON.parse(raw);
+      return JSON.parse(raw) as unknown;
     } catch {
       return undefined;
     }
@@ -102,12 +104,16 @@ function isBinaryOrStreamingContentType(contentType: string): boolean {
   );
 }
 
+function isJsonRecord(val: unknown): val is Record<string, unknown> {
+  return Boolean(val) && typeof val === 'object' && !Array.isArray(val);
+}
+
 class ApiDebuggerStore {
   private logs: ApiLogEntry[] = [];
   private subscribers: Set<Subscriber> = new Set();
-  private maxLogs: number = 100;
-  private isInterceptorInstalled: boolean = false;
-  private isCapturing: boolean = false;
+  private maxLogs = 100;
+  private isInterceptorInstalled = false;
+  private isCapturing = false;
 
   constructor() {
     this.installInterceptor();
@@ -123,13 +129,13 @@ class ApiDebuggerStore {
 
     try {
       const originalFetch = window.fetch.bind(window);
-      const self = this;
+      const store = this;
 
       const interceptedFetch: typeof window.fetch = async function (
         input: RequestInfo | URL,
         init?: RequestInit
       ): Promise<Response> {
-        const recordActive = self.shouldRecordLogs();
+        const recordActive = store.shouldRecordLogs();
         const startTime = recordActive ? performance.now() : 0;
         const id = recordActive ? generateId('req') : '';
         const timestamp = recordActive ? new Date().toISOString() : '';
@@ -144,17 +150,17 @@ class ApiDebuggerStore {
           url = (input as Request).url;
         }
 
-        const isActualTauri = typeof window !== 'undefined' && (
-          Boolean((window as any).__TAURI__) ||
-          Boolean((window as any).__TAURI_IPC__) ||
-          window.location.protocol === 'tauri:' ||
-          window.location.origin.includes('tauri.localhost')
-        );
+        const tauriWin = window as unknown as TauriGlobalsCarrier;
+        const isActualTauri =
+          typeof window !== 'undefined' &&
+          (Boolean(tauriWin.__TAURI__) ||
+            Boolean(tauriWin.__TAURI_IPC__) ||
+            window.location.protocol === 'tauri:' ||
+            window.location.origin.includes('tauri.localhost'));
 
-        const isStandardWeb = typeof window !== 'undefined' && (
-          window.location.protocol === 'http:' ||
-          window.location.protocol === 'https:'
-        );
+        const isStandardWeb =
+          typeof window !== 'undefined' &&
+          (window.location.protocol === 'http:' || window.location.protocol === 'https:');
 
         if (isActualTauri && !isStandardWeb) {
           let urlForRewrite = '';
@@ -200,16 +206,16 @@ class ApiDebuggerStore {
             : 'GET')
         ).toUpperCase();
 
-        const parseRequestBodySafely = (): any => {
-          if (!init?.body || typeof init.body !== 'string') return undefined;
+        const parseRequestBodySafely = (): Record<string, unknown> | null => {
+          if (!init?.body || typeof init.body !== 'string') return null;
           try {
-            return JSON.parse(init.body);
+            const parsed: unknown = JSON.parse(init.body);
+            return isJsonRecord(parsed) ? parsed : null;
           } catch {
-            return undefined;
+            return null;
           }
         };
 
-        // Fast path when debugger overlay is closed and background capture is disabled
         if (!recordActive) {
           let response: Response;
           try {
@@ -239,12 +245,12 @@ class ApiDebuggerStore {
             response
               .clone()
               .json()
-              .then((data) => {
-                if (!data || typeof data !== 'object' || !data.success) return;
+              .then((data: unknown) => {
+                if (!isJsonRecord(data) || !data.success) return;
                 if (url.includes('/api/db/history') && Array.isArray(data.history)) {
-                  localDbFallback.syncWatchHistoryFromApi(data.history);
+                  localDbFallback.syncWatchHistoryFromApi(data.history as Parameters<typeof localDbFallback.syncWatchHistoryFromApi>[0]);
                 } else if (url.includes('/api/db/watchlist') && Array.isArray(data.watchlist)) {
-                  localDbFallback.syncWatchlistFromApi(data.watchlist);
+                  localDbFallback.syncWatchlistFromApi(data.watchlist as Parameters<typeof localDbFallback.syncWatchlistFromApi>[0]);
                 }
               })
               .catch((err) => {
@@ -254,7 +260,6 @@ class ApiDebuggerStore {
           return response;
         }
 
-        // Extract Request Headers
         const requestHeaders: Record<string, string> = {};
         if (init?.headers) {
           if (init.headers instanceof Headers) {
@@ -272,9 +277,8 @@ class ApiDebuggerStore {
           }
         }
 
-        // Extract bounded Request Body (avoid keeping full parsed objects in memory)
         let rawRequestBody = '';
-        let compactReqBody: any = undefined;
+        let compactReqBody: unknown = undefined;
         if (init?.body) {
           if (typeof init.body === 'string') {
             rawRequestBody = truncateBodyString(init.body, 3000);
@@ -284,11 +288,10 @@ class ApiDebuggerStore {
           }
         }
 
-        // Determine category and query target
-        const { category, isMetadataRequest, queryTarget } = self.categorizeRequest(
+        const { category, isMetadataRequest, queryTarget } = store.categorizeRequest(
           url,
           method,
-          compactReqBody || rawRequestBody
+          compactReqBody ?? rawRequestBody
         );
 
         let response: Response;
@@ -300,10 +303,9 @@ class ApiDebuggerStore {
           if (response.ok && url.includes('/api/')) {
             clearOfflineCacheActive();
           }
-        } catch (err: any) {
+        } catch (err: unknown) {
           durationMs = Math.round(performance.now() - startTime);
 
-          // If it's an internal API endpoint, fulfill from offline local storage fallback
           if (url.includes('/api/')) {
             const fallbackResponse = localDbFallback.handleDbRequestFallback(
               url,
@@ -318,7 +320,7 @@ class ApiDebuggerStore {
                 durationMs,
                 method,
                 url,
-                targetDomain: self.extractDomain(url),
+                targetDomain: store.extractDomain(url),
                 category,
                 requestHeaders,
                 requestBody: compactReqBody,
@@ -335,12 +337,12 @@ class ApiDebuggerStore {
                 queryTarget,
                 diagnosticNote: `Backend connection unavailable or port refused on ${url}; seamlessly served from local offline cache.`,
               };
-              self.addLog(fallbackLog);
+              store.addLog(fallbackLog);
               return fallbackResponse;
             }
           }
 
-          // Network failure log
+          const errMsg = err instanceof Error ? err.message : 'Network fetch failed';
           const logEntry: ApiLogEntry = {
             id,
             timestamp,
@@ -348,7 +350,7 @@ class ApiDebuggerStore {
             durationMs,
             method,
             url,
-            targetDomain: self.extractDomain(url),
+            targetDomain: store.extractDomain(url),
             category,
             requestHeaders,
             requestBody: compactReqBody,
@@ -358,21 +360,20 @@ class ApiDebuggerStore {
             redirected: false,
             responseHeaders: {},
             responseBody: null,
-            rawResponseBody: err?.message || 'Network connection failed',
+            rawResponseBody: err instanceof Error ? err.message : 'Network connection failed',
             responseType: 'error',
             isFailed: true,
             isMetadataRequest,
             errorType: 'network_failure',
-            errorMessage: err?.message || 'Network fetch failed',
+            errorMessage: errMsg,
             queryTarget,
             diagnosticNote: `The request to "${url}" could not be completed. The network connection was refused, dropped, or timed out.`,
           };
 
-          self.addLog(logEntry);
+          store.addLog(logEntry);
           throw err;
         }
 
-        // Skip cloning binary/streaming responses and oversized/heavy payloads
         const status = response.status;
         const statusText = response.statusText;
         const redirected = response.redirected;
@@ -391,27 +392,30 @@ class ApiDebuggerStore {
           url.includes('/api/samba/scan') ||
           url.includes('/api/samba/fast-scan');
         const maxCloneBytes =
-          self.subscribers.size > 0 ? MAX_CLONE_CONTENT_LENGTH : MAX_BACKGROUND_CLONE_LENGTH;
+          store.subscribers.size > 0 ? MAX_CLONE_CONTENT_LENGTH : MAX_BACKGROUND_CLONE_LENGTH;
         const isChunkedUnknownHeavy =
-          !contentLengthHeader && !isMetadataRequest && self.subscribers.size === 0 &&
-          !url.includes('/api/db/history') && !url.includes('/api/db/watchlist');
+          !contentLengthHeader &&
+          !isMetadataRequest &&
+          store.subscribers.size === 0 &&
+          !url.includes('/api/db/history') &&
+          !url.includes('/api/db/watchlist');
         const shouldSkipBodyClone =
           isBinaryOrStream ||
           (status >= 200 &&
             status < 300 &&
             (contentLength > maxCloneBytes ||
               isChunkedUnknownHeavy ||
-              (isHeavyCatalogRoute && self.subscribers.size === 0)));
+              (isHeavyCatalogRoute && store.subscribers.size === 0)));
 
         if (shouldSkipBodyClone) {
-          self.addLog({
+          store.addLog({
             id,
             timestamp,
             startTime,
             durationMs,
             method,
             url,
-            targetDomain: self.extractDomain(url),
+            targetDomain: store.extractDomain(url),
             category,
             requestHeaders,
             requestBody: compactReqBody,
@@ -436,15 +440,12 @@ class ApiDebuggerStore {
         }
 
         const responseClone = response.clone();
-
-        // Extract Response Headers
         const responseHeaders: Record<string, string> = {};
         response.headers.forEach((val, key) => {
           responseHeaders[key.toLowerCase()] = val;
         });
 
-        // Process Clone
-        self.processResponseClone({
+        void store.processResponseClone({
           id,
           timestamp,
           startTime,
@@ -467,7 +468,6 @@ class ApiDebuggerStore {
         return response;
       };
 
-      // Try setting via Object.defineProperty to handle environments where window.fetch is getter-only
       try {
         Object.defineProperty(window, 'fetch', {
           value: interceptedFetch,
@@ -477,7 +477,7 @@ class ApiDebuggerStore {
         });
       } catch {
         try {
-          (window as any).fetch = interceptedFetch;
+          window.fetch = interceptedFetch;
         } catch (e2) {
           console.warn('[ApiDebugger] fetch property is protected; interceptor skipped.', e2);
         }
@@ -498,7 +498,7 @@ class ApiDebuggerStore {
     isMetadataRequest: boolean;
     queryTarget?: string;
     requestHeaders: Record<string, string>;
-    requestBody: any;
+    requestBody: unknown;
     rawRequestBody: string;
     status: number;
     statusText: string;
@@ -527,7 +527,7 @@ class ApiDebuggerStore {
     } = context;
 
     let rawResponseBody = '';
-    let parsedResponseBody: any = undefined;
+    let parsedResponseBody: unknown = undefined;
     let responseType: 'json' | 'html' | 'text' | 'image' | 'error' = 'text';
 
     const contentType = responseHeaders['content-type'] || '';
@@ -538,9 +538,13 @@ class ApiDebuggerStore {
         rawResponseBody = `[Image Binary: ${contentType}]`;
       } else {
         rawResponseBody = await responseClone.text();
-        if (contentType.includes('application/json') || rawResponseBody.trim().startsWith('{') || rawResponseBody.trim().startsWith('[')) {
+        if (
+          contentType.includes('application/json') ||
+          rawResponseBody.trim().startsWith('{') ||
+          rawResponseBody.trim().startsWith('[')
+        ) {
           try {
-            parsedResponseBody = JSON.parse(rawResponseBody);
+            parsedResponseBody = JSON.parse(rawResponseBody) as unknown;
             responseType = 'json';
           } catch {
             responseType = 'text';
@@ -549,18 +553,17 @@ class ApiDebuggerStore {
           responseType = 'html';
         }
       }
-    } catch (e: any) {
-      rawResponseBody = `[Error reading response stream: ${e?.message}]`;
+    } catch (e: unknown) {
+      const msg = e instanceof Error ? e.message : String(e);
+      rawResponseBody = `[Error reading response stream: ${msg}]`;
       responseType = 'error';
     }
 
-    // Determine failure and diagnostic insights
     let isFailed = false;
     let errorType: ApiErrorType | undefined = undefined;
     let errorMessage: string | undefined = undefined;
     let diagnosticNote: string | undefined = undefined;
 
-    // 1. Check HTTP Status
     if (status >= 500) {
       isFailed = true;
       errorType = 'server_error_5xx';
@@ -569,7 +572,7 @@ class ApiDebuggerStore {
     } else if (status === 404) {
       isFailed = true;
       errorType = '404_not_found';
-      errorMessage = `HTTP 404: Not Found`;
+      errorMessage = 'HTTP 404: Not Found';
       diagnosticNote = `The requested endpoint "${url}" was not found (404). Check route definitions or provider endpoints.`;
     } else if (status >= 400) {
       isFailed = true;
@@ -578,31 +581,34 @@ class ApiDebuggerStore {
       diagnosticNote = `Client error ${status} returned for "${url}". Inspect request headers and parameters.`;
     }
 
-    // 2. Check for HTML SPA Fallback on an API route (Common in Tauri / Vite preview when backend isn't mounted)
-    if (status === 200 && responseType === 'html' && (url.includes('/api/') || url.includes('/metadata') || url.includes('omdb'))) {
+    if (
+      status === 200 &&
+      responseType === 'html' &&
+      (url.includes('/api/') || url.includes('/metadata') || url.includes('omdb'))
+    ) {
       isFailed = true;
       errorType = 'redirect_html_fallback';
-      errorMessage = `Redirect / SPA Fallback: Received HTML on API route`;
+      errorMessage = 'Redirect / SPA Fallback: Received HTML on API route';
       diagnosticNote = `CRITICAL DESKTOP/SPA ISSUE: An API call to "${url}" returned an HTML document (index.html) instead of JSON. In desktop/Tauri environments, unhandled API paths fallback to the frontend single-page app router. The secondary metadata resolver must be engaged.`;
     }
 
-    // 3. Check for OMDb API error response (e.g. { Response: "False", Error: "Movie not found!" })
-    if (parsedResponseBody && typeof parsedResponseBody === 'object') {
-      if (parsedResponseBody.Response === 'False') {
+    if (isJsonRecord(parsedResponseBody)) {
+      const bodyShape = parsedResponseBody as ParsedApiResponseShape;
+      if (bodyShape.Response === 'False') {
         isFailed = true;
         errorType = 'api_rejected';
-        errorMessage = `OMDb Rejection: ${parsedResponseBody.Error || 'Unknown API rejection'}`;
-        diagnosticNote = `OMDb API returned Response: "False" with message: "${parsedResponseBody.Error}". Primary metadata provider failed; engaging secondary provider (TVMaze / TMDB).`;
-      } else if (parsedResponseBody.success === false && parsedResponseBody.error) {
+        errorMessage = `OMDb Rejection: ${bodyShape.Error || 'Unknown API rejection'}`;
+        diagnosticNote = `OMDb API returned Response: "False" with message: "${bodyShape.Error}". Primary metadata provider failed; engaging secondary provider (TVMaze / TMDB).`;
+      } else if (bodyShape.success === false && bodyShape.error) {
         isFailed = true;
         errorType = 'api_rejected';
-        errorMessage = String(parsedResponseBody.error);
-        diagnosticNote = `API endpoint returned an error: "${parsedResponseBody.error}"`;
-      } else if (status === 200 && parsedResponseBody.success) {
-        if (url.includes('/api/db/history') && Array.isArray(parsedResponseBody.history)) {
-          localDbFallback.syncWatchHistoryFromApi(parsedResponseBody.history);
-        } else if (url.includes('/api/db/watchlist') && Array.isArray(parsedResponseBody.watchlist)) {
-          localDbFallback.syncWatchlistFromApi(parsedResponseBody.watchlist);
+        errorMessage = String(bodyShape.error);
+        diagnosticNote = `API endpoint returned an error: "${bodyShape.error}"`;
+      } else if (status === 200 && bodyShape.success) {
+        if (url.includes('/api/db/history') && Array.isArray(bodyShape.history)) {
+          localDbFallback.syncWatchHistoryFromApi(bodyShape.history as Parameters<typeof localDbFallback.syncWatchHistoryFromApi>[0]);
+        } else if (url.includes('/api/db/watchlist') && Array.isArray(bodyShape.watchlist)) {
+          localDbFallback.syncWatchlistFromApi(bodyShape.watchlist as Parameters<typeof localDbFallback.syncWatchlistFromApi>[0]);
         }
       }
     }
@@ -637,7 +643,11 @@ class ApiDebuggerStore {
     this.addLog(logEntry);
   }
 
-  private categorizeRequest(url: string, method: string, bodyContent: any): {
+  private categorizeRequest(
+    url: string,
+    _method: string,
+    bodyContent: unknown
+  ): {
     category: ApiRequestCategory;
     isMetadataRequest: boolean;
     queryTarget?: string;
@@ -645,15 +655,21 @@ class ApiDebuggerStore {
     const lower = url.toLowerCase();
     let queryTarget: string | undefined = undefined;
 
-    // Detect queryTarget from URL or Body
     try {
       if (url.includes('?')) {
         const params = new URLSearchParams(url.split('?')[1]);
-        queryTarget = params.get('t') || params.get('q') || params.get('term') || params.get('title') || params.get('name') || undefined;
+        queryTarget =
+          params.get('t') ||
+          params.get('q') ||
+          params.get('term') ||
+          params.get('title') ||
+          params.get('name') ||
+          undefined;
       }
       if (!queryTarget && bodyContent) {
-        if (typeof bodyContent === 'object') {
-          queryTarget = bodyContent.name || bodyContent.title || bodyContent.q || undefined;
+        if (isJsonRecord(bodyContent)) {
+          const candidate = bodyContent.name ?? bodyContent.title ?? bodyContent.q;
+          if (typeof candidate === 'string' && candidate) queryTarget = candidate;
         } else if (typeof bodyContent === 'string') {
           const match = bodyContent.match(/"(?:name|title|q)":\s*"([^"]+)"/);
           if (match) queryTarget = match[1];
@@ -666,7 +682,12 @@ class ApiDebuggerStore {
     if (lower.includes('omdbapi.com') || (lower.includes('/api/media/omdb') && !lower.includes('tvmaze'))) {
       return { category: 'metadata-primary', isMetadataRequest: true, queryTarget };
     }
-    if (lower.includes('tvmaze.com') || lower.includes('themoviedb.org') || lower.includes('tmdb') || lower.includes('itunes.apple.com')) {
+    if (
+      lower.includes('tvmaze.com') ||
+      lower.includes('themoviedb.org') ||
+      lower.includes('tmdb') ||
+      lower.includes('itunes.apple.com')
+    ) {
       return { category: 'metadata-secondary', isMetadataRequest: true, queryTarget };
     }
     if (lower.includes('/api/metadata/') || lower.includes('/api/media/fetch-art')) {
@@ -678,7 +699,11 @@ class ApiDebuggerStore {
     if (lower.includes('/api/')) {
       return { category: 'internal-api', isMetadataRequest: false, queryTarget };
     }
-    if (/\.(jpg|jpeg|png|webp|gif|svg)$/i.test(lower) || isLegacyStockArtworkUrl(lower) || lower.includes('image-proxy')) {
+    if (
+      /\.(jpg|jpeg|png|webp|gif|svg)$/i.test(lower) ||
+      isLegacyStockArtworkUrl(lower) ||
+      lower.includes('image-proxy')
+    ) {
       return { category: 'asset', isMetadataRequest: false, queryTarget };
     }
 
@@ -768,5 +793,4 @@ class ApiDebuggerStore {
   }
 }
 
-// Global Singleton Instance
 export const apiDebugger = new ApiDebuggerStore();

@@ -13,21 +13,28 @@ import {
   X,
   CornerDownLeft,
   ShieldCheck,
+  FolderKanban,
+  Disc3,
 } from 'lucide-react';
-import { AppTab, MediaMetadata } from '../types';
+import { AppTab, MediaCollection, MediaMetadata, TrackMetadata } from '../types';
 import {
   filterCommandPaletteItems,
   CommandPaletteActionEntry,
   CommandPaletteTabEntry,
+  CommandPaletteTrackEntry,
 } from '../utils/commandPaletteSearch';
+import { buildUnifiedCollections } from '../utils/collections';
 import { apiCall } from '../lib/api';
 
 interface CommandPaletteModalProps {
   isOpen: boolean;
   onClose: () => void;
   mediaLibrary: MediaMetadata[];
+  customCollections?: MediaCollection[];
   onNavigateTab: (tab: AppTab) => void;
   onPlayMedia: (media: MediaMetadata) => void;
+  onPlayTrack?: (album: MediaMetadata, track: TrackMetadata) => void;
+  onOpenCollection?: (col: MediaCollection) => void;
   onOpenDetails: (media: MediaMetadata) => void;
   onOpenInNfoStudio: (media: MediaMetadata) => void;
   onScanSamba: () => void;
@@ -42,14 +49,19 @@ interface CommandPaletteModalProps {
 type FlatPaletteRow =
   | { kind: 'action'; item: CommandPaletteActionEntry }
   | { kind: 'tab'; item: CommandPaletteTabEntry }
+  | { kind: 'collection'; item: MediaCollection }
+  | { kind: 'track'; item: CommandPaletteTrackEntry }
   | { kind: 'media'; item: MediaMetadata };
 
 export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   isOpen,
   onClose,
   mediaLibrary,
+  customCollections,
   onNavigateTab,
   onPlayMedia,
+  onPlayTrack,
+  onOpenCollection,
   onOpenDetails,
   onOpenInNfoStudio,
   onScanSamba,
@@ -76,22 +88,44 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     return undefined;
   }, [isOpen]);
 
+  const searchableCollections = useMemo<MediaCollection[]>(() => {
+    const unified = buildUnifiedCollections(mediaLibrary, customCollections || []);
+    return unified.map((col) => ({
+      id: col.customCollectionId || col.id,
+      name: col.name,
+      description: col.description,
+      posterUrl: col.posterUrl,
+      fanartUrl: col.fanartUrl,
+      source: col.source === 'folder' ? 'folder' : 'custom',
+      folderPath: col.folderPath,
+      itemIds: col.itemIds,
+      excludedItemIds: col.excludedItemIds,
+      createdAt: col.createdAt,
+      updatedAt: col.updatedAt,
+    }));
+  }, [mediaLibrary, customCollections]);
+
   const filtered = useMemo(
     () =>
       filterCommandPaletteItems({
         query,
         mediaLibrary,
+        collections: searchableCollections,
         maxActions: query.trim() ? 6 : 4,
-        maxTabs: query.trim() ? 6 : 5,
+        maxTabs: query.trim() ? 6 : 4,
+        maxCollections: query.trim() ? 5 : 3,
+        maxTracks: query.trim() ? 8 : 4,
         maxMedia: query.trim() ? 8 : 6,
       }),
-    [query, mediaLibrary]
+    [query, mediaLibrary, searchableCollections]
   );
 
   const flatRows: FlatPaletteRow[] = useMemo(() => {
     const rows: FlatPaletteRow[] = [];
     for (const item of filtered.actions) rows.push({ kind: 'action', item });
     for (const item of filtered.tabs) rows.push({ kind: 'tab', item });
+    for (const item of filtered.collections) rows.push({ kind: 'collection', item });
+    for (const item of filtered.tracks) rows.push({ kind: 'track', item });
     for (const item of filtered.media) rows.push({ kind: 'media', item });
     return rows;
   }, [filtered]);
@@ -179,12 +213,23 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       } else if (row.kind === 'tab') {
         onNavigateTab(row.item.tab);
         onClose();
+      } else if (row.kind === 'collection') {
+        onOpenCollection?.(row.item);
+        onNavigateTab('collections');
+        onClose();
+      } else if (row.kind === 'track') {
+        if (onPlayTrack) {
+          onPlayTrack(row.item.album, row.item.track);
+        } else {
+          onPlayMedia(row.item.album);
+        }
+        onClose();
       } else {
         onPlayMedia(row.item);
         onClose();
       }
     },
-    [executeActionById, onNavigateTab, onPlayMedia, onClose]
+    [executeActionById, onNavigateTab, onOpenCollection, onPlayTrack, onPlayMedia, onClose]
   );
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
@@ -252,7 +297,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                   setSelectedIndex(0);
                 }}
                 onKeyDown={handleKeyDown}
-                placeholder="Jump to media, switch tabs, or run an action..."
+                placeholder="Jump to media, tracks, collections, tabs, or run an action..."
                 className="flex-1 bg-transparent text-sm text-white placeholder-slate-500 focus:outline-none"
               />
               {query && (
@@ -365,6 +410,127 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                                 </kbd>
                               )}
                             </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {filtered.collections.length > 0 && (
+                    <div className="p-2">
+                      <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500 flex items-center justify-between">
+                        <span>Collections ({searchableCollections.length})</span>
+                        <span className="font-mono normal-case text-slate-600">Enter to open</span>
+                      </div>
+                      <div className="space-y-0.5">
+                        {filtered.collections.map((col) => {
+                          const idx = rowCursor++;
+                          const isSelected = idx === selectedIndex;
+                          return (
+                            <button
+                              key={col.id}
+                              type="button"
+                              onMouseEnter={() => setSelectedIndex(idx)}
+                              onClick={() => {
+                                onOpenCollection?.(col);
+                                onNavigateTab('collections');
+                                onClose();
+                              }}
+                              className={`w-full flex items-center justify-between gap-3 px-3 py-2 rounded-lg text-left transition-colors cursor-pointer ${
+                                isSelected
+                                  ? 'bg-indigo-600/20 text-white border border-indigo-500/40'
+                                  : 'text-slate-300 hover:bg-slate-800/70 border border-transparent'
+                              }`}
+                            >
+                              <div className="flex items-center gap-2.5 min-w-0">
+                                <FolderKanban className="w-4 h-4 text-violet-400 shrink-0" />
+                                <div className="min-w-0">
+                                  <div className="text-xs font-semibold truncate">{col.name}</div>
+                                  <div className="text-[11px] text-slate-400 truncate">
+                                    {col.source === 'folder' ? 'Folder Collection' : 'Curated Collection'}
+                                    {col.folderPath ? ` · ${col.folderPath}` : ''}
+                                  </div>
+                                </div>
+                              </div>
+                              <span className="text-[11px] font-mono tabular-nums text-slate-400 shrink-0">
+                                {col.itemIds.length} item{col.itemIds.length === 1 ? '' : 's'}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {filtered.tracks.length > 0 && (
+                    <div className="p-2">
+                      <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500 flex items-center justify-between">
+                        <span>Album Tracks</span>
+                        <span className="font-mono normal-case text-slate-600">Enter to play track</span>
+                      </div>
+                      <div className="space-y-0.5">
+                        {filtered.tracks.map((entry) => {
+                          const idx = rowCursor++;
+                          const isSelected = idx === selectedIndex;
+                          const artistLabel = entry.track.artist || entry.album.artists?.[0] || entry.album.title;
+                          return (
+                            <div
+                              key={entry.id}
+                              onMouseEnter={() => setSelectedIndex(idx)}
+                              onClick={() => {
+                                if (onPlayTrack) {
+                                  onPlayTrack(entry.album, entry.track);
+                                } else {
+                                  onPlayMedia(entry.album);
+                                }
+                                onClose();
+                              }}
+                              className={`w-full flex items-center justify-between gap-3 px-3 py-2 rounded-lg transition-colors cursor-pointer ${
+                                isSelected
+                                  ? 'bg-indigo-600/20 text-white border border-indigo-500/40'
+                                  : 'text-slate-300 hover:bg-slate-800/70 border border-transparent'
+                              }`}
+                            >
+                              <div className="flex items-center gap-2.5 min-w-0">
+                                <Disc3 className="w-4 h-4 text-emerald-400 shrink-0" />
+                                <div className="min-w-0">
+                                  <div className="text-xs font-semibold truncate flex items-center gap-1.5">
+                                    <span className="font-mono tabular-nums text-emerald-300/90 text-[11px] shrink-0">
+                                      #{entry.track.trackNumber}
+                                    </span>
+                                    <span className="truncate">{entry.track.title}</span>
+                                  </div>
+                                  <div className="text-[11px] text-slate-400 truncate">
+                                    {entry.album.title}
+                                    {artistLabel && artistLabel !== entry.album.title ? ` · ${artistLabel}` : ''}
+                                  </div>
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-2 shrink-0">
+                                {entry.track.duration && (
+                                  <span className="text-[11px] font-mono tabular-nums text-slate-400">
+                                    {entry.track.duration}
+                                  </span>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    if (onPlayTrack) {
+                                      onPlayTrack(entry.album, entry.track);
+                                    } else {
+                                      onPlayMedia(entry.album);
+                                    }
+                                    onClose();
+                                  }}
+                                  className="px-2 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                                  title="Play track"
+                                >
+                                  <Play className="w-3 h-3 fill-current" />
+                                  <span>Play</span>
+                                </button>
+                              </div>
+                            </div>
                           );
                         })}
                       </div>

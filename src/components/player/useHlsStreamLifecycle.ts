@@ -3,14 +3,10 @@ import Hls from 'hls.js';
 import { hlsPrefetchWorkerService } from '../../services/hlsPrefetchWorkerService';
 import { resolveBackendUrl } from '../../lib/api';
 import type { StreamProbeData } from '../HLSPlayer';
+import { applySubtitleOffsetToTrack } from '../../utils/subtitleSyncHelpers';
 
 interface HlsWithNetRetry extends Hls {
   __netRetryCount?: number;
-}
-
-interface VttCueWithOriginals extends VTTCue {
-  originalStartTime?: number;
-  originalEndTime?: number;
 }
 
 interface UseHlsStreamLifecycleParams {
@@ -357,26 +353,24 @@ export function useHlsStreamLifecycle({
 
   // Update subtitle tracks visibility & offset
   useEffect(() => {
-    if (!videoRef.current) return;
-    const tracks = videoRef.current.textTracks;
-    for (let i = 0; i < tracks.length; i++) {
-      const track = tracks[i];
-      if (i === activeSubtitleTrack) {
-        track.mode = 'showing';
-        if (track.cues) {
-          for (let j = 0; j < track.cues.length; j++) {
-            const cue = track.cues[j] as VttCueWithOriginals;
-            if (!cue.originalStartTime) {
-              cue.originalStartTime = cue.startTime;
-              cue.originalEndTime = cue.endTime;
-            }
-            cue.startTime = (cue.originalStartTime ?? cue.startTime) + subtitleOffset / 1000;
-            cue.endTime = (cue.originalEndTime ?? cue.endTime) + subtitleOffset / 1000;
-          }
+    const video = videoRef.current;
+    if (!video) return;
+    const tracks = video.textTracks;
+    const syncTracks = () => {
+      for (let i = 0; i < tracks.length; i++) {
+        const track = tracks[i];
+        if (i === activeSubtitleTrack) {
+          track.mode = 'showing';
+          applySubtitleOffsetToTrack(track, subtitleOffset);
+        } else {
+          track.mode = 'disabled';
         }
-      } else {
-        track.mode = 'disabled';
       }
-    }
-  }, [activeSubtitleTrack, subtitleOffset]);
+    };
+    syncTracks();
+    tracks.addEventListener('addtrack', syncTracks);
+    return () => {
+      tracks.removeEventListener('addtrack', syncTracks);
+    };
+  }, [activeSubtitleTrack, subtitleOffset, videoRef]);
 }

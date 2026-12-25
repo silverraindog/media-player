@@ -1,4 +1,4 @@
-import { AppTab, MediaMetadata } from '../types';
+import { AppTab, MediaCollection, MediaMetadata, TrackMetadata } from '../types';
 
 export interface CommandPaletteTabEntry {
   id: string;
@@ -16,6 +16,12 @@ export interface CommandPaletteActionEntry {
   keywords: string[];
   shortcut?: string;
   category: 'Action' | 'System';
+}
+
+export interface CommandPaletteTrackEntry {
+  id: string;
+  track: TrackMetadata;
+  album: MediaMetadata;
 }
 
 export const COMMAND_PALETTE_TABS: CommandPaletteTabEntry[] = [
@@ -232,34 +238,62 @@ export function scoreFuzzyMatch(rawQuery: string, rawTarget: string): number {
 export interface FilteredCommandPaletteResults {
   actions: CommandPaletteActionEntry[];
   tabs: CommandPaletteTabEntry[];
+  collections: MediaCollection[];
+  tracks: CommandPaletteTrackEntry[];
   media: MediaMetadata[];
+}
+
+export function extractCommandPaletteTracks(mediaLibrary: MediaMetadata[]): CommandPaletteTrackEntry[] {
+  const entries: CommandPaletteTrackEntry[] = [];
+  for (const item of mediaLibrary) {
+    if (item.type !== 'album' || !Array.isArray(item.tracks)) continue;
+    for (let idx = 0; idx < item.tracks.length; idx++) {
+      const track = item.tracks[idx];
+      if (!track || !track.title) continue;
+      entries.push({
+        id: `${item.id}::track::${track.discNumber || 1}-${track.trackNumber || idx + 1}`,
+        track,
+        album: item,
+      });
+    }
+  }
+  return entries;
 }
 
 export function filterCommandPaletteItems(params: {
   query: string;
   mediaLibrary: MediaMetadata[];
+  collections?: MediaCollection[];
   tabs?: CommandPaletteTabEntry[];
   actions?: CommandPaletteActionEntry[];
   maxActions?: number;
   maxTabs?: number;
+  maxCollections?: number;
+  maxTracks?: number;
   maxMedia?: number;
 }): FilteredCommandPaletteResults {
   const {
     query,
     mediaLibrary,
+    collections = [],
     tabs = COMMAND_PALETTE_TABS,
     actions = COMMAND_PALETTE_ACTIONS,
     maxActions = 5,
     maxTabs = 6,
+    maxCollections = 4,
+    maxTracks = 6,
     maxMedia = 8,
   } = params;
 
   const trimmed = query.trim();
+  const trackEntries = extractCommandPaletteTracks(mediaLibrary);
 
   if (!trimmed) {
     return {
       actions: actions.slice(0, maxActions),
       tabs: tabs.slice(0, maxTabs),
+      collections: collections.slice(0, maxCollections),
+      tracks: trackEntries.slice(0, maxTracks),
       media: mediaLibrary.slice(0, maxMedia),
     };
   }
@@ -284,6 +318,34 @@ export function filterCommandPaletteItems(params: {
     .slice(0, maxTabs)
     .map((entry) => entry.item);
 
+  const scoredCollections = collections
+    .map((col) => {
+      const nameScore = scoreFuzzyMatch(trimmed, col.name || '');
+      const descScore = scoreFuzzyMatch(trimmed, `${col.description || ''} ${col.folderPath || ''}`) * 0.7;
+      return { item: col, score: Math.max(nameScore, descScore) };
+    })
+    .filter((entry) => entry.score > 0)
+    .sort((a, b) => b.score - a.score || b.item.itemIds.length - a.item.itemIds.length)
+    .slice(0, maxCollections)
+    .map((entry) => entry.item);
+
+  const scoredTracks = trackEntries
+    .map((entry) => {
+      const titleScore = scoreFuzzyMatch(trimmed, entry.track.title);
+      const albumArtist = [
+        entry.track.artist || '',
+        entry.album.title || '',
+        ...(entry.album.artists || []),
+        entry.album.year ? String(entry.album.year) : '',
+      ].join(' ');
+      const contextScore = scoreFuzzyMatch(trimmed, albumArtist) * 0.75;
+      return { entry, score: Math.max(titleScore, contextScore) };
+    })
+    .filter((x) => x.score > 0)
+    .sort((a, b) => b.score - a.score || a.entry.track.trackNumber - b.entry.track.trackNumber)
+    .slice(0, maxTracks)
+    .map((x) => x.entry);
+
   const scoredMedia = mediaLibrary
     .map((media) => {
       const titleScore = scoreFuzzyMatch(trimmed, media.title || '');
@@ -303,6 +365,8 @@ export function filterCommandPaletteItems(params: {
   return {
     actions: scoredActions,
     tabs: scoredTabs,
+    collections: scoredCollections,
+    tracks: scoredTracks,
     media: scoredMedia,
   };
 }

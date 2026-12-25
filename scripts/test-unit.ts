@@ -87,10 +87,47 @@ import {
   subscribeOfflineStatus,
 } from '../src/utils/offlineStatusStore';
 import {
+  extractCommandPaletteTracks,
   filterCommandPaletteItems,
   scoreFuzzyMatch,
 } from '../src/utils/commandPaletteSearch';
 import { auditMediaLibrary } from '../src/utils/libraryAudit';
+import {
+  applyBatchEnrichResults,
+  buildBatchEnrichRequestItems,
+  cleanStaleBlobUrlsFromItem,
+  cleanStaleBlobUrlsFromLibrary,
+  mergeDuplicateMediaEntries,
+} from '../src/utils/libraryMergeCleanup';
+import {
+  BUILTIN_EQ_PRESETS,
+  clampEqSettings,
+  DEFAULT_EQ_SETTINGS,
+  deleteCustomEqPreset,
+  hasActiveCustomEq,
+  loadCustomEqPresets,
+  loadSavedEqSettings,
+  saveCustomEqPreset,
+  saveEqSettings,
+} from '../src/utils/playerAudioPreferences';
+import {
+  buildTrackQueueOrder,
+  cycleRepeatMode,
+  getNextQueuePosition,
+  getPreviousQueuePosition,
+  loadMusicQueuePrefs,
+  pickRandomTrackIndex,
+  saveMusicQueuePrefs,
+  sortAlbumTracks,
+} from '../src/utils/musicQueueHelpers';
+import {
+  applySubtitleOffsetToTrack,
+  clampSubtitleOffsetMs,
+  formatSubtitleOffsetSeconds,
+  MAX_SUBTITLE_OFFSET_MS,
+  MIN_SUBTITLE_OFFSET_MS,
+  type CueWithOriginals,
+} from '../src/utils/subtitleSyncHelpers';
 import type { MediaCollection, MediaMetadata, SambaConfig, SambaShareNode } from '../src/types';
 
 let passed = 0;
@@ -1953,6 +1990,412 @@ async function main() {
     assert.equal(report.flaggedItems[0].media.id, 'dup-a');
     assert.equal(report.flaggedItems[0].completenessScore, 20);
     assert.equal(report.completenessPercent, 73);
+  });
+
+  await test('libraryMergeCleanup strips stale blob URLs across items, tracks, and episodes', () => {
+    const dirtyMovie: MediaMetadata = {
+      id: 'blob-mov',
+      title: 'Blob Movie',
+      type: 'movie',
+      year: 2022,
+      overview: 'Has stale blob urls',
+      genres: ['Drama'],
+      rating: 7.4,
+      posterUrl: 'blob:http://localhost:3000/poster-uuid',
+      fanartUrl: 'blob:http://localhost:3000/fanart-uuid',
+      localBlobUrl: 'blob:http://localhost:3000/video-uuid',
+      playbackUrl: 'blob:http://localhost:3000/stream-uuid',
+      path: 'Movies/Blob Movie (2022)/Blob.mkv',
+    };
+    const movieClean = cleanStaleBlobUrlsFromItem(dirtyMovie);
+    assert.equal(movieClean.changed, true);
+    assert.equal(movieClean.strippedCount, 4);
+    assert.equal(movieClean.cleaned.localBlobUrl, undefined);
+    assert.equal(movieClean.cleaned.playbackUrl, 'Movies/Blob Movie (2022)/Blob.mkv');
+    assert.equal(movieClean.cleaned.posterUrl, '');
+    assert.equal(movieClean.cleaned.fanartUrl, '');
+
+    const dirtySeriesAndAlbum: MediaMetadata[] = [
+      {
+        id: 'blob-ser',
+        title: 'Blob Show',
+        type: 'series',
+        year: 2023,
+        overview: 'Nested episode blob',
+        genres: ['Sci-Fi'],
+        rating: 8.0,
+        posterUrl: 'https://cdn.example.com/show.jpg',
+        fanartUrl: '',
+        seasons: [
+          {
+            seasonNumber: 1,
+            episodes: [
+              {
+                episodeNumber: 1,
+                seasonNumber: 1,
+                title: 'Pilot',
+                overview: 'First episode',
+                filePath: 'TV/Blob Show/S01E01.mkv',
+                playbackUrl: 'blob:http://localhost:3000/ep1',
+              },
+              {
+                episodeNumber: 2,
+                seasonNumber: 1,
+                title: 'Second',
+                overview: 'Clean episode',
+                playbackUrl: 'TV/Blob Show/S01E02.mkv',
+              },
+            ],
+          },
+        ],
+      },
+      {
+        id: 'blob-alb',
+        title: 'Blob Album',
+        type: 'album',
+        year: 2021,
+        overview: 'Nested track blob',
+        genres: ['Electronic'],
+        rating: 8.5,
+        posterUrl: 'https://cdn.example.com/alb.jpg',
+        fanartUrl: '',
+        tracks: [
+          { trackNumber: 1, title: 'Opening', playbackUrl: 'blob:http://localhost:3000/t1' },
+          { trackNumber: 2, title: 'Clean Track', playbackUrl: 'Music/Album/02.flac' },
+        ],
+      },
+      {
+        id: 'clean-item',
+        title: 'Already Clean',
+        type: 'movie',
+        year: 2020,
+        overview: 'Nothing to strip',
+        genres: ['Action'],
+        rating: 7.0,
+        posterUrl: 'https://cdn.example.com/clean.jpg',
+        fanartUrl: '',
+      },
+    ];
+
+    const libClean = cleanStaleBlobUrlsFromLibrary(dirtySeriesAndAlbum);
+    assert.equal(libClean.updatedItems.length, 2);
+    assert.equal(libClean.totalStripped, 2);
+    assert.equal(libClean.updatedItems[0].seasons?.[0].episodes?.[0].playbackUrl, 'TV/Blob Show/S01E01.mkv');
+    assert.equal(libClean.updatedItems[1].tracks?.[0].playbackUrl, undefined);
+    assert.equal(libClean.updatedItems[1].tracks?.[1].playbackUrl, 'Music/Album/02.flac');
+  });
+
+  await test('mergeDuplicateMediaEntries keeps richest metadata, merges versions, and cleans blobs', () => {
+    const weakPrimary: MediaMetadata = {
+      id: 'dup-1',
+      title: 'Blade Runner',
+      type: 'movie',
+      year: 1982,
+      overview: 'Short',
+      genres: ['Sci-Fi'],
+      rating: 7.9,
+      posterUrl: 'data:image/svg+xml;utf8,<svg/>',
+      fanartUrl: '',
+      playbackUrl: 'blob:http://localhost:3000/old-blob',
+      path: 'Movies/Blade Runner (1982)/BR_Theatrical.mkv',
+      matchedFilename: 'BR_Theatrical.mkv',
+    };
+    const richerDuplicate: MediaMetadata = {
+      id: 'dup-2',
+      title: 'Blade Runner',
+      type: 'movie',
+      year: 1982,
+      overview: 'A blade runner must pursue and terminate four replicants who stole a ship in space.',
+      genres: ['Sci-Fi', 'Noir'],
+      rating: 8.1,
+      votes: 820000,
+      posterUrl: 'https://image.tmdb.org/t/p/w500/br.jpg',
+      fanartUrl: 'https://image.tmdb.org/t/p/original/br-bg.jpg',
+      directors: ['Ridley Scott'],
+      cast: [{ name: 'Harrison Ford', role: 'Rick Deckard' }],
+      path: 'Movies/Blade Runner (1982)/BR_FinalCut.mkv',
+      matchedFilename: 'BR_FinalCut.mkv',
+    };
+
+    const { merged, redundantIds } = mergeDuplicateMediaEntries([weakPrimary, richerDuplicate], 'dup-1');
+    assert.equal(merged.id, 'dup-1');
+    assert.deepEqual(redundantIds, ['dup-2']);
+    assert.equal(merged.posterUrl, 'https://image.tmdb.org/t/p/w500/br.jpg');
+    assert.equal(merged.fanartUrl, 'https://image.tmdb.org/t/p/original/br-bg.jpg');
+    assert.ok(merged.overview.includes('four replicants'));
+    assert.deepEqual(merged.genres, ['Sci-Fi', 'Noir']);
+    assert.equal(merged.rating, 8.1);
+    assert.equal(merged.votes, 820000);
+    assert.deepEqual(merged.directors, ['Ridley Scott']);
+    assert.equal(merged.playbackUrl, 'Movies/Blade Runner (1982)/BR_Theatrical.mkv');
+    assert.equal(merged.isMultiVersion, true);
+    assert.equal(merged.versions?.length, 2);
+  });
+
+  await test('buildBatchEnrichRequestItems and applyBatchEnrichResults enrich only missing fields safely', () => {
+    const library: MediaMetadata[] = [
+      {
+        id: 'complete-1',
+        title: 'Complete Film',
+        type: 'movie',
+        year: 2020,
+        overview: 'A complete description that exceeds fifteen characters.',
+        genres: ['Drama'],
+        rating: 8.0,
+        posterUrl: 'https://image.tmdb.org/t/p/w500/complete.jpg',
+        fanartUrl: 'https://image.tmdb.org/t/p/original/complete-bg.jpg',
+      },
+      {
+        id: 'missing-1',
+        title: 'Incomplete Film',
+        type: 'movie',
+        year: 2021,
+        overview: 'Too short',
+        genres: [],
+        rating: 0,
+        posterUrl: '',
+        fanartUrl: '',
+      },
+    ];
+
+    const reqItems = buildBatchEnrichRequestItems(library);
+    assert.equal(reqItems.length, 1);
+    assert.equal(reqItems[0].id, 'missing-1');
+    assert.equal(reqItems[0].hasPoster, false);
+    assert.equal(reqItems[0].hasSynopsis, false);
+    assert.equal(reqItems[0].forcePosterRepair, true);
+
+    const applied = applyBatchEnrichResults(library, [
+      {
+        id: 'complete-1',
+        overview: 'Should NOT overwrite existing good overview',
+        posterUrl: 'https://image.tmdb.org/t/p/w500/override.jpg',
+      },
+      {
+        id: 'missing-1',
+        overview: 'Enriched synopsis that is sufficiently descriptive.',
+        posterUrl: 'https://image.tmdb.org/t/p/w500/enriched.jpg',
+        fanartUrl: 'https://image.tmdb.org/t/p/original/enriched-bg.jpg',
+        genres: ['Mystery', 'Thriller'],
+        rating: 7.7,
+      },
+    ]);
+
+    assert.equal(applied.enrichedCount, 1);
+    assert.equal(applied.updatedItems.length, 1);
+    assert.equal(applied.updatedItems[0].id, 'missing-1');
+    assert.equal(applied.updatedItems[0].posterUrl, 'https://image.tmdb.org/t/p/w500/enriched.jpg');
+    assert.deepEqual(applied.updatedItems[0].genres, ['Mystery', 'Thriller']);
+    assert.equal(applied.updatedItems[0].rating, 7.7);
+  });
+
+  await test('commandPaletteSearch matches collections and nested album tracks', () => {
+    const album: MediaMetadata = {
+      id: 'alb-cp',
+      title: 'Discovery',
+      type: 'album',
+      year: 2001,
+      overview: 'French house classic',
+      genres: ['Electronic'],
+      rating: 9.0,
+      artists: ['Daft Punk'],
+      posterUrl: 'https://cdn.example.com/discovery.jpg',
+      fanartUrl: '',
+      tracks: [
+        { trackNumber: 1, title: 'One More Time', artist: 'Daft Punk' },
+        { trackNumber: 2, title: 'Aerodynamic', artist: 'Daft Punk' },
+      ],
+    };
+    const collections: MediaCollection[] = [
+      {
+        id: 'col-scifi',
+        name: 'Cyberpunk Classics',
+        description: 'Neon rain and dystopian futures',
+        folderPath: '/Movies/Cyberpunk',
+        itemIds: ['m-1', 'm-2'],
+        createdAt: '2026-01-01T00:00:00Z',
+        updatedAt: '2026-01-01T00:00:00Z',
+      },
+    ];
+
+    const extracted = extractCommandPaletteTracks([album]);
+    assert.equal(extracted.length, 2);
+    assert.equal(extracted[0].album.id, 'alb-cp');
+
+    const trackMatch = filterCommandPaletteItems({
+      query: 'Aerodynamic',
+      mediaLibrary: [album],
+      collections,
+    });
+    assert.equal(trackMatch.tracks.length, 1);
+    assert.equal(trackMatch.tracks[0].track.title, 'Aerodynamic');
+    assert.equal(trackMatch.tracks[0].album.id, 'alb-cp');
+
+    const collectionMatch = filterCommandPaletteItems({
+      query: 'Cyberpunk',
+      mediaLibrary: [album],
+      collections,
+    });
+    assert.equal(collectionMatch.collections.length, 1);
+    assert.equal(collectionMatch.collections[0].id, 'col-scifi');
+  });
+
+  await test('playerAudioPreferences clamps EQ settings and persists custom presets cleanly', () => {
+    const clamped = clampEqSettings({
+      bassGain: 42,
+      midGain: -99,
+      trebleGain: 3.6,
+      audioBoost: 9.5,
+      enabled: true,
+      activePreset: 'custom',
+      activeCustomPresetId: '  custom-warm  ',
+    });
+    assert.equal(clamped.bassGain, 15);
+    assert.equal(clamped.midGain, -15);
+    assert.equal(clamped.trebleGain, 4);
+    assert.equal(clamped.audioBoost, 3.0);
+    assert.equal(clamped.activeCustomPresetId, 'custom-warm');
+
+    assert.equal(hasActiveCustomEq(DEFAULT_EQ_SETTINGS), false);
+    assert.equal(hasActiveCustomEq({ ...DEFAULT_EQ_SETTINGS, ...BUILTIN_EQ_PRESETS.cinematic, enabled: true, activePreset: 'cinematic' }), true);
+    assert.equal(hasActiveCustomEq({ ...DEFAULT_EQ_SETTINGS, bassGain: 6, enabled: false }), false);
+
+    const store = new Map<string, string>();
+    const mockStorage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        store.set(k, String(v));
+      },
+      removeItem: (k: string) => {
+        store.delete(k);
+      },
+    };
+    const g = globalThis as { window?: unknown; localStorage?: unknown };
+    const prevWindow = g.window;
+    const prevLocalStorage = g.localStorage;
+    g.window = { localStorage: mockStorage };
+    g.localStorage = mockStorage;
+
+    try {
+      saveEqSettings({
+        bassGain: 5,
+        midGain: 2,
+        trebleGain: -1,
+        audioBoost: 1.4,
+        enabled: true,
+        activePreset: 'custom',
+        activeCustomPresetId: 'custom-late-night',
+      });
+      const loaded = loadSavedEqSettings();
+      assert.equal(loaded.bassGain, 5);
+      assert.equal(loaded.audioBoost, 1.4);
+      assert.equal(loaded.activePreset, 'custom');
+      assert.equal(loaded.activeCustomPresetId, 'custom-late-night');
+
+      const afterSave = saveCustomEqPreset('Late Night Bass', loaded);
+      assert.equal(afterSave.length, 1);
+      assert.equal(afterSave[0].id, 'custom-late-night-bass');
+      assert.equal(loadCustomEqPresets().length, 1);
+
+      const afterDelete = deleteCustomEqPreset('custom-late-night-bass');
+      assert.equal(afterDelete.length, 0);
+      assert.equal(loadCustomEqPresets().length, 0);
+    } finally {
+      if (prevWindow === undefined) delete g.window;
+      else g.window = prevWindow;
+      if (prevLocalStorage === undefined) delete g.localStorage;
+      else g.localStorage = prevLocalStorage;
+    }
+  });
+
+  await test('musicQueueHelpers sorts multi-disc tracks, shuffles with anchor, cycles repeat, and persists prefs', () => {
+    const sorted = sortAlbumTracks([
+      { trackNumber: 2, discNumber: 2, title: 'D2T2' },
+      { trackNumber: 10, discNumber: 1, title: 'D1T10' },
+      { trackNumber: 2, discNumber: 1, title: 'D1T2' },
+      { trackNumber: 1, discNumber: 2, title: 'D2T1' },
+    ]);
+    assert.deepEqual(
+      sorted.map((t) => t.title),
+      ['D1T2', 'D1T10', 'D2T1', 'D2T2']
+    );
+
+    assert.deepEqual(buildTrackQueueOrder(4, false, 2), [0, 1, 2, 3]);
+    const shuffled = buildTrackQueueOrder(5, true, 2, () => 0);
+    assert.equal(shuffled[0], 2);
+    assert.equal(shuffled.length, 5);
+    assert.deepEqual([...shuffled].sort((a, b) => a - b), [0, 1, 2, 3, 4]);
+
+    assert.equal(pickRandomTrackIndex(5, () => 0.4), 2);
+    assert.equal(cycleRepeatMode('off'), 'all');
+    assert.equal(cycleRepeatMode('all'), 'one');
+    assert.equal(cycleRepeatMode('one'), 'off');
+
+    assert.equal(getNextQueuePosition(3, 4, 'off'), null);
+    assert.equal(getNextQueuePosition(3, 4, 'all'), 0);
+    assert.equal(getNextQueuePosition(1, 4, 'off'), 2);
+    assert.equal(getPreviousQueuePosition(0, 4, 'off'), null);
+    assert.equal(getPreviousQueuePosition(0, 4, 'all'), 3);
+    assert.equal(getPreviousQueuePosition(2, 4, 'off'), 1);
+
+    const store = new Map<string, string>();
+    const mockStorage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        store.set(k, String(v));
+      },
+      removeItem: (k: string) => {
+        store.delete(k);
+      },
+    };
+    const g = globalThis as { window?: unknown; localStorage?: unknown };
+    const prevWindow = g.window;
+    const prevLocalStorage = g.localStorage;
+    g.window = { localStorage: mockStorage };
+    g.localStorage = mockStorage;
+    try {
+      saveMusicQueuePrefs({ shuffle: true, repeatMode: 'all' });
+      assert.deepEqual(loadMusicQueuePrefs(), { shuffle: true, repeatMode: 'all' });
+    } finally {
+      if (prevWindow === undefined) delete g.window;
+      else g.window = prevWindow;
+      if (prevLocalStorage === undefined) delete g.localStorage;
+      else g.localStorage = prevLocalStorage;
+    }
+  });
+
+  await test('subtitleSyncHelpers clamps offset, formats labels, and shifts cues including startTime=0', () => {
+    assert.equal(clampSubtitleOffsetMs(25000), MAX_SUBTITLE_OFFSET_MS);
+    assert.equal(clampSubtitleOffsetMs(-25000), MIN_SUBTITLE_OFFSET_MS);
+    assert.equal(clampSubtitleOffsetMs(Number.NaN), 0);
+
+    assert.equal(formatSubtitleOffsetSeconds(0), '0.00s');
+    assert.equal(formatSubtitleOffsetSeconds(500), '+0.50s');
+    assert.equal(formatSubtitleOffsetSeconds(-1250), '-1.25s');
+
+    const cues: CueWithOriginals[] = [
+      { startTime: 0, endTime: 2.5 },
+      { startTime: 10.0, endTime: 13.0 },
+    ];
+    const mockTrack = { cues };
+
+    applySubtitleOffsetToTrack(mockTrack, 1500);
+    assert.equal(cues[0].originalStartTime, 0);
+    assert.equal(cues[0].startTime, 1.5);
+    assert.equal(cues[0].endTime, 4.0);
+    assert.equal(cues[1].startTime, 11.5);
+
+    applySubtitleOffsetToTrack(mockTrack, -2000);
+    assert.equal(cues[0].originalStartTime, 0);
+    assert.equal(cues[0].startTime, 0);
+    assert.equal(cues[0].endTime, 0.5);
+    assert.equal(cues[1].startTime, 8.0);
+    assert.equal(cues[1].endTime, 11.0);
+
+    applySubtitleOffsetToTrack(mockTrack, 0);
+    assert.equal(cues[0].startTime, 0);
+    assert.equal(cues[0].endTime, 2.5);
+    assert.equal(cues[1].startTime, 10.0);
   });
 
   console.log(`\nUnit tests summary: ${passed} passed, ${failed} failed\n`);

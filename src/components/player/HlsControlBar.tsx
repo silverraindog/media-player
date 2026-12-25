@@ -13,8 +13,10 @@ import {
   Sparkles,
   Activity,
   PictureInPicture2,
+  Captions,
 } from 'lucide-react';
 import type { StreamProbeData } from '../HLSPlayer';
+import { formatSubtitleOffsetSeconds } from '../../utils/subtitleSyncHelpers';
 
 export interface HlsControlBarProps {
   showControls: boolean;
@@ -38,6 +40,9 @@ export interface HlsControlBarProps {
   onToggleFullscreen: () => void;
   onToggleEqualizer?: () => void;
   showEqualizer?: boolean;
+  onToggleSubtitleSync?: () => void;
+  showSubtitleSync?: boolean;
+  subtitleOffset?: number;
   onOpenChapters?: () => void;
   onOpenHdrInspector?: () => void;
   onToggleTranscodeQueue?: () => void;
@@ -69,6 +74,9 @@ export const HlsControlBar: React.FC<HlsControlBarProps> = ({
   onToggleFullscreen,
   onToggleEqualizer,
   showEqualizer,
+  onToggleSubtitleSync,
+  showSubtitleSync,
+  subtitleOffset = 0,
   onOpenChapters,
   onOpenHdrInspector,
   onToggleTranscodeQueue,
@@ -221,6 +229,28 @@ export const HlsControlBar: React.FC<HlsControlBarProps> = ({
               title="Chapters & Bookmarks"
             >
               <Bookmark className="w-4 h-4" />
+            </motion.button>
+          )}
+
+          {!isAudio && onToggleSubtitleSync && (
+            <motion.button
+              type="button"
+              whileHover={prefersReducedMotion ? undefined : { scale: 1.06 }}
+              whileTap={prefersReducedMotion ? undefined : { scale: 0.94 }}
+              onClick={onToggleSubtitleSync}
+              className={`inline-flex items-center gap-1 px-1.5 py-1.5 rounded-lg transition-colors cursor-pointer ${
+                showSubtitleSync || subtitleOffset !== 0
+                  ? 'bg-indigo-600/80 text-white shadow-md shadow-indigo-500/30'
+                  : 'text-slate-400 hover:text-white hover:bg-slate-800/70'
+              }`}
+              title="Subtitles & Timing Sync Slider"
+            >
+              <Captions className="w-4 h-4" />
+              {subtitleOffset !== 0 && (
+                <span className="text-[10px] font-mono tabular-nums leading-none">
+                  {formatSubtitleOffsetSeconds(subtitleOffset)}
+                </span>
+              )}
             </motion.button>
           )}
 

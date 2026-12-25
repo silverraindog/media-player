@@ -22,75 +22,20 @@ import { DirectStreamPlayerStage } from './player/DirectStreamPlayerStage';
 import { resolveMediaStreamUrl, resolveNativeFallbackUrl } from './player/mediaStreamUrl';
 import { usePlayerDiagnostics } from './player/usePlayerDiagnostics';
 import { MediaPlayerShortcutsOverlay } from './player/MediaPlayerShortcutsOverlay';
+import { MediaPlayerQueueBar } from './player/MediaPlayerQueueBar';
 import { motion, useReducedMotion } from 'motion/react';
-import { SkipForward } from 'lucide-react';
+import { useMediaPlayerQueue } from './player/useMediaPlayerQueue';
 
 const MediaPlayerDiagnosticOverlay = lazy(() =>
   import('./player/MediaPlayerDiagnosticOverlay').then((m) => ({ default: m.MediaPlayerDiagnosticOverlay }))
 );
 
-export interface NetworkProbeStats {
-  timestamp: number;
-  testedUrl: string;
-  httpStatus: number | null;
-  statusText: string;
-  acceptRanges: string | null;
-  contentRange: string | null;
-  contentLength: string | null;
-  contentType: string | null;
-  accessControlAllowOrigin: string | null;
-  latencyMs: number | null;
-  isPartialContent: boolean;
-  hasAcceptRangesBytes: boolean;
-  hasValidContentRange: boolean;
-  corsHeadersExposed: boolean;
-  error?: string | null;
-  rawHeaders?: Record<string, string>;
-}
-
-export interface VideoSrcDiagnostic {
-  domSrc: string;
-  currentSrc: string;
-  resolvedProtocol: string;
-  isBlob: boolean;
-  isMalformedAsset: boolean;
-  isDoublePrefixed: boolean;
-  isExpressStream: boolean;
-  isHlsPlaylist: boolean;
-  healthStatus: 'healthy' | 'warning' | 'error';
-  diagnosisNotes: string[];
-  lastChecked: number;
-  videoErrorCode?: number | null;
-  videoErrorMessage?: string | null;
-  isSrcNotSupported?: boolean;
-  incorrectBlobUsage?: boolean;
-}
-
-export interface BufferHealthReport {
-  bufferedRanges: Array<{ start: number; end: number }>;
-  totalBufferedDuration: number;
-  bufferAheadSeconds: number;
-  playbackRate: number;
-  readyState: number;
-  readyStateLabel: string;
-  isStalled: boolean;
-  stallDurationSeconds: number;
-  stallDiagnosis: 'Healthy Streaming' | 'Buffer Starvation (Network Latency)' | 'Decoder / Render Latency (Codec/GPU)' | 'Idle / Paused';
-  autoReloadCount: number;
-  lastAutoReloadNotice: string | null;
-  lastAutoReloadTime: number | null;
-}
-
-export const formatPlaybackTime = (seconds: number): string => {
-  if (!seconds || isNaN(seconds)) return '00:00';
-  const hrs = Math.floor(seconds / 3600);
-  const mins = Math.floor((seconds % 3600) / 60);
-  const secs = Math.floor(seconds % 60);
-  if (hrs > 0) {
-    return `${hrs}:${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
-  }
-  return `${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
-};
+export type {
+  NetworkProbeStats,
+  VideoSrcDiagnostic,
+  BufferHealthReport,
+} from './player/playerDiagnosticTypes';
+export { formatPlaybackTime } from './player/playerDiagnosticTypes';
 
 export interface MediaPlayerModalProps {
   isOpen: boolean;
@@ -143,7 +88,6 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
   const [showChaptersModal, setShowChaptersModal] = useState(false);
   const [showTranscodeQueue, setShowTranscodeQueue] = useState(false);
   const [showShortcuts, setShowShortcuts] = useState(false);
-  const [autoAdvance, setAutoAdvance] = useState(media.type === 'series' || media.type === 'album');
   const [directCurrentTime, setDirectCurrentTime] = useState(0);
   const prefersReducedMotion = useReducedMotion();
   const isPipSupported =
@@ -259,94 +203,34 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
     setCurrentTrack(initialTrack);
   }, [initialTrack]);
 
-  type NextUpTarget =
-    | { kind: 'episode'; episode: EpisodeMetadata; label: string }
-    | { kind: 'track'; track: TrackMetadata; label: string }
-    | { kind: 'media'; mediaItem: MediaMetadata; label: string };
-
-  const nextUpTarget: NextUpTarget | null = useMemo(() => {
-    if (media.type === 'series' && Array.isArray(media.seasons) && media.seasons.length > 0) {
-      const sortedSeasons = [...media.seasons].sort((a, b) => a.seasonNumber - b.seasonNumber);
-      const allEpisodes: EpisodeMetadata[] = [];
-      for (const s of sortedSeasons) {
-        if (Array.isArray(s.episodes)) {
-          const sortedEps = [...s.episodes].sort((a, b) => a.episodeNumber - b.episodeNumber);
-          allEpisodes.push(...sortedEps);
-        }
-      }
-      if (allEpisodes.length > 0) {
-        const curIdx = currentEpisode
-          ? allEpisodes.findIndex(
-              (ep) =>
-                ep.seasonNumber === currentEpisode.seasonNumber &&
-                ep.episodeNumber === currentEpisode.episodeNumber
-            )
-          : 0;
-        if (curIdx >= 0 && curIdx + 1 < allEpisodes.length) {
-          const nextEp = allEpisodes[curIdx + 1];
-          return {
-            kind: 'episode',
-            episode: nextEp,
-            label: `S${String(nextEp.seasonNumber).padStart(2, '0')}E${String(nextEp.episodeNumber).padStart(2, '0')}: ${nextEp.title}`,
-          };
-        }
-      }
-    }
-
-    if (media.type === 'album' && Array.isArray(media.tracks) && media.tracks.length > 0) {
-      const sortedTracks = [...media.tracks].sort(
-        (a, b) => (a.discNumber || 1) - (b.discNumber || 1) || a.trackNumber - b.trackNumber
-      );
-      const curIdx = currentTrack
-        ? sortedTracks.findIndex(
-            (t) => t.trackNumber === currentTrack.trackNumber && (t.discNumber || 1) === (currentTrack.discNumber || 1)
-          )
-        : 0;
-      if (curIdx >= 0 && curIdx + 1 < sortedTracks.length) {
-        const nextTrack = sortedTracks[curIdx + 1];
-        return {
-          kind: 'track',
-          track: nextTrack,
-          label: `Track ${nextTrack.trackNumber}: ${nextTrack.title}`,
-        };
-      }
-    }
-
-    if (onSelectMedia && mediaLibrary.length > 1) {
-      const curMediaIdx = mediaLibrary.findIndex((item) => item.id === media.id);
-      if (curMediaIdx >= 0 && curMediaIdx + 1 < mediaLibrary.length) {
-        const nextMedia = mediaLibrary[curMediaIdx + 1];
-        return {
-          kind: 'media',
-          mediaItem: nextMedia,
-          label: nextMedia.year ? `${nextMedia.title} (${nextMedia.year})` : nextMedia.title,
-        };
-      }
-    }
-
-    return null;
-  }, [media, currentEpisode, currentTrack, mediaLibrary, onSelectMedia]);
-
-  const handlePlayNext = useCallback(() => {
-    if (!nextUpTarget) return;
-    setPlaybackError(null);
-    if (nextUpTarget.kind === 'episode') {
-      setCurrentEpisode(nextUpTarget.episode);
-    } else if (nextUpTarget.kind === 'track') {
-      setCurrentTrack(nextUpTarget.track);
-    } else if (onSelectMedia) {
-      setCurrentEpisode(undefined);
-      setCurrentTrack(undefined);
-      onSelectMedia(nextUpTarget.mediaItem);
-    }
-  }, [nextUpTarget, onSelectMedia]);
-
-  const handlePlaybackEnded = useCallback(() => {
-    setIsPlaying(false);
-    if (autoAdvance && nextUpTarget) {
-      handlePlayNext();
-    }
-  }, [autoAdvance, nextUpTarget, handlePlayNext]);
+  const {
+    sortedAlbumTracks,
+    currentTrackQueuePos,
+    prevTarget,
+    nextUpTarget,
+    shuffleEnabled,
+    repeatMode,
+    autoAdvance,
+    handlePlayNext,
+    handlePlayPrevious,
+    handleToggleShuffle,
+    handleCycleRepeat,
+    handleToggleAutoAdvance,
+    handlePlaybackEnded,
+  } = useMediaPlayerQueue({
+    media,
+    mediaLibrary,
+    currentEpisode,
+    currentTrack,
+    setCurrentEpisode,
+    setCurrentTrack,
+    setPlaybackError,
+    setIsPlaying,
+    onSelectMedia,
+    audioRef,
+    videoRef,
+    playerContainerRef,
+  });
 
   useEffect(() => {
     if (!activeFilePath || /^(blob|data|https?):/i.test(activeFilePath)) {
@@ -484,6 +368,11 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
         handlePlayNext();
         return;
       }
+      if ((e.key === 'p' || e.key === 'P') && prevTarget) {
+        e.preventDefault();
+        handlePlayPrevious();
+        return;
+      }
       const el = media.type === 'album' ? audioRef.current : videoRef.current;
       if (!el) return;
       if (e.key === ' ' || e.key === 'k' || e.key === 'K') {
@@ -504,7 +393,17 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, isPlaying, media.type, onClose, showShortcuts, nextUpTarget, handlePlayNext]);
+  }, [
+    isOpen,
+    isPlaying,
+    media.type,
+    onClose,
+    showShortcuts,
+    nextUpTarget,
+    prevTarget,
+    handlePlayNext,
+    handlePlayPrevious,
+  ]);
 
   const copyToClipboard = (text: string, key: string) => {
     if (navigator?.clipboard?.writeText) {
@@ -760,42 +659,26 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
             isOpen={showShortcuts}
             onClose={() => setShowShortcuts(false)}
             hasNextUp={Boolean(nextUpTarget)}
+            hasPrevious={Boolean(prevTarget)}
           />
         </div>
 
-        {nextUpTarget && (
-          <div className="px-4 py-2 bg-slate-900/95 border-t border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <span className="text-[10px] font-mono uppercase tracking-wider text-indigo-400 font-semibold shrink-0">
-                Next Up
-              </span>
-              <span className="text-slate-200 font-medium truncate">{nextUpTarget.label}</span>
-            </div>
-            <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={() => setAutoAdvance((prev) => !prev)}
-                className={`px-2 py-1 rounded text-[11px] font-medium border transition-colors cursor-pointer ${
-                  autoAdvance
-                    ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
-                    : 'bg-slate-800 text-slate-400 border-slate-700 hover:text-slate-200'
-                }`}
-              >
-                Auto-Advance: {autoAdvance ? 'ON' : 'OFF'}
-              </button>
-              <button
-                type="button"
-                onClick={handlePlayNext}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-semibold transition-colors cursor-pointer"
-                title="Play next item (N)"
-              >
-                <SkipForward className="w-3.5 h-3.5" />
-                <span>Play Next</span>
-                <kbd className="px-1 py-0.2 bg-indigo-700/80 rounded text-[10px] font-mono">N</kbd>
-              </button>
-            </div>
-          </div>
-        )}
+        <MediaPlayerQueueBar
+          mediaType={media.type}
+          nextUpLabel={nextUpTarget?.label || null}
+          trackPosition={media.type === 'album' ? currentTrackQueuePos : undefined}
+          totalTracks={media.type === 'album' ? sortedAlbumTracks.length : undefined}
+          hasPrevious={Boolean(prevTarget)}
+          hasNext={Boolean(nextUpTarget)}
+          shuffleEnabled={shuffleEnabled}
+          repeatMode={repeatMode}
+          autoAdvance={autoAdvance}
+          onPlayPrevious={handlePlayPrevious}
+          onPlayNext={handlePlayNext}
+          onToggleShuffle={handleToggleShuffle}
+          onCycleRepeat={handleCycleRepeat}
+          onToggleAutoAdvance={handleToggleAutoAdvance}
+        />
 
         <MediaPlayerFooter
           sambaConfig={sambaConfig}

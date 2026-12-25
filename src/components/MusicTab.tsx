@@ -19,10 +19,16 @@ import {
   AlertCircle,
   RefreshCw,
   X,
+  Shuffle,
 } from 'lucide-react';
 import { MediaMetadata, TrackMetadata, SambaConfig, SmartPlaylist } from '../types';
 import { SmartPlaylistSidebar } from './SmartPlaylistSidebar';
 import { sanitizeSambaPath } from '../utils/pathSanitizer';
+import {
+  pickRandomTrackIndex,
+  saveMusicQueuePrefs,
+  sortAlbumTracks,
+} from '../utils/musicQueueHelpers';
 
 interface MusicTabProps {
   mediaLibrary: MediaMetadata[];
@@ -494,9 +500,29 @@ export const MusicTab: React.FC<MusicTabProps> = React.memo(({
                           >
                             {copiedId === album.id ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
                           </button>
+                          {tracks.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const ordered = sortAlbumTracks(tracks);
+                                saveMusicQueuePrefs({ shuffle: true });
+                                const startIdx = pickRandomTrackIndex(ordered.length);
+                                onPlayMedia(album, ordered[startIdx]);
+                              }}
+                              className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-emerald-300 hover:text-white border border-emerald-500/30 transition cursor-pointer"
+                              title="Shuffle album tracks"
+                            >
+                              <Shuffle className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                           <button
-                            onClick={() => onPlayMedia(album, tracks[0])}
-                            className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold flex items-center gap-1.5 transition cursor-pointer shadow-md shadow-emerald-600/30"
+                            type="button"
+                            onClick={() => {
+                              const ordered = sortAlbumTracks(tracks);
+                              saveMusicQueuePrefs({ shuffle: false });
+                              onPlayMedia(album, ordered[0] || tracks[0]);
+                            }}
+                            className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold flex items-center gap-1.5 transition cursor-pointer shadow-md shadow-emerald-600/30 whitespace-nowrap"
                           >
                             <Play className="w-3.5 h-3.5 fill-white" />
                             <span>Play</span>

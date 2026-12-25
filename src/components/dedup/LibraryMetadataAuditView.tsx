@@ -7,19 +7,27 @@ import {
   ImageOff,
   Link2Off,
   Search,
+  Sparkles,
   Trash2,
+  Wand2,
 } from 'lucide-react';
 import { MediaMetadata } from '../../types';
+import { LibraryAuditIssueCode, LibraryAuditReport } from '../../utils/libraryAudit';
 import {
-  LibraryAuditIssueCode,
-  LibraryAuditReport,
-} from '../../utils/libraryAudit';
+  applyBatchEnrichResults,
+  BatchEnrichResultItem,
+  buildBatchEnrichRequestItems,
+  cleanStaleBlobUrlsFromLibrary,
+} from '../../utils/libraryMergeCleanup';
 
 interface LibraryMetadataAuditViewProps {
+  mediaLibrary: MediaMetadata[];
   auditReport: LibraryAuditReport;
   onOpenDetails?: (media: MediaMetadata) => void;
   onOpenInNfoStudio?: (media: MediaMetadata) => void;
   onRemoveItem: (id: string) => void;
+  onUpsertMediaItems?: (items: MediaMetadata[]) => void;
+  showToast?: (msg: string) => void;
 }
 
 const ISSUE_LABELS: Record<LibraryAuditIssueCode, string> = {
@@ -32,13 +40,25 @@ const ISSUE_LABELS: Record<LibraryAuditIssueCode, string> = {
 };
 
 export const LibraryMetadataAuditView: React.FC<LibraryMetadataAuditViewProps> = ({
+  mediaLibrary,
   auditReport,
   onOpenDetails,
   onOpenInNfoStudio,
   onRemoveItem,
+  onUpsertMediaItems,
+  showToast,
 }) => {
   const [issueFilter, setIssueFilter] = useState<'all' | LibraryAuditIssueCode>('all');
   const [searchQuery, setSearchQuery] = useState('');
+  const [isEnriching, setIsEnriching] = useState(false);
+  const [enrichingItemId, setEnrichingItemId] = useState<string | null>(null);
+  const [isCleaningBlobs, setIsCleaningBlobs] = useState(false);
+  const [actionSummary, setActionSummary] = useState<string | null>(null);
+
+  const enrichableRequests = useMemo(
+    () => buildBatchEnrichRequestItems(mediaLibrary),
+    [mediaLibrary]
+  );
 
   const visibleEntries = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -52,8 +72,87 @@ export const LibraryMetadataAuditView: React.FC<LibraryMetadataAuditViewProps> =
     });
   }, [auditReport.flaggedItems, issueFilter, searchQuery]);
 
+  const runEnrichForTargets = async (targets: MediaMetadata[], singleId?: string) => {
+    const requestItems = buildBatchEnrichRequestItems(targets);
+    if (requestItems.length === 0) {
+      const msg = 'All selected items already have posters, synopses, and genres.';
+      setActionSummary(msg);
+      showToast?.(msg);
+      return;
+    }
+
+    if (singleId) {
+      setEnrichingItemId(singleId);
+    } else {
+      setIsEnriching(true);
+    }
+    setActionSummary(null);
+
+    try {
+      const allResults: BatchEnrichResultItem[] = [];
+      const chunkSize = 15;
+      for (let i = 0; i < requestItems.length; i += chunkSize) {
+        const chunk = requestItems.slice(i, i + chunkSize);
+        const res = await fetch('/api/metadata/batch-enrich', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ items: chunk }),
+        });
+        const data = (await res.json().catch(() => null)) as {
+          success?: boolean;
+          results?: BatchEnrichResultItem[];
+          error?: string;
+        } | null;
+        if (!res.ok || !data?.success) {
+          throw new Error(data?.error || `Metadata enrichment failed (HTTP ${res.status})`);
+        }
+        if (Array.isArray(data.results)) {
+          allResults.push(...data.results);
+        }
+      }
+
+      const { updatedItems, enrichedCount } = applyBatchEnrichResults(mediaLibrary, allResults);
+      if (updatedItems.length > 0 && onUpsertMediaItems) {
+        onUpsertMediaItems(updatedItems);
+      }
+
+      const msg =
+        enrichedCount > 0
+          ? `Enriched metadata for ${enrichedCount} library item${enrichedCount === 1 ? '' : 's'}.`
+          : 'No additional external artwork or plot matches were found for the remaining items.';
+      setActionSummary(msg);
+      showToast?.(msg);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Batch enrichment failed';
+      setActionSummary(msg);
+      showToast?.(msg);
+    } finally {
+      setIsEnriching(false);
+      setEnrichingItemId(null);
+    }
+  };
+
+  const handleCleanupStaleBlobs = async () => {
+    setIsCleaningBlobs(true);
+    setActionSummary(null);
+    try {
+      const { updatedItems, totalStripped } = cleanStaleBlobUrlsFromLibrary(mediaLibrary);
+      if (updatedItems.length > 0 && onUpsertMediaItems) {
+        onUpsertMediaItems(updatedItems);
+      }
+      const msg =
+        totalStripped > 0
+          ? `Cleaned ${totalStripped} stale blob URL(s) across ${updatedItems.length} item(s).`
+          : 'No stale blob URLs remain in the library.';
+      setActionSummary(msg);
+      showToast?.(msg);
+    } finally {
+      setIsCleaningBlobs(false);
+    }
+  };
+
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       {/* Audit Summary Cards */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 tabular-nums">
         <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
@@ -106,6 +205,46 @@ export const LibraryMetadataAuditView: React.FC<LibraryMetadataAuditViewProps> =
         </div>
       </div>
 
+      {/* Remediation Toolbar */}
+      <div className="bg-slate-900 border border-slate-800 rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="text-xs text-slate-300">
+          {actionSummary ? (
+            <span className="text-emerald-300 font-medium">{actionSummary}</span>
+          ) : (
+            <span>
+              Repair incomplete metadata or strip expired <code className="font-mono text-rose-300">blob:</code> links directly into SQLite.
+            </span>
+          )}
+        </div>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            id="audit-btn-batch-enrich"
+            disabled={isEnriching || enrichableRequests.length === 0 || !onUpsertMediaItems}
+            onClick={() => void runEnrichForTargets(mediaLibrary)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer tabular-nums transition-colors"
+          >
+            <Sparkles className={`w-3.5 h-3.5 ${isEnriching ? 'animate-spin' : ''}`} />
+            <span>
+              {isEnriching
+                ? 'Enriching Metadata...'
+                : `Batch Enrich Missing (${enrichableRequests.length})`}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            id="audit-btn-clean-blobs"
+            disabled={isCleaningBlobs || auditReport.staleBlobCount === 0 || !onUpsertMediaItems}
+            onClick={() => void handleCleanupStaleBlobs()}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-rose-600/90 hover:bg-rose-500 disabled:opacity-50 text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer tabular-nums transition-colors"
+          >
+            <Wand2 className={`w-3.5 h-3.5 ${isCleaningBlobs ? 'animate-pulse' : ''}`} />
+            <span>Clean Stale Blobs ({auditReport.staleBlobCount})</span>
+          </button>
+        </div>
+      </div>
+
       {/* Filter Bar */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 bg-slate-900 border border-slate-800 rounded-xl p-3">
         <div className="flex flex-wrap items-center gap-1.5 text-xs">
@@ -123,7 +262,7 @@ export const LibraryMetadataAuditView: React.FC<LibraryMetadataAuditViewProps> =
               key={chip.id}
               type="button"
               onClick={() => setIssueFilter(chip.id)}
-              className={`px-2.5 py-1 rounded-lg font-medium transition-colors tabular-nums cursor-pointer ${
+              className={`px-2.5 py-1 rounded-lg font-medium transition-colors tabular-nums whitespace-nowrap shrink-0 cursor-pointer ${
                 issueFilter === chip.id
                   ? 'bg-indigo-600 text-white'
                   : 'bg-slate-950 text-slate-400 hover:text-white border border-slate-800'
@@ -157,74 +296,94 @@ export const LibraryMetadataAuditView: React.FC<LibraryMetadataAuditViewProps> =
         </div>
       ) : (
         <div className="bg-slate-900 border border-slate-800 rounded-xl divide-y divide-slate-800/80 overflow-hidden">
-          {visibleEntries.map(({ media, issues, completenessScore }) => (
-            <div
-              key={media.id}
-              className="px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-800/30 transition-colors"
-            >
-              <div className="min-w-0 space-y-1">
-                <div className="flex items-center gap-2.5 flex-wrap">
-                  <span className="text-sm font-semibold text-white truncate">{media.title}</span>
-                  {media.year ? (
-                    <span className="text-xs font-mono tabular-nums text-slate-400">{media.year}</span>
-                  ) : null}
-                  <span className="text-[11px] font-mono tabular-nums text-slate-400">
-                    {completenessScore}% complete
-                  </span>
-                </div>
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {issues.map((code) => (
-                    <span
-                      key={code}
-                      className={`px-2 py-0.5 rounded text-[11px] font-medium border ${
-                        code === 'stale_blob_url' || code === 'missing_path'
-                          ? 'bg-rose-950/60 text-rose-300 border-rose-500/30'
-                          : 'bg-amber-950/50 text-amber-300 border-amber-500/30'
-                      }`}
-                    >
-                      {ISSUE_LABELS[code]}
-                    </span>
-                  ))}
-                </div>
-                {(media.folderPath || media.path || media.matchedFilename) && (
-                  <p className="text-[11px] font-mono text-slate-500 truncate">
-                    {media.path || media.folderPath || media.matchedFilename}
-                  </p>
-                )}
-              </div>
+          {visibleEntries.map(({ media, issues, completenessScore }) => {
+            const canEnrichRow =
+              issues.includes('missing_poster') ||
+              issues.includes('missing_overview') ||
+              issues.includes('missing_genres');
+            const isRowEnriching = enrichingItemId === media.id;
 
-              <div className="flex items-center gap-1.5 shrink-0">
-                {onOpenDetails && (
+            return (
+              <div
+                key={media.id}
+                className="px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-800/30 transition-colors"
+              >
+                <div className="min-w-0 space-y-1">
+                  <div className="flex items-center gap-2.5 flex-wrap">
+                    <span className="text-sm font-semibold text-white truncate">{media.title}</span>
+                    {media.year ? (
+                      <span className="text-xs font-mono tabular-nums text-slate-400">{media.year}</span>
+                    ) : null}
+                    <span className="text-[11px] font-mono tabular-nums text-slate-400">
+                      {completenessScore}% complete
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {issues.map((code) => (
+                      <span
+                        key={code}
+                        className={`px-2 py-0.5 rounded text-[11px] font-medium border ${
+                          code === 'stale_blob_url' || code === 'missing_path'
+                            ? 'bg-rose-950/60 text-rose-300 border-rose-500/30'
+                            : 'bg-amber-950/50 text-amber-300 border-amber-500/30'
+                        }`}
+                      >
+                        {ISSUE_LABELS[code]}
+                      </span>
+                    ))}
+                  </div>
+                  {(media.folderPath || media.path || media.matchedFilename) && (
+                    <p className="text-[11px] font-mono text-slate-500 truncate">
+                      {media.path || media.folderPath || media.matchedFilename}
+                    </p>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {canEnrichRow && onUpsertMediaItems && (
+                    <button
+                      type="button"
+                      disabled={isEnriching || isRowEnriching}
+                      onClick={() => void runEnrichForTargets([media], media.id)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600/80 hover:bg-emerald-600 disabled:opacity-50 text-white text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer"
+                      title="Fetch missing artwork & synopsis"
+                    >
+                      <Sparkles className={`w-3.5 h-3.5 ${isRowEnriching ? 'animate-spin' : ''}`} />
+                      <span>{isRowEnriching ? 'Enriching...' : 'Enrich'}</span>
+                    </button>
+                  )}
+                  {onOpenDetails && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenDetails(media)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <Eye className="w-3.5 h-3.5 text-indigo-400" />
+                      <span>Details</span>
+                    </button>
+                  )}
+                  {onOpenInNfoStudio && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenInNfoStudio(media)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-indigo-600/80 hover:bg-indigo-600 text-white text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <FileCode2 className="w-3.5 h-3.5" />
+                      <span>NFO Studio</span>
+                    </button>
+                  )}
                   <button
                     type="button"
-                    onClick={() => onOpenDetails(media)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium cursor-pointer"
+                    onClick={() => onRemoveItem(media.id)}
+                    className="p-1.5 rounded-lg bg-slate-800 hover:bg-rose-900/70 text-slate-400 hover:text-rose-200 cursor-pointer"
+                    title="Remove item from library"
                   >
-                    <Eye className="w-3.5 h-3.5 text-indigo-400" />
-                    <span>Details</span>
+                    <Trash2 className="w-3.5 h-3.5" />
                   </button>
-                )}
-                {onOpenInNfoStudio && (
-                  <button
-                    type="button"
-                    onClick={() => onOpenInNfoStudio(media)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-indigo-600/80 hover:bg-indigo-600 text-white text-xs font-medium cursor-pointer"
-                  >
-                    <FileCode2 className="w-3.5 h-3.5" />
-                    <span>NFO Studio</span>
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => onRemoveItem(media.id)}
-                  className="p-1.5 rounded-lg bg-slate-800 hover:bg-rose-900/70 text-slate-400 hover:text-rose-200 cursor-pointer"
-                  title="Remove item from library"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
+                </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
     </div>

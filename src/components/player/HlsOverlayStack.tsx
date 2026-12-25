@@ -5,6 +5,7 @@ import { WebAudioEqualizerPanel } from './WebAudioEqualizerPanel';
 import { ChapterMarkersModal } from './ChapterMarkersModal';
 import { HdrInspectorModal } from './HdrInspectorModal';
 import { TranscodeQueuePanel } from './TranscodeQueuePanel';
+import { HlsSubtitleSyncPanel } from './HlsSubtitleSyncPanel';
 
 interface HlsOverlayStackProps {
   mediaElement: HTMLVideoElement | null;
@@ -14,6 +15,12 @@ interface HlsOverlayStackProps {
   currentTime: number;
   showEqualizer: boolean;
   onCloseEqualizer: () => void;
+  showSubtitleSync: boolean;
+  onCloseSubtitleSync: () => void;
+  activeSubtitleTrack: number;
+  onChangeSubtitleTrack: (trackIdx: number) => void;
+  subtitleOffset: number;
+  onChangeSubtitleOffset: (nextOffsetMs: number) => void;
   showTranscodeQueue: boolean;
   onCloseTranscodeQueue: () => void;
   showChaptersModal: boolean;
@@ -31,6 +38,12 @@ export const HlsOverlayStack: React.FC<HlsOverlayStackProps> = ({
   currentTime,
   showEqualizer,
   onCloseEqualizer,
+  showSubtitleSync,
+  onCloseSubtitleSync,
+  activeSubtitleTrack,
+  onChangeSubtitleTrack,
+  subtitleOffset,
+  onChangeSubtitleOffset,
   showTranscodeQueue,
   onCloseTranscodeQueue,
   showChaptersModal,
@@ -44,6 +57,16 @@ export const HlsOverlayStack: React.FC<HlsOverlayStackProps> = ({
       mediaElement={mediaElement}
       isOpen={showEqualizer}
       onClose={onCloseEqualizer}
+    />
+
+    <HlsSubtitleSyncPanel
+      isOpen={showSubtitleSync}
+      onClose={onCloseSubtitleSync}
+      probeData={probeData}
+      activeSubtitleTrack={activeSubtitleTrack}
+      onChangeSubtitleTrack={onChangeSubtitleTrack}
+      subtitleOffset={subtitleOffset}
+      onChangeSubtitleOffset={onChangeSubtitleOffset}
     />
 
     <AnimatePresence>

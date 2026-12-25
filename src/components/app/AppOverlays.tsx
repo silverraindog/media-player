@@ -81,6 +81,7 @@ interface AppOverlaysProps {
   mediaExtensionConfig: MediaScanExtensionConfig;
   storageInfo: any;
   dispatchMediaLibrary: (action: any) => void;
+  customCollections: MediaCollection[];
   setCustomCollections: (cols: MediaCollection[]) => void;
   persistVaultSnapshot: () => Promise<void> | void;
   isCommandPaletteOpen: boolean;
@@ -135,6 +136,7 @@ export const AppOverlays: React.FC<AppOverlaysProps> = ({
   mediaExtensionConfig,
   storageInfo,
   dispatchMediaLibrary,
+  customCollections,
   setCustomCollections,
   persistVaultSnapshot,
   isCommandPaletteOpen,
@@ -386,8 +388,11 @@ export const AppOverlays: React.FC<AppOverlaysProps> = ({
             isOpen={isCommandPaletteOpen}
             onClose={() => setIsCommandPaletteOpen(false)}
             mediaLibrary={mediaLibrary}
+            customCollections={customCollections}
             onNavigateTab={setActiveTab}
             onPlayMedia={(m) => handlePlayMedia(m)}
+            onPlayTrack={(album, track) => handlePlayMedia(album, undefined, track)}
+            onOpenCollection={() => setActiveTab('collections')}
             onOpenDetails={(m) => setDetailModalMedia(m)}
             onOpenInNfoStudio={(m) => {
               setNfoTargetMedia(m);

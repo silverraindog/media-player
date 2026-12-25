@@ -245,9 +245,13 @@ export const AppTabRouter: React.FC<AppTabRouterProps> = (props) => {
           <Suspense fallback={TabLoadingFallback}>
             <DeduplicationManagerTab
               mediaLibrary={props.mediaLibrary}
+              customCollections={props.customCollections}
               onRemoveItem={props.handleRemoveSingleMediaItem}
+              onUpsertMediaItems={props.upsertMediaItems}
+              onUpdateCollection={props.handleUpdateCollection}
               onOpenDetails={props.handleOpenDetails}
               onOpenInNfoStudio={props.handleOpenInNfoStudio}
+              showToast={props.showToast}
             />
           </Suspense>
         </ErrorBoundary>

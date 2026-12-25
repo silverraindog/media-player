@@ -1,12 +1,36 @@
 import { permissionsManager } from '../permissionsManager';
+import type { MediaMetadata, MediaType } from '../../types';
+
 export { permissionsManager };
 export type { FullDiskAccessStatus, PermissionInstructions } from '../permissionsManager';
 
+interface TauriIpcCarrier {
+  __TAURI_IPC__?: unknown;
+}
+
+interface TauriMediaRow {
+  id: string;
+  media_type?: MediaType;
+  title: string;
+  original_title?: string;
+  synopsis?: string;
+  year?: number;
+  rating?: number;
+  poster_url?: string;
+  fanart_url?: string;
+  genres?: string;
+  recommended_folder?: string;
+}
+
+function getErrorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
 export const isTauriEnvironment = (): boolean => {
-  return typeof window !== 'undefined' && typeof (window as any).__TAURI_IPC__ === 'function';
+  return typeof window !== 'undefined' && typeof (window as unknown as TauriIpcCarrier).__TAURI_IPC__ === 'function';
 };
 
-export const saveState = async (state: any): Promise<void> => {
+export const saveState = async (state: unknown): Promise<void> => {
   if (isTauriEnvironment()) {
     try {
       const { invoke } = await import('@tauri-apps/api/tauri');
@@ -20,20 +44,20 @@ export const saveState = async (state: any): Promise<void> => {
   }
 };
 
-export const getState = async (): Promise<any> => {
+export const getState = async (): Promise<Record<string, unknown>> => {
   if (isTauriEnvironment()) {
     try {
       const { invoke } = await import('@tauri-apps/api/tauri');
       const state = await invoke<string>('vault_get_state');
-      return JSON.parse(state);
+      return JSON.parse(state) as Record<string, unknown>;
     } catch (e) {
       console.error('Tauri get_state error:', e);
       const saved = localStorage.getItem('sambavault_saved_state');
-      return saved ? JSON.parse(saved) : {};
+      return saved ? (JSON.parse(saved) as Record<string, unknown>) : {};
     }
   } else {
     const saved = localStorage.getItem('sambavault_saved_state');
-    return saved ? JSON.parse(saved) : {};
+    return saved ? (JSON.parse(saved) as Record<string, unknown>) : {};
   }
 };
 
@@ -50,9 +74,9 @@ export const openInSystemPlayer = async (filePath: string): Promise<{ success: b
       const { invoke } = await import('@tauri-apps/api/tauri');
       const res = await invoke<string>('open_in_system_player', { filePath: cleanPath });
       return { success: true, message: res || 'Launched system media player' };
-    } catch (e: any) {
+    } catch (e: unknown) {
       console.warn('open_in_system_player error:', e);
-      return { success: false, message: e?.message || String(e) };
+      return { success: false, message: getErrorMessage(e) };
     }
   }
   return { success: false, message: 'External player launch is available in desktop app mode' };
@@ -71,9 +95,9 @@ export const openInVlc = async (filePath: string): Promise<{ success: boolean; m
       const { invoke } = await import('@tauri-apps/api/tauri');
       const res = await invoke<string>('open_in_vlc', { filePath: cleanPath });
       return { success: true, message: res || 'Launched VLC' };
-    } catch (e: any) {
+    } catch (e: unknown) {
       console.warn('open_in_vlc error:', e);
-      return { success: false, message: e?.message || String(e) };
+      return { success: false, message: getErrorMessage(e) };
     }
   }
 
@@ -94,8 +118,8 @@ export const openInVlc = async (filePath: string): Promise<{ success: boolean; m
       return { success: true, message: 'Dispatched VLC URI protocol' };
     }
     return { success: false, message: `Open this URL in VLC: ${uri}` };
-  } catch (err: any) {
-    return { success: false, message: err?.message || 'Failed to dispatch VLC URI' };
+  } catch (err: unknown) {
+    return { success: false, message: err instanceof Error ? err.message : 'Failed to dispatch VLC URI' };
   }
 };
 
@@ -112,9 +136,9 @@ export const openInIina = async (filePath: string): Promise<{ success: boolean; 
       const { invoke } = await import('@tauri-apps/api/tauri');
       const res = await invoke<string>('open_in_iina', { filePath: cleanPath });
       return { success: true, message: res || 'Launched IINA' };
-    } catch (e: any) {
+    } catch (e: unknown) {
       console.warn('open_in_iina error:', e);
-      return { success: false, message: e?.message || String(e) };
+      return { success: false, message: getErrorMessage(e) };
     }
   }
 
@@ -130,21 +154,21 @@ export const openInIina = async (filePath: string): Promise<{ success: boolean; 
       return { success: true, message: 'Dispatched IINA URI protocol' };
     }
     return { success: false, message: `Open this URL in IINA: ${uri}` };
-  } catch (err: any) {
-    return { success: false, message: err?.message || 'Failed to dispatch IINA URI' };
+  } catch (err: unknown) {
+    return { success: false, message: err instanceof Error ? err.message : 'Failed to dispatch IINA URI' };
   }
 };
 
-export const getAllMediaFromTauriDb = async (): Promise<any[]> => {
+export const getAllMediaFromTauriDb = async (): Promise<MediaMetadata[]> => {
   if (!isTauriEnvironment()) return [];
   try {
     const { invoke } = await import('@tauri-apps/api/tauri');
-    const items = await invoke<any[]>('get_all_media');
+    const items = await invoke<TauriMediaRow[]>('get_all_media');
     if (!Array.isArray(items)) return [];
     return items.map((it) => {
       let genres: string[] = ['Media'];
       try {
-        if (it.genres) genres = JSON.parse(it.genres);
+        if (it.genres) genres = JSON.parse(it.genres) as string[];
       } catch (err) {
         console.warn('[coreBridge] Failed parsing media genres JSON:', err);
         if (it.genres) genres = [it.genres];
@@ -160,7 +184,8 @@ export const getAllMediaFromTauriDb = async (): Promise<any[]> => {
         posterUrl: it.poster_url || '',
         fanartUrl: it.fanart_url || it.poster_url || '',
         genres,
-        recommendedFolderStructure: it.recommended_folder || `${it.media_type === 'series' ? 'Series' : 'Films'}/${it.title}/`,
+        recommendedFolderStructure:
+          it.recommended_folder || `${it.media_type === 'series' ? 'Series' : 'Films'}/${it.title}/`,
         recommendedFilenames: [],
         source: 'sqlite-vault',
       };
@@ -171,15 +196,15 @@ export const getAllMediaFromTauriDb = async (): Promise<any[]> => {
   }
 };
 
-export const saveMediaToTauriDb = async (media: any): Promise<boolean> => {
+export const saveMediaToTauriDb = async (media: Partial<MediaMetadata>): Promise<boolean> => {
   if (!isTauriEnvironment()) return false;
   try {
     const { invoke } = await import('@tauri-apps/api/tauri');
     const dbItem = {
       id: media.id || `media-${Date.now()}`,
       media_type: media.type || 'series',
-      title: media.title,
-      original_title: media.originalTitle || media.title,
+      title: media.title || 'Untitled',
+      original_title: media.originalTitle || media.title || 'Untitled',
       synopsis: media.overview || media.synopsis || media.tagline || media.title || '',
       year: media.year || null,
       rating: media.rating || null,
@@ -258,7 +283,7 @@ export const openMacosSecurityPrivacy = async (): Promise<string> => {
       const { invoke } = await import('@tauri-apps/api/tauri');
       const res = await invoke<string>('open_macos_security_privacy');
       return res || 'Opened macOS Security & Privacy pane';
-    } catch (e: any) {
+    } catch (e: unknown) {
       console.warn('[TauriBridge] Native open_macos_security_privacy failed:', e);
       throw e;
     }

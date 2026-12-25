@@ -6,6 +6,7 @@ interface MediaPlayerShortcutsOverlayProps {
   isOpen: boolean;
   onClose: () => void;
   hasNextUp: boolean;
+  hasPrevious?: boolean;
 }
 
 interface ShortcutRow {
@@ -23,6 +24,7 @@ export const MediaPlayerShortcutsOverlay: React.FC<MediaPlayerShortcutsOverlayPr
   isOpen,
   onClose,
   hasNextUp,
+  hasPrevious = false,
 }) => {
   const prefersReducedMotion = useReducedMotion();
 
@@ -40,6 +42,7 @@ export const MediaPlayerShortcutsOverlay: React.FC<MediaPlayerShortcutsOverlayPr
   }, [isOpen, onClose]);
 
   const navigationShortcuts: ShortcutRow[] = [
+    ...(hasPrevious ? [{ keys: ['P'], label: 'Play previous episode or track in queue' }] : []),
     ...(hasNextUp ? [{ keys: ['N'], label: 'Play next episode, track, or item in queue' }] : []),
     { keys: ['?'], label: 'Toggle this keyboard shortcuts reference' },
     { keys: ['Esc'], label: 'Close shortcuts overlay or player' },

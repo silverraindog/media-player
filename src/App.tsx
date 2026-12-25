@@ -808,6 +808,7 @@ export default function App() {
         mediaExtensionConfig={mediaExtensionConfig}
         storageInfo={storageInfo}
         dispatchMediaLibrary={dispatchMediaLibrary}
+        customCollections={customCollections}
         setCustomCollections={setCustomCollections}
         persistVaultSnapshot={persistVaultSnapshot}
         isCommandPaletteOpen={isCommandPaletteOpen}

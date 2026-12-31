@@ -13,17 +13,13 @@ import {
   Filter,
   Calendar,
   PlayCircle,
-  BarChart2,
-  Sparkles,
   AlertCircle,
-  Database,
-  ArrowRight,
   Download,
   Upload,
   X,
   ArrowUpDown,
 } from 'lucide-react';
-import { WatchHistoryItem, WatchHistoryStats, MediaType } from '../types';
+import { WatchHistoryItem, WatchHistoryStats } from '../types';
 import { formatResumeTimestamp, shouldAutoResume } from '../utils/playbackResumeHelpers';
 import { WatchActivityTimelinePanel } from './WatchActivityTimelinePanel';
 

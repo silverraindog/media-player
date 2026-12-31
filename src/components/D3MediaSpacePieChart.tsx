@@ -1,6 +1,6 @@
 import React, { useRef, useState, useMemo, useEffect } from 'react';
 import * as d3 from 'd3';
-import { Film, Tv, Music, HardDrive, PieChart as PieChartIcon, Disc, Layers } from 'lucide-react';
+import { Film, Tv, Music, PieChart as PieChartIcon, Disc, Layers } from 'lucide-react';
 
 export interface MediaSpaceTypeItem {
   name: string;
@@ -402,7 +402,6 @@ export const D3MediaSpacePieChart: React.FC<D3MediaSpacePieChartProps> = ({
             const isHovered = hoveredSlice?.typeKey === item.typeKey;
             const isSelected = selectedType === item.typeKey;
             const storagePct = overallStorageGB > 0 ? Number(((item.totalGB / overallStorageGB) * 100).toFixed(1)) : 0;
-            const countPct = overallCount > 0 ? Number(((item.count / overallCount) * 100).toFixed(1)) : 0;
             const avgGB = item.count > 0 ? (item.totalGB / item.count).toFixed(1) : '0';
 
             return (

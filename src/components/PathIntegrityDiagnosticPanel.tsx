@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Search, AlertCircle, CheckCircle, FileText, Folder, Info } from 'lucide-react';
+import { Search, AlertCircle, FileText, Folder } from 'lucide-react';
 import { checkPathMetadata, PathMetadata } from '../utils/tauriBridge';
 
 export const PathIntegrityDiagnosticPanel: React.FC = () => {

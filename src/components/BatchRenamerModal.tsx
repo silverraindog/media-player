@@ -1,5 +1,5 @@
 import React, { useState, useMemo } from 'react';
-import { X, Sparkles, Check, FileText, ArrowRight, Sliders, RefreshCw, Layers } from 'lucide-react';
+import { X, Sparkles, Layers } from 'lucide-react';
 import { SambaShareNode } from '../types';
 
 interface BatchRenamerModalProps {
@@ -64,7 +64,7 @@ export const BatchRenamerModal: React.FC<BatchRenamerModalProps> = ({
   // Preview renamed files
   const previewRenames = useMemo(() => {
     const map: Record<string, { original: string; renamed: string }> = {};
-    allFiles.forEach(({ node, path }) => {
+    allFiles.forEach(({ node }) => {
       if (!selectedNodeIds[node.id]) return;
 
       const originalName = node.name;

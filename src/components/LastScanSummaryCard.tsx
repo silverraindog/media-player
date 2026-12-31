@@ -13,8 +13,6 @@ import {
   Zap,
   ShieldCheck,
   ShieldAlert,
-  FolderTree,
-  Terminal,
   FileCheck,
   Flame,
   ArrowRight,
@@ -43,7 +41,6 @@ export const LastScanSummaryCard: React.FC<LastScanSummaryCardProps> = ({
   const [showDiffPaths, setShowDiffPaths] = useState(false);
 
   const hasBottlenecks = summary.bottlenecks && summary.bottlenecks.length > 0;
-  const isOptimal = summary.status === 'optimal' || (!hasBottlenecks && summary.totalFilesScanned > 0);
   const isError = summary.status === 'error' || summary.totalFilesScanned === 0;
 
   // Formatting helpers

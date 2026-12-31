@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Terminal, Cpu, CheckCircle2, AlertTriangle, RefreshCw, HardDrive, ShieldCheck, ExternalLink } from 'lucide-react';
+import { Terminal, Cpu, CheckCircle2, AlertTriangle, RefreshCw, HardDrive, ExternalLink } from 'lucide-react';
 import { isTauriEnvironment, detectFFmpegPath } from '../utils/tauriBridge';
 
 interface FfmpegDiagnosticsState {

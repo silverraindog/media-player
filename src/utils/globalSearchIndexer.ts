@@ -1,4 +1,4 @@
-import { MediaMetadata, MediaType, SambaShareNode, SeasonMetadata } from '../types';
+import { MediaMetadata, MediaType, SambaShareNode } from '../types';
 import { buildLocalPosterDataUri, buildLocalFanartDataUri } from './artworkFallback';
 import { CURATED_MEDIA_DATABASE } from '../data/curatedMedia';
 import { resolveMediaWithFallback } from './clientMediaResolver';

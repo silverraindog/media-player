@@ -1,6 +1,5 @@
 import React, { useState } from 'react';
 import {
-  ShieldAlert,
   ShieldCheck,
   AlertTriangle,
   CheckCircle2,
@@ -9,13 +8,10 @@ import {
   Folder,
   FileText,
   Wand2,
-  ExternalLink,
-  Check,
   Compass,
-  ArrowRight,
 } from 'lucide-react';
 import { SambaShareNode, SambaConfig } from '../types';
-import { sanitizeSambaPath, checkPathDirtyState, cleanPathValue } from '../utils/pathSanitizer';
+import { checkPathDirtyState, cleanPathValue } from '../utils/pathSanitizer';
 import { logger } from '../utils/loggerService';
 
 interface PathIntegrityDiagnosticModalProps {

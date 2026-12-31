@@ -10,9 +10,7 @@ import {
   Bug,
   RefreshCw,
   Sparkles,
-  ShieldCheck,
   Code,
-  Layers,
   Flame,
 } from 'lucide-react';
 import { ScanDiscoveredPathRecord, clearScanDebugHistory } from '../utils/scanPathDebugger';
@@ -23,8 +21,6 @@ const PathDiagnosticsHubModal = lazy(() =>
 );
 import {
   ResponsiveContainer,
-  AreaChart,
-  Area,
   BarChart,
   Bar,
   XAxis,
@@ -139,19 +135,6 @@ export const PathInspectorView: React.FC<PathInspectorViewProps> = ({ records, o
 
     return filtered;
   }, [records, sourceFilter, anomalyOnly, searchQuery, sortField, sortOrder]);
-
-  const depthSpeedChartData = useMemo(() => {
-    return records.map((r, idx) => {
-      const depth = r.rawPath.split('/').filter(Boolean).length;
-      return {
-        sequence: idx + 1,
-        depth,
-        path: r.rawPath,
-        isStrangerThings: r.rawPath.toLowerCase().includes('stranger things'),
-        hasAnomaly: r.hasAnomaly,
-      };
-    });
-  }, [records]);
 
   const depthLatencyChartData = useMemo(() => {
     return records.map((r, idx) => {

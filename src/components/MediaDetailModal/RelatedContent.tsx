@@ -1,6 +1,6 @@
 import React from 'react';
 import { Layers, ChevronRight } from 'lucide-react';
-import { MediaMetadata, EpisodeMetadata, TrackMetadata } from '../../types';
+import { MediaMetadata } from '../../types';
 
 interface RelatedContentProps {
   media: MediaMetadata;

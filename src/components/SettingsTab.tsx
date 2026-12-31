@@ -24,7 +24,7 @@ import { syncScheduler } from '../utils/syncScheduler';
 import { PermissionDiagnostics } from './PermissionDiagnostics';
 import { PermissionHelpModal } from './PermissionHelpModal';
 import { logger } from '../utils/loggerService';
-import { permissionsManager, FullDiskAccessStatus } from '../utils/permissionsManager';
+import { permissionsManager } from '../utils/permissionsManager';
 import { sqliteBatchWriter } from '../services/sqliteBatchWriter';
 import { localDbFallback } from '../utils/localDatabaseFallback';
 import { FfmpegHardwareDiagnosticsCard } from './FfmpegHardwareDiagnosticsCard';
@@ -247,22 +247,13 @@ export const SettingsTab: React.FC<SettingsTabProps> = React.memo(({
   };
 
   // macOS Full Disk Access State
-  const [fdaStatus, setFdaStatus] = useState<FullDiskAccessStatus | null>(() => permissionsManager.getCachedStatus());
-  const [isCheckingFda, setIsCheckingFda] = useState(false);
-  const [isOpeningSettings, setIsOpeningSettings] = useState(false);
-  const [fdaActionMessage, setFdaActionMessage] = useState<string | null>(null);
   const [fdaToast, setFdaToast] = useState<{ type: 'success' | 'error' | 'warning' | 'info'; message: string } | null>(null);
-  const [isPollingFda, setIsPollingFda] = useState(false);
-  const [copiedSettingsPath, setCopiedSettingsPath] = useState(false);
   const [isHelpModalOpen, setIsHelpModalOpen] = useState(false);
 
   const fdaPollIntervalRef = React.useRef<ReturnType<typeof setInterval> | null>(null);
 
   useEffect(() => {
-    permissionsManager.checkFullDiskAccess().then(setFdaStatus);
-    const unsub = permissionsManager.subscribe(setFdaStatus);
     return () => {
-      unsub();
       if (fdaPollIntervalRef.current) {
         clearInterval(fdaPollIntervalRef.current);
         fdaPollIntervalRef.current = null;
@@ -271,9 +262,6 @@ export const SettingsTab: React.FC<SettingsTabProps> = React.memo(({
   }, []);
 
   const handleRequestFullDiskAccess = async () => {
-    setIsOpeningSettings(true);
-    setIsPollingFda(true);
-    setFdaActionMessage(null);
     setFdaToast({
       type: 'info',
       message: 'Requesting macOS Full Disk Access permission & registering app in System Settings...',
@@ -286,10 +274,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = React.memo(({
           type: 'error',
           message: `Permission request failed: ${res.message}`,
         });
-        setFdaActionMessage(res.message);
-        setIsPollingFda(false);
       } else {
-        setFdaActionMessage(res.message);
         setFdaToast({
           type: 'info',
           message: 'Opened macOS System Settings > Full Disk Access. Toggle switch to ON for SambaVault. Live verifying access...',
@@ -304,24 +289,20 @@ export const SettingsTab: React.FC<SettingsTabProps> = React.memo(({
           if (typeof document !== 'undefined' && document.hidden) return;
           pollCount++;
           const status = await permissionsManager.checkFullDiskAccess(true);
-          setFdaStatus(status);
           if (status.hasFullDiskAccess) {
             if (fdaPollIntervalRef.current) {
               clearInterval(fdaPollIntervalRef.current);
               fdaPollIntervalRef.current = null;
             }
-            setIsPollingFda(false);
             setFdaToast({
               type: 'success',
               message: '✓ Full Disk Access successfully allowed and verified!',
             });
-            setFdaActionMessage('✓ Full Disk Access successfully allowed and verified!');
           } else if (pollCount >= 15) {
             if (fdaPollIntervalRef.current) {
               clearInterval(fdaPollIntervalRef.current);
               fdaPollIntervalRef.current = null;
             }
-            setIsPollingFda(false);
             setFdaToast({
               type: 'warning',
               message: 'Permission is still pending. Ensure the toggle switch for SambaVault is set to ON in System Settings.',
@@ -335,53 +316,10 @@ export const SettingsTab: React.FC<SettingsTabProps> = React.memo(({
         type: 'error',
         message: errorMsg,
       });
-      setFdaActionMessage(errorMsg);
-      setIsPollingFda(false);
-    } finally {
-      setIsOpeningSettings(false);
     }
   };
 
   const handleOpenSecuritySettings = handleRequestFullDiskAccess;
-
-  const handleVerifyFdaPermission = async () => {
-    setIsCheckingFda(true);
-    setFdaActionMessage(null);
-    setFdaToast(null);
-    try {
-      const status = await permissionsManager.checkFullDiskAccess(true);
-      setFdaStatus(status);
-      if (status.hasFullDiskAccess) {
-        setFdaToast({
-          type: 'success',
-          message: '✓ Full Disk Access successfully verified!',
-        });
-        setFdaActionMessage('✓ Full Disk Access successfully verified!');
-      } else {
-        setFdaToast({
-          type: 'warning',
-          message: '⚠️ Full Disk Access is still pending. Ensure SambaVault is enabled in System Settings > Privacy & Security > Full Disk Access.',
-        });
-        setFdaActionMessage('⚠️ Full Disk Access is still pending. Ensure SambaVault is enabled in System Settings > Privacy & Security > Full Disk Access.');
-      }
-    } catch (e: unknown) {
-      const errorMsg = `Permission verification error: ${e instanceof Error ? e.message : String(e)}`;
-      setFdaToast({
-        type: 'error',
-        message: errorMsg,
-      });
-      setFdaActionMessage(errorMsg);
-    } finally {
-      setIsCheckingFda(false);
-      setTimeout(() => setFdaActionMessage(null), 6000);
-    }
-  };
-
-  const handleCopySettingsPath = (text: string) => {
-    navigator.clipboard.writeText(text);
-    setCopiedSettingsPath(true);
-    setTimeout(() => setCopiedSettingsPath(false), 2500);
-  };
 
   // Load mount mappings count
   useEffect(() => {

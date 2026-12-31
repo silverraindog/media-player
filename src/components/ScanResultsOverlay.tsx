@@ -5,14 +5,9 @@ import {
   AlertTriangle,
   AlertCircle,
   Database,
-  FileVideo,
-  ChevronDown,
-  ChevronRight,
   Sparkles,
-  Search,
-  ListFilter
+  Search
 } from 'lucide-react';
-import { SambaShareNode } from '../types';
 
 interface ScanResultsOverlayProps {
   isOpen: boolean;

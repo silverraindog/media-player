@@ -17,7 +17,6 @@ import {
   Check,
   X,
   Clock,
-  AlertCircle,
 } from 'lucide-react';
 import { SyncLog, DeepRefreshJobState } from '../types';
 const SyncHealthDashboard = lazy(() =>
@@ -49,13 +48,11 @@ export const ConsoleLogSection: React.FC<ConsoleLogSectionProps> = ({
   deepRefreshJobState = null,
   metadataMissingCount = 0,
   metadataMissingSeries = [],
-  onFlagSampleMissingSeries,
 }) => {
   const [filterType, setFilterType] = useState<string>('all');
   const [searchTerm, setSearchTerm] = useState<string>('');
   const [copied, setCopied] = useState(false);
   const [isRetrying, setIsRetrying] = useState(false);
-  const [showPipelineDetails, setShowPipelineDetails] = useState(true);
   const [isVerboseInspectorOpen, setIsVerboseInspectorOpen] = useState(false);
 
   const failedLogsIn24h = useMemo(() => {
@@ -394,7 +391,6 @@ export const ConsoleLogSection: React.FC<ConsoleLogSectionProps> = ({
           </div>
         ) : (
           filteredLogs.map((log) => {
-            const isSuccess = log.status === 'success';
             const isError = log.status === 'error';
             const isWarning = log.status === 'warning';
             const isMissing = log.status === 'metadata-missing';

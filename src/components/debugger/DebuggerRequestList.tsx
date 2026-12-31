@@ -1,5 +1,5 @@
 import React from 'react';
-import { Activity, AlertCircle, Film as FilmIcon } from 'lucide-react';
+import { Activity, AlertCircle } from 'lucide-react';
 import { ApiLogEntry } from '../../utils/apiDebuggerService';
 
 export interface DebuggerRequestListProps {

@@ -4,16 +4,12 @@ import {
   Copy,
   Trash2,
   Download,
-  Filter,
   Search,
   Check,
   AlertTriangle,
-  CheckCircle2,
   X,
   Code,
   ShieldCheck,
-  Shield,
-  RefreshCw,
 } from 'lucide-react';
 import { pathDebugLogger, PathDebugLogEntry } from '../utils/debugPathLogger';
 

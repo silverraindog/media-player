@@ -16,7 +16,7 @@ export interface ScanDiscoveredPathRecord {
 
 export function detectPathAnomalies(
   rawPath: string,
-  resolvedPath: string
+  _resolvedPath: string
 ): { hasAnomaly: boolean; reasons: string[] } {
   const reasons: string[] = [];
   const raw = rawPath || '';
@@ -164,7 +164,6 @@ export function recordScanBatchDiscovered(
 
   // Only inspect up to MAX_HISTORY_ENTRIES items so massive scans never stall the main thread or overflow unshift()
   const subset = items.length > MAX_HISTORY_ENTRIES ? items.slice(items.length - MAX_HISTORY_ENTRIES) : items;
-  const nowTs = Date.now();
   const now = new Date().toLocaleTimeString();
   const newRecords: ScanDiscoveredPathRecord[] = subset.map((item, idx) => {
     const { hasAnomaly, reasons } = detectPathAnomalies(item.rawPath, item.resolvedAbsolutePath);

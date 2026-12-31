@@ -1,8 +1,8 @@
 import React, { useRef, useEffect, useState, useMemo } from 'react';
 import * as d3 from 'd3';
-import { Layers, Film, Tv, Music, AlertTriangle, Maximize2, HardDrive } from 'lucide-react';
+import { Layers, AlertTriangle } from 'lucide-react';
 import { SambaShareNode } from '../types';
-import { calculateSambaStorageMetrics, formatStorageBytes, StorageEntityItem } from '../utils/sambaStorageCalculator';
+import { calculateSambaStorageMetrics, formatStorageBytes } from '../utils/sambaStorageCalculator';
 
 interface SambaTreemapProps {
   sambaTree: SambaShareNode[];

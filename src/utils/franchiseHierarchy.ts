@@ -1,6 +1,6 @@
 import { SambaShareNode, MediaMetadata, SeasonMetadata, EpisodeMetadata } from '../types';
 import { buildLocalPosterDataUri } from './artworkFallback';
-import { isSeasonDirectory, getFileExtension, isMediaFile } from './mediaExtractor';
+import { isSeasonDirectory, isMediaFile } from './mediaExtractor';
 import { CURATED_MEDIA_DATABASE } from '../data/curatedMedia';
 
 /**
@@ -158,7 +158,7 @@ export function normalizeFranchiseHierarchy(nodes: SambaShareNode[]): SambaShare
         // Check children to ensure none of them have fragmented extras
         const structuredSeriesNodes = rawChildren.map((seriesNode) => {
           if (seriesNode.type !== 'folder') return seriesNode;
-          return consolidateSeriesSeasonsAndExtras(seriesNode, franchiseFolder.path);
+          return consolidateSeriesSeasonsAndExtras(seriesNode);
         });
 
         normalizedFranchiseFolders.push({
@@ -200,7 +200,7 @@ export function normalizeFranchiseHierarchy(nodes: SambaShareNode[]): SambaShare
             /^\d+$/.test(child.name);
 
           if (!isPureSeason && !isExtras) {
-            directSeriesNodes.push(consolidateSeriesSeasonsAndExtras(child, franchiseFolder.path));
+            directSeriesNodes.push(consolidateSeriesSeasonsAndExtras(child));
             continue;
           }
 
@@ -388,7 +388,7 @@ export function normalizeFranchiseHierarchy(nodes: SambaShareNode[]): SambaShare
 /**
  * Consolidates season folders and nested extras under a single series folder node
  */
-function consolidateSeriesSeasonsAndExtras(seriesNode: SambaShareNode, parentPath: string): SambaShareNode {
+function consolidateSeriesSeasonsAndExtras(seriesNode: SambaShareNode): SambaShareNode {
   if (!seriesNode.children || seriesNode.children.length === 0) return seriesNode;
 
   const seasonsMap = new Map<string, SambaShareNode>();

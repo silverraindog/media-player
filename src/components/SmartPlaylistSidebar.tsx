@@ -1,14 +1,13 @@
-import React, { useState, useEffect } from 'react';
-import { 
-  Plus, 
-  Trash2, 
-  Download, 
-  Settings2, 
-  ChevronRight, 
+import React, { useState } from 'react';
+import {
+  Plus,
+  Trash2,
+  Download,
+  Settings2,
   Filter,
   Music4
 } from 'lucide-react';
-import { SmartPlaylist, MediaMetadata, SambaConfig } from '../types';
+import { SmartPlaylist } from '../types';
 
 interface SmartPlaylistSidebarProps {
   playlists: SmartPlaylist[];

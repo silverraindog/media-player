@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Film, FileVideo, Layers, Info, CheckCircle2, AlertCircle, Play, Pause, RefreshCw, Cpu, Activity } from 'lucide-react';
+import { FileVideo, Layers, CheckCircle2, AlertCircle, RefreshCw, Cpu } from 'lucide-react';
 
 interface MatroskaPlayerProps {
   streamUrl: string;
@@ -28,9 +28,7 @@ export const MatroskaPlayer: React.FC<MatroskaPlayerProps> = ({
 }) => {
   const [loadingMetadata, setLoadingMetadata] = useState(true);
   const [mkvMeta, setMkvMeta] = useState<MatroskaMetadataInfo | null>(null);
-  const [parseError, setParseError] = useState<string | null>(null);
   const [videoPlaybackError, setVideoPlaybackError] = useState<string | null>(null);
-  const [isPlayingDirect, setIsPlayingDirect] = useState(false);
   const [activeTab, setActiveTab] = useState<'player' | 'structure' | 'diagnostics'>('player');
 
   useEffect(() => {
@@ -41,7 +39,6 @@ export const MatroskaPlayer: React.FC<MatroskaPlayerProps> = ({
     let isMounted = true;
     async function fetchMatroskaHeaders() {
       setLoadingMetadata(true);
-      setParseError(null);
       try {
         // Fetch stream headers or request matroska inspection info from server API
         const res = await fetch(`/api/samba/matroska-inspect?path=${encodeURIComponent(streamUrl)}`);
@@ -67,9 +64,8 @@ export const MatroskaPlayer: React.FC<MatroskaPlayerProps> = ({
             });
           }
         }
-      } catch (err: any) {
+      } catch {
         if (isMounted) {
-          setParseError(err?.message || 'Failed to parse Matroska headers');
           setMkvMeta({
             docType: 'matroska',
             duration: 2400,

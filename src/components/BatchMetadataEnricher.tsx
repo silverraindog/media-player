@@ -1,11 +1,10 @@
-import React, { useState, useEffect } from 'react';
-import { 
-  Sparkles, 
-  RefreshCw, 
-  CheckCircle2, 
-  AlertCircle, 
-  Zap, 
-  Image as ImageIcon, 
+import React, { useState } from 'react';
+import {
+  RefreshCw,
+  CheckCircle2,
+  AlertCircle,
+  Zap,
+  Image as ImageIcon,
   FileText,
   Loader2,
   PlayCircle

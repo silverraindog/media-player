@@ -2,16 +2,9 @@ import React, { useState, useMemo, useEffect } from 'react';
 import { List } from 'react-window';
 import {
   FolderTree,
-  FileVideo,
-  FileAudio,
-  FileCode2,
-  Image,
   Search,
   HardDrive,
   CheckCircle2,
-  BookOpen,
-  Disc,
-  FileText,
   Filter,
   Zap,
   RotateCw,
@@ -26,21 +19,6 @@ interface DiscoveredFilesInspectorProps {
   onSyncTrigger?: () => void;
   onPopulateMediaLibrary?: () => void;
   isImporting?: boolean;
-}
-
-interface DiscoveredFileItem {
-  node: SambaShareNode;
-  category: string;
-  fullPath: string;
-  extension: string;
-  fileCat: string | null;
-}
-
-interface DiscoveredRowProps {
-  files: DiscoveredFileItem[];
-  onSelectNode?: (node: SambaShareNode) => void;
-  getFormatBadgeStyle: (cat: string | null) => string;
-  watchedMap: Record<string, boolean>;
 }
 
 const DiscoveredFileRow: any = ({ index, style, files, onSelectNode, getFormatBadgeStyle, watchedMap }: any) => {
@@ -196,27 +174,6 @@ export const DiscoveredFilesInspector: React.FC<DiscoveredFilesInspectorProps> =
         return 'bg-purple-950/80 text-purple-300 border-purple-800/60';
       default:
         return 'bg-slate-800 text-slate-300 border-slate-700';
-    }
-  };
-
-  const renderFileIcon = (cat: string | null) => {
-    switch (cat) {
-      case 'video':
-        return <FileVideo className="w-4 h-4 text-indigo-400 shrink-0" />;
-      case 'disc_images':
-        return <Disc className="w-4 h-4 text-rose-400 shrink-0" />;
-      case 'audio':
-        return <FileAudio className="w-4 h-4 text-cyan-400 shrink-0" />;
-      case 'books':
-        return <BookOpen className="w-4 h-4 text-amber-400 shrink-0" />;
-      case 'subtitles':
-        return <FileText className="w-4 h-4 text-emerald-400 shrink-0" />;
-      case 'metadata':
-        return <FileCode2 className="w-4 h-4 text-purple-400 shrink-0" />;
-      case 'artwork':
-        return <Image className="w-4 h-4 text-fuchsia-400 shrink-0" />;
-      default:
-        return <FileVideo className="w-4 h-4 text-slate-400 shrink-0" />;
     }
   };
 

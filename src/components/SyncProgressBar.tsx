@@ -1,14 +1,7 @@
 import React, { useRef, useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
-  FolderSearch,
-  HardDrive,
-  Layers,
-  Sparkles,
-  CheckCircle2,
   AlertCircle,
-  FileCode,
-  Database,
   RefreshCw,
   X,
   Clock,

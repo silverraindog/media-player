@@ -10,9 +10,7 @@ import {
   Copy,
   Check,
   Terminal,
-  FolderLock,
-  ArrowRight,
-  HardDrive
+  FolderLock
 } from 'lucide-react';
 import { permissionsManager, FullDiskAccessStatus } from '../utils/permissionsManager';
 

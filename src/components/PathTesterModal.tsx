@@ -1,16 +1,12 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import {
   X,
-  Play,
   Copy,
   Check,
   Sparkles,
   AlertTriangle,
   CheckCircle2,
-  ShieldAlert,
-  ShieldCheck,
   Terminal,
-  RefreshCw,
   Code,
   Layers,
   ArrowRight,

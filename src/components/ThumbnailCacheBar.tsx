@@ -1,20 +1,15 @@
 import React, { useState, useEffect } from 'react';
 import {
   Zap,
-  Database,
-  HardDrive,
   RefreshCw,
   Trash2,
-  CheckCircle2,
   ChevronDown,
   ChevronUp,
-  Image as ImageIcon,
-  Activity,
   Layers,
   Sparkles,
   AlertCircle,
 } from 'lucide-react';
-import { SambaShareNode, ThumbnailCacheStats, ThumbnailMetadata } from '../types';
+import { SambaShareNode, ThumbnailCacheStats } from '../types';
 import { thumbnailStorage } from '../utils/thumbnailStorage';
 import { ConfirmDialog } from './ConfirmDialog';
 
@@ -25,7 +20,6 @@ interface ThumbnailCacheBarProps {
 
 export const ThumbnailCacheBar: React.FC<ThumbnailCacheBarProps> = ({
   sambaTree,
-  onSelectNode,
 }) => {
   const [stats, setStats] = useState<ThumbnailCacheStats>(() => thumbnailStorage.getStats());
   const [isPrewarming, setIsPrewarming] = useState(false);

@@ -3,7 +3,6 @@ import { logger } from './loggerService';
 import { generateId } from './idGenerator';
 
 export const MAIN_THREAD_FRAME_BUDGET_MS = 16;
-const RAF_FRAME_BUDGET_MS = 16.7;
 const MAX_SLOW_TASK_RECORDS = 120;
 
 export type SlowTaskSource =

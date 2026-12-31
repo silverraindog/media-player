@@ -1,22 +1,16 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
-  Wifi,
   Activity,
   Zap,
   Server,
   ShieldCheck,
-  CheckCircle2,
-  AlertTriangle,
-  AlertCircle,
   RefreshCw,
   Copy,
   Check,
   Terminal,
   ChevronDown,
   ChevronUp,
-  HardDrive,
   Radio,
-  Sliders,
   Play,
   Pause,
 } from 'lucide-react';
@@ -178,13 +172,6 @@ export const NetworkConnectionDiagnosticsCard: React.FC<NetworkConnectionDiagnos
       setCopiedReport(true);
       setTimeout(() => setCopiedReport(false), 2500);
     });
-  };
-
-  const getLatencyColor = (latencyMs: number) => {
-    if (latencyMs <= 5) return 'text-emerald-400 bg-emerald-950/60 border-emerald-500/30';
-    if (latencyMs <= 20) return 'text-cyan-400 bg-cyan-950/60 border-cyan-500/30';
-    if (latencyMs <= 50) return 'text-amber-400 bg-amber-950/60 border-amber-500/30';
-    return 'text-rose-400 bg-rose-950/60 border-rose-500/30';
   };
 
   const getLossColor = (loss: number) => {

@@ -1,22 +1,18 @@
 import React, { useState, useEffect } from 'react';
-import { 
-  FolderLock, 
-  CheckCircle2, 
-  XCircle, 
-  AlertTriangle, 
-  Terminal, 
-  Copy, 
-  Check, 
+import {
+  FolderLock,
+  CheckCircle2,
+  AlertTriangle,
+  Terminal,
+  Copy,
+  Check,
   RefreshCw,
   UserCheck,
-  Cpu,
   Wrench,
   ShieldAlert,
   Loader2,
   Lock,
-  Unlock,
-  Key,
-  Database
+  Unlock
 } from 'lucide-react';
 import { checkPathExists, PathExistsResult } from '../utils/tauriBridge';
 
@@ -163,9 +159,6 @@ export const SambaPathDiagnosticCard: React.FC<SambaPathDiagnosticCardProps> = (
       };
     }
   };
-
-  // Pre-generate custom Unix helper scripts for terminal copying
-  const fixScript = `# 1. Create directory if missing\nsudo mkdir -p "${pathInput}"\n\n# 2. Assign ownership to user "${activeSystemUser.username}"\nsudo chown -R ${activeSystemUser.username}:${activeSystemUser.group} "${pathInput}"\n\n# 3. Grant full read/write permissions (755)\nsudo chmod -R 755 "${pathInput}"`;
 
   return (
     <div className={`rounded-2xl border border-indigo-500/30 bg-slate-900/95 shadow-2xl overflow-hidden transition-all duration-300 ${className}`}>

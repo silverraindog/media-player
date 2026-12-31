@@ -45,7 +45,6 @@ export const EpisodeInspector: React.FC<EpisodeInspectorProps> = ({
   trackedEpNum,
   copiedEpNfo,
   onPlayMedia,
-  sambaConfig,
 }) => {
   const currentSeason = media.seasons?.find((s) => s.seasonNumber === activeSeasonTab) || media.seasons?.[0];
   const episodeList = currentSeason?.episodes || [];

@@ -12,10 +12,8 @@ import {
   Trash2,
   SlidersHorizontal,
   Sparkles,
-  Info,
   Filter,
   CheckCircle2,
-  XCircle,
 } from 'lucide-react';
 import { MediaExtensionCategory, MediaScanExtensionConfig } from '../types';
 import {

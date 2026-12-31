@@ -3,23 +3,13 @@ import {
   X,
   Terminal,
   ShieldAlert,
-  ShieldCheck,
-  AlertTriangle,
   CheckCircle2,
   Copy,
   Check,
   RotateCw,
-  Folder,
-  FileText,
   CornerDownRight,
-  Filter,
-  Search,
-  ExternalLink,
-  Code,
-  FileCode,
-  Layers,
 } from 'lucide-react';
-import { debugPathResolution, DebugPathResolutionReport, OsStringArtifactReport } from '../utils/tauriBridge';
+import { debugPathResolution, DebugPathResolutionReport } from '../utils/tauriBridge';
 
 interface DebugPathResolutionModalProps {
   isOpen: boolean;

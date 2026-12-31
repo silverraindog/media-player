@@ -2,8 +2,6 @@ import React, { useState } from 'react';
 import {
   FolderSync,
   Upload,
-  FileVideo,
-  FileAudio,
   Sparkles,
   ArrowRight,
   CheckCircle2,
@@ -13,10 +11,9 @@ import {
   RefreshCw,
   Trash2,
   FolderTree,
-  AlertCircle,
   FileText,
 } from 'lucide-react';
-import { ParsedFileInfo, MediaType, SambaConfig } from '../types';
+import { ParsedFileInfo, SambaConfig } from '../types';
 import { downloadTextFile } from '../utils/zipDownloader';
 import { parseTitleAndYear, detectMediaType } from '../utils/mediaExtractor';
 

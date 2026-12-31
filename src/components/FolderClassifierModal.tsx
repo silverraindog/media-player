@@ -13,11 +13,7 @@ import {
   Tv,
   Film,
   Music,
-  Check,
-  HelpCircle,
-  Plus,
   Trash2,
-  RotateCcw,
 } from 'lucide-react';
 import {
   FolderScanClassification,

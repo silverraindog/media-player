@@ -4,9 +4,6 @@ import {
   Zap,
   HardDrive,
   Sparkles,
-  Layers,
-  CheckCircle2,
-  AlertCircle,
   Database,
 } from 'lucide-react';
 import { SambaShareNode, ThumbnailMetadata } from '../types';
@@ -31,7 +28,6 @@ export const CachedThumbnail: React.FC<CachedThumbnailProps> = ({
   className = '',
   onClick,
 }) => {
-  const fullPath = node.path || (parentPath ? `${parentPath}/${node.name}` : node.name);
   const [thumb, setThumb] = useState<ThumbnailMetadata>(() =>
     thumbnailStorage.resolveForNode(node, parentPath)
   );

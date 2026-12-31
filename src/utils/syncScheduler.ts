@@ -172,7 +172,7 @@ export function calculateNextRunDate(cronExpr: string, fromDate: Date = new Date
     return next;
   }
 
-  const [minStr, hourStr, domStr, monthStr, dowStr] = parts;
+  const [minStr, hourStr, , , dowStr] = parts;
 
   // Handles */N minutes
   if (minStr.startsWith('*/')) {

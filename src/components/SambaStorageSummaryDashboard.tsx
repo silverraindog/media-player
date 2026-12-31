@@ -4,20 +4,14 @@ import {
   Tv,
   Music,
   HardDrive,
-  FolderTree,
   FileVideo,
-  FileAudio,
-  TrendingUp,
   Copy,
   Check,
   ChevronDown,
   ChevronUp,
   Search,
-  Maximize2,
-  Minimize2,
   PieChart,
   Layers,
-  ArrowUpRight,
 } from 'lucide-react';
 import { SambaShareNode, MediaMetadata } from '../types';
 import {
@@ -37,7 +31,6 @@ interface SambaStorageSummaryDashboardProps {
 
 export const SambaStorageSummaryDashboard: React.FC<SambaStorageSummaryDashboardProps> = ({
   sambaTree,
-  onOpenDetails,
   className = '',
   defaultExpanded = true,
 }) => {

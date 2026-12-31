@@ -1,8 +1,6 @@
 import React from 'react';
 import {
   HardDrive,
-  Film,
-  Tv,
   Music,
   FolderSync,
   Terminal,
@@ -10,7 +8,6 @@ import {
   FolderTree,
   Sparkles,
   Wifi,
-  CheckCircle2,
   Laptop,
   Database,
   Bookmark,
@@ -25,7 +22,7 @@ import {
   Keyboard,
 } from 'lucide-react';
 import { SambaConfig, AppTab, SyncProgressState } from '../types';
-import { APP_VERSION, APP_RELEASE_TAG, getNextReleaseTag } from '../version';
+import { APP_RELEASE_TAG, getNextReleaseTag } from '../version';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface HeaderServerVersionInfo {

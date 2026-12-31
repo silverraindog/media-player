@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo, useReducer, useRef, Suspense, lazy } from 'react';
+import { useState, useEffect, useCallback, useMemo, useReducer, useRef, Suspense, lazy } from 'react';
 import {
   AppTab,
   ClassifierSettings,

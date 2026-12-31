@@ -1,5 +1,4 @@
 import React, { useState, useEffect, useRef, useMemo, Suspense, lazy } from 'react';
-import { generateId } from '../utils/idGenerator';
 import {
   Terminal,
   CheckCircle2,
@@ -57,7 +56,6 @@ interface ConsoleTabProps {
 }
 
 export const ConsoleTab: React.FC<ConsoleTabProps> = ({
-  onRetryFailedFiles,
   onTriggerSync,
   sambaConfig,
 }) => {
@@ -65,15 +63,13 @@ export const ConsoleTab: React.FC<ConsoleTabProps> = ({
   const [selectedLevel, setSelectedLevel] = useState<ConsoleLogLevel | 'all'>('all');
   const [selectedCategory, setSelectedCategory] = useState<ConsoleLogCategory | 'all'>('all');
   const [searchQuery, setSearchQuery] = useState('');
-  const [autoScroll, setAutoScroll] = useState(true);
-  const [isPaused, setIsPaused] = useState(false);
+  const [autoScroll] = useState(true);
+  const [isPaused] = useState(false);
   const [copied, setCopied] = useState(false);
   const [expandedLogId, setExpandedLogId] = useState<string | null>(null);
-  const [debugEnabled, setDebugEnabled] = useState(logger.getDebugEnabled());
 
   // Incident Notification System
   const [activeIncident, setActiveIncident] = useState<SyncIncident | null>(() => logger.getActiveIncident());
-  const [isRetrying, setIsRetrying] = useState(false);
 
   // Samba Traversability & Path Diagnostics States
   const [onlyShowAccessBarriers, setOnlyShowAccessBarriers] = useState(false);

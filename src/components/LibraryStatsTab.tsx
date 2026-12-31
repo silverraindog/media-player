@@ -472,7 +472,7 @@ export const LibraryStatsTab: React.FC<LibraryStatsTabProps> = React.memo(({
                       fill="#6366f1"
                       radius={[6, 6, 0, 0]}
                     >
-                      {topGenresChartData.map((entry, index) => {
+                      {topGenresChartData.map((_entry, index) => {
                         // Alternate subtle gradient colors
                         const colors = ['#6366f1', '#8b5cf6', '#a855f7', '#ec4899', '#3b82f6', '#06b6d4', '#10b981', '#f59e0b'];
                         return <Cell key={`cell-${index}`} fill={colors[index % colors.length]} />;

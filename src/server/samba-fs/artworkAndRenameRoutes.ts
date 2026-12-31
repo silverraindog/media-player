@@ -97,12 +97,12 @@ export function registerSambaArtworkAndRenameRoutes(router: Router): void {
           ? `Successfully saved and verified artwork in ${sanitizedRelPath}`
           : 'Files attempted, verification incomplete',
       });
-    } catch (err: any) {
+    } catch (err: unknown) {
       if (err instanceof SambaPathAccessError) {
         return res.status(err.statusCode).json({ error: err.message });
       }
       console.error('Failed writing artwork to Samba:', err);
-      return res.status(500).json({ error: 'Failed to write artwork to Samba share', details: err?.message });
+      return res.status(500).json({ error: 'Failed to write artwork to Samba share', details: err instanceof Error ? err.message : undefined });
     }
   });
 
@@ -123,8 +123,8 @@ export function registerSambaArtworkAndRenameRoutes(router: Router): void {
       let resolvedDir: string;
       try {
         resolvedDir = assertAllowedSambaPath(resolveSambaFullPath(sanitizedRelPath), { rejectDotfiles: true });
-      } catch (err: any) {
-        return res.status(err instanceof SambaPathAccessError ? err.statusCode : 403).json({ error: err?.message || 'Access denied.' });
+      } catch (err: unknown) {
+        return res.status(err instanceof SambaPathAccessError ? err.statusCode : 403).json({ error: err instanceof Error ? err.message : 'Access denied.' });
       }
 
       const folderExists = fs.existsSync(resolvedDir);
@@ -165,9 +165,9 @@ export function registerSambaArtworkAndRenameRoutes(router: Router): void {
         allExist,
         exists: hasAnyArtwork,
       });
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('Verify file error:', err);
-      return res.status(500).json({ error: 'Failed to verify file on Samba share', details: err?.message });
+      return res.status(500).json({ error: 'Failed to verify file on Samba share', details: err instanceof Error ? err.message : undefined });
     }
   });
 
@@ -225,9 +225,9 @@ export function registerSambaArtworkAndRenameRoutes(router: Router): void {
         count: Object.keys(results).length,
         results,
       });
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('Batch verify error:', err);
-      return res.status(500).json({ error: 'Failed to batch verify Samba paths', details: err?.message });
+      return res.status(500).json({ error: 'Failed to batch verify Samba paths', details: err instanceof Error ? err.message : undefined });
     }
   });
 
@@ -255,12 +255,12 @@ export function registerSambaArtworkAndRenameRoutes(router: Router): void {
       let oldFullPath: string;
       try {
         oldFullPath = assertAllowedSambaPath(resolveSambaFullPath(sanitizedOldRelPath), { rejectDotfiles: true });
-      } catch (err: any) {
+      } catch (err: unknown) {
         return res.status(err instanceof SambaPathAccessError ? err.statusCode : 403).json({
           success: false,
           physicalRenamed: false,
           physicalCreated: false,
-          error: err?.message || 'Access denied.',
+          error: err instanceof Error ? err.message : 'Access denied.',
         });
       }
 
@@ -276,12 +276,12 @@ export function registerSambaArtworkAndRenameRoutes(router: Router): void {
       let newFullPath: string;
       try {
         newFullPath = assertAllowedSambaPath(resolveSambaFullPath(newRelPath), { rejectDotfiles: true });
-      } catch (err: any) {
+      } catch (err: unknown) {
         return res.status(err instanceof SambaPathAccessError ? err.statusCode : 403).json({
           success: false,
           physicalRenamed: false,
           physicalCreated: false,
-          error: err?.message || 'Access denied.',
+          error: err instanceof Error ? err.message : 'Access denied.',
         });
       }
 
@@ -323,9 +323,9 @@ export function registerSambaArtworkAndRenameRoutes(router: Router): void {
         newTitle: dbResult.newTitle,
         message: `Successfully renamed to '${cleanNewName}' and updated SQLite vault`,
       });
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('Quick rename error:', err);
-      return res.status(500).json({ error: 'Failed to execute quick rename', details: err?.message });
+      return res.status(500).json({ error: 'Failed to execute quick rename', details: err instanceof Error ? err.message : undefined });
     }
   });
 }

@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { List, useDynamicRowHeight, RowComponentProps } from 'react-window';
 import { useReducedMotion } from 'motion/react';
 import { GenreAffinityScore, MediaMetadata, MediaSortOption, MediaType, SambaConfig } from '../types';
+import type { PersonalCurationData } from '../utils/mediaCurationHelpers';
 import { MediaLibraryCard } from './media/MediaLibraryCard';
 import {
   EMPTY_AFFINITY,
@@ -38,6 +39,8 @@ interface VirtualRowExtraProps {
   onPushToSamba: (media: MediaMetadata) => void;
   onSaveToSqlite: (media: MediaMetadata) => void;
   onOpenInNfoStudio: (media: MediaMetadata) => void;
+  curationMap?: Record<string, PersonalCurationData>;
+  onSelectPersonalTag?: (tag: string) => void;
 }
 
 const VirtualizedMediaRow = ({
@@ -68,6 +71,8 @@ const VirtualizedMediaRow = ({
   onPushToSamba,
   onSaveToSqlite,
   onOpenInNfoStudio,
+  curationMap,
+  onSelectPersonalTag,
 }: RowComponentProps<VirtualRowExtraProps>) => {
   const rowItems = rows[index];
   if (!rowItems || rowItems.length === 0) return null;
@@ -102,6 +107,8 @@ const VirtualizedMediaRow = ({
             onPushToSamba={onPushToSamba}
             onSaveToSqlite={onSaveToSqlite}
             onOpenInNfoStudio={onOpenInNfoStudio}
+            personalCuration={curationMap?.[media.id]}
+            onSelectPersonalTag={onSelectPersonalTag}
           />
         ))}
       </div>
@@ -135,6 +142,8 @@ export const VirtualizedMediaGrid: React.FC<VirtualizedMediaGridProps> = React.m
   onPushToSamba,
   onSaveToSqlite,
   onOpenInNfoStudio,
+  curationMap,
+  onSelectPersonalTag,
 }) => {
   const shouldReduceMotion = Boolean(useReducedMotion());
   const [columnCount, setColumnCount] = useState<number>(getResponsiveColumnCount);
@@ -203,6 +212,8 @@ export const VirtualizedMediaGrid: React.FC<VirtualizedMediaGridProps> = React.m
       onPushToSamba,
       onSaveToSqlite,
       onOpenInNfoStudio,
+      curationMap,
+      onSelectPersonalTag,
     }),
     [
       rows,
@@ -229,6 +240,8 @@ export const VirtualizedMediaGrid: React.FC<VirtualizedMediaGridProps> = React.m
       onPushToSamba,
       onSaveToSqlite,
       onOpenInNfoStudio,
+      curationMap,
+      onSelectPersonalTag,
     ]
   );
 
@@ -269,6 +282,8 @@ export const VirtualizedMediaGrid: React.FC<VirtualizedMediaGridProps> = React.m
             onPushToSamba={onPushToSamba}
             onSaveToSqlite={onSaveToSqlite}
             onOpenInNfoStudio={onOpenInNfoStudio}
+            personalCuration={curationMap?.[media.id]}
+            onSelectPersonalTag={onSelectPersonalTag}
           />
         ))}
       </div>

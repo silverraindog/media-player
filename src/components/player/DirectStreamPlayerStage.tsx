@@ -1,13 +1,30 @@
 import React, { useRef, useState, useEffect, useCallback } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { SlidersHorizontal, Bookmark, PictureInPicture2, Activity, Captions } from 'lucide-react';
+import { SlidersHorizontal, Bookmark, PictureInPicture2, Activity, Captions, FastForward, RotateCcw, RotateCw } from 'lucide-react';
 import { WebAudioEqualizerPanel } from './WebAudioEqualizerPanel';
 import { ChapterMarkersModal } from './ChapterMarkersModal';
 import { TranscodeQueuePanel } from './TranscodeQueuePanel';
 import { HlsSubtitleSyncPanel, type LocalSubtitleTrack } from './HlsSubtitleSyncPanel';
+import { PlayerAbLoopControls } from './PlayerAbLoopControls';
+import { EMPTY_AB_LOOP, shouldLoopSeek, type AbLoopState } from '../../utils/abLoopAndCapture';
+import { useMediaSession } from '../../hooks/useMediaSession';
 import { parseSubtitleFileToVtt } from '../../utils/srtToVtt';
 import { applySubtitleOffsetToTrack, clampSubtitleOffsetMs } from '../../utils/subtitleSyncHelpers';
 import { generateId } from '../../utils/idGenerator';
+import {
+  buildSubtitleCueCss,
+  loadSubtitleAppearance,
+  saveSubtitleAppearance,
+  type SubtitleAppearanceConfig,
+} from '../../utils/subtitleAppearance';
+import {
+  SKIP_INTERVAL_OPTIONS,
+  SKIP_INTRO_SECONDS,
+  computeSeekTarget,
+  loadSkipIntervalSeconds,
+  saveSkipIntervalSeconds,
+  type SkipIntervalSeconds,
+} from '../../utils/playbackSkipHelpers';
 
 interface DirectStreamPlayerStageProps {
   videoRef: React.RefObject<HTMLVideoElement | null>;
@@ -67,12 +84,59 @@ export const DirectStreamPlayerStage: React.FC<DirectStreamPlayerStageProps> = (
   const [activeSubtitleTrack, setActiveSubtitleTrack] = useState(-1);
   const [subtitleOffset, setSubtitleOffset] = useState(0);
   const [subtitleLoadError, setSubtitleLoadError] = useState<string | null>(null);
+  const [subtitleAppearance, setSubtitleAppearance] = useState<SubtitleAppearanceConfig>(() =>
+    loadSubtitleAppearance()
+  );
+  const [skipIntervalSeconds, setSkipIntervalSeconds] = useState<SkipIntervalSeconds>(() =>
+    loadSkipIntervalSeconds()
+  );
+  const [abLoop, setAbLoop] = useState<AbLoopState>(EMPTY_AB_LOOP);
+  const [directDuration, setDirectDuration] = useState(0);
+  const [isDirectPlaying, setIsDirectPlaying] = useState(true);
   const hasAppliedSeekRef = useRef(false);
   const subUrlsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     hasAppliedSeekRef.current = false;
+    setAbLoop(EMPTY_AB_LOOP);
   }, [src, initialSeekSeconds]);
+
+  useMediaSession({
+    enabled: Boolean(src),
+    title: mediaTitle,
+    artworkUrl: poster,
+    isPlaying: isDirectPlaying,
+    duration: directDuration,
+    currentTime: directCurrentTime,
+    playbackRate: videoRef.current?.playbackRate || 1,
+    onPlay: () => {
+      videoRef.current?.play().catch(() => {});
+    },
+    onPause: () => {
+      videoRef.current?.pause();
+    },
+    onSeekTo: (secs) => {
+      if (videoRef.current) {
+        videoRef.current.currentTime = secs;
+        onDirectTimeUpdate(secs);
+      }
+    },
+    onSeekBackward: () => {
+      if (videoRef.current) {
+        const next = Math.max(0, (videoRef.current.currentTime || 0) - 10);
+        videoRef.current.currentTime = next;
+        onDirectTimeUpdate(next);
+      }
+    },
+    onSeekForward: () => {
+      if (videoRef.current) {
+        const max = directDuration || videoRef.current.duration || Infinity;
+        const next = Math.min(max, (videoRef.current.currentTime || 0) + 10);
+        videoRef.current.currentTime = next;
+        onDirectTimeUpdate(next);
+      }
+    },
+  });
 
   useEffect(() => {
     const urls = subUrlsRef.current;
@@ -134,7 +198,8 @@ export const DirectStreamPlayerStage: React.FC<DirectStreamPlayerStageProps> = (
   }, []);
 
   return (
-  <div className="relative w-full h-full flex flex-col items-center justify-center bg-black p-4">
+  <div className="sv-direct-subtitle-stage relative w-full h-full flex flex-col items-center justify-center bg-black p-4">
+    <style>{buildSubtitleCueCss('sv-direct-subtitle-stage', subtitleAppearance)}</style>
     <div className="w-full max-w-5xl aspect-video bg-black rounded-xl overflow-hidden shadow-2xl relative flex items-center justify-center border border-slate-800">
       <video
         ref={videoRef}
@@ -144,13 +209,20 @@ export const DirectStreamPlayerStage: React.FC<DirectStreamPlayerStageProps> = (
         playsInline
         className="w-full h-full object-contain bg-black"
         poster={poster}
-        onPlay={onPlay}
-        onPause={onPause}
+        onPlay={() => {
+          setIsDirectPlaying(true);
+          onPlay();
+        }}
+        onPause={() => {
+          setIsDirectPlaying(false);
+          onPause();
+        }}
         onEnded={onEnded}
         onLoadedMetadata={(e) => {
           const vid = e.currentTarget;
-          if (onDurationChange && Number.isFinite(vid.duration) && vid.duration > 0) {
-            onDurationChange(vid.duration);
+          if (Number.isFinite(vid.duration) && vid.duration > 0) {
+            setDirectDuration(vid.duration);
+            if (onDurationChange) onDurationChange(vid.duration);
           }
           if (
             !hasAppliedSeekRef.current &&
@@ -163,7 +235,15 @@ export const DirectStreamPlayerStage: React.FC<DirectStreamPlayerStageProps> = (
             vid.currentTime = initialSeekSeconds;
           }
         }}
-        onTimeUpdate={(e) => onDirectTimeUpdate(e.currentTarget.currentTime)}
+        onTimeUpdate={(e) => {
+          const t = e.currentTarget.currentTime;
+          if (shouldLoopSeek(abLoop, t) && abLoop.pointA !== null) {
+            e.currentTarget.currentTime = abLoop.pointA;
+            onDirectTimeUpdate(abLoop.pointA);
+            return;
+          }
+          onDirectTimeUpdate(t);
+        }}
       >
         {localSubtitles.map((sub, idx) => (
           <track
@@ -196,6 +276,11 @@ export const DirectStreamPlayerStage: React.FC<DirectStreamPlayerStageProps> = (
       onUploadSubtitleFile={(file) => void handleUploadSubtitleFile(file)}
       onRemoveLocalSubtitle={handleRemoveLocalSubtitle}
       subtitleLoadError={subtitleLoadError}
+      subtitleAppearance={subtitleAppearance}
+      onChangeSubtitleAppearance={(nextCfg) => {
+        setSubtitleAppearance(nextCfg);
+        saveSubtitleAppearance(nextCfg);
+      }}
     />
 
     <AnimatePresence>
@@ -298,6 +383,68 @@ export const DirectStreamPlayerStage: React.FC<DirectStreamPlayerStageProps> = (
         <Activity className="w-3.5 h-3.5" />
         <span>Queue</span>
       </motion.button>
+      <button
+        type="button"
+        onClick={() => {
+          if (!videoRef.current) return;
+          const next = computeSeekTarget(videoRef.current.currentTime || 0, -skipIntervalSeconds, directDuration || videoRef.current.duration);
+          videoRef.current.currentTime = next;
+          onDirectTimeUpdate(next);
+        }}
+        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg font-mono tabular-nums bg-slate-800 text-slate-300 hover:bg-slate-700 hover:text-white cursor-pointer whitespace-nowrap"
+        title={`Rewind ${skipIntervalSeconds}s`}
+      >
+        <RotateCcw className="w-3 h-3" />
+        <span>-{skipIntervalSeconds}s</span>
+      </button>
+      <button
+        type="button"
+        onClick={() => {
+          if (!videoRef.current) return;
+          const next = computeSeekTarget(videoRef.current.currentTime || 0, skipIntervalSeconds, directDuration || videoRef.current.duration);
+          videoRef.current.currentTime = next;
+          onDirectTimeUpdate(next);
+        }}
+        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg font-mono tabular-nums bg-slate-800 text-slate-300 hover:bg-slate-700 hover:text-white cursor-pointer whitespace-nowrap"
+        title={`Forward ${skipIntervalSeconds}s`}
+      >
+        <span>+{skipIntervalSeconds}s</span>
+        <RotateCw className="w-3 h-3" />
+      </button>
+      <select
+        value={skipIntervalSeconds}
+        onChange={(e) => setSkipIntervalSeconds(saveSkipIntervalSeconds(Number(e.target.value)))}
+        aria-label="Custom skip interval seconds"
+        className="bg-slate-900 border border-slate-700 text-slate-300 rounded-lg px-1.5 py-1 text-[11px] font-mono cursor-pointer"
+      >
+        {SKIP_INTERVAL_OPTIONS.map((sec) => (
+          <option key={sec} value={sec}>
+            ±{sec}s
+          </option>
+        ))}
+      </select>
+      <button
+        type="button"
+        onClick={() => {
+          if (!videoRef.current) return;
+          const next = computeSeekTarget(videoRef.current.currentTime || 0, SKIP_INTRO_SECONDS, directDuration || videoRef.current.duration);
+          videoRef.current.currentTime = next;
+          onDirectTimeUpdate(next);
+        }}
+        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-medium bg-indigo-600/20 border border-indigo-500/40 text-indigo-200 hover:bg-indigo-600/35 cursor-pointer whitespace-nowrap"
+        title="Skip Intro (+85s)"
+      >
+        <FastForward className="w-3.5 h-3.5" />
+        <span>Skip Intro</span>
+      </button>
+      <PlayerAbLoopControls
+        videoRef={videoRef}
+        mediaTitle={mediaTitle}
+        currentTime={directCurrentTime}
+        duration={directDuration}
+        abLoop={abLoop}
+        onChangeAbLoop={setAbLoop}
+      />
       {isPipSupported && (
         <motion.button
           type="button"

@@ -30,11 +30,40 @@ export interface PathValidationResult {
   message: string;
 }
 
+interface TauriVolumeResult {
+  is_mounted?: boolean;
+  isMounted?: boolean;
+  permission_denied?: boolean;
+  permissionDenied?: boolean;
+  error_details?: string | null;
+  errorDetails?: string | null;
+  mount_path?: string;
+  mountPath?: string;
+  files?: string[];
+}
+
+interface TauriMountResult {
+  success?: boolean;
+  message?: string;
+  stdout?: string;
+  stderr?: string;
+}
+
+interface TauriProbeResult {
+  reachable?: boolean;
+  latency_ms?: number;
+  latencyMs?: number;
+  message?: string;
+}
+
+const getErrText = (err: unknown, fallback: string): string =>
+  err instanceof Error ? err.message : typeof err === 'string' ? err : fallback;
+
 export const checkMacVolume = async (shareName: string): Promise<VolumeMountInfo> => {
   if (isTauriEnvironment()) {
     try {
       const { invoke } = await import('@tauri-apps/api/tauri');
-      const result = await invoke<any>('check_volume_mounted', { shareName });
+      const result = await invoke<TauriVolumeResult>('check_volume_mounted', { shareName });
 
       const isMounted = Boolean(result?.is_mounted ?? result?.isMounted);
       const permissionDenied = Boolean(result?.permission_denied ?? result?.permissionDenied);
@@ -58,14 +87,14 @@ export const checkMacVolume = async (shareName: string): Promise<VolumeMountInfo
         permissionDenied,
         errorDetails,
       };
-    } catch (e: any) {
+    } catch (e: unknown) {
       console.error('[SambaVault Volume Scanner] Tauri invoke check_volume_mounted error:', e);
       return {
         isMounted: false,
         mountPath: `/Volumes/${shareName}`,
         files: [],
         permissionDenied: true,
-        errorDetails: e?.message || 'Unknown IPC failure during volume scan',
+        errorDetails: getErrText(e, 'Unknown IPC failure during volume scan'),
       };
     }
   }
@@ -90,7 +119,7 @@ export const attemptMountSambaShare = async (params: {
   if (isTauriEnvironment()) {
     try {
       const { invoke } = await import('@tauri-apps/api/tauri');
-      const result = await invoke<any>('mount_samba_share', {
+      const result = await invoke<TauriMountResult>('mount_samba_share', {
         server: params.server,
         share: params.share,
         port: params.port || 445,
@@ -105,11 +134,11 @@ export const attemptMountSambaShare = async (params: {
         stdout: result?.stdout || '',
         stderr: result?.stderr || '',
       };
-    } catch (e: any) {
+    } catch (e: unknown) {
       console.error('[SambaVault Mount] Tauri invoke mount_samba_share error:', e);
       return {
         success: false,
-        message: `Mount invocation failed: ${e?.message || e}`,
+        message: `Mount invocation failed: ${getErrText(e, String(e))}`,
         stderr: String(e),
       };
     }
@@ -143,7 +172,7 @@ export const probeLocalNetwork = async (host: string, port: number): Promise<Net
   if (isTauriEnvironment()) {
     try {
       const { invoke } = await import('@tauri-apps/api/tauri');
-      const result = await invoke<any>('probe_local_port', { host, port });
+      const result = await invoke<TauriProbeResult>('probe_local_port', { host, port });
       return {
         reachable: Boolean(result?.reachable),
         latencyMs: Number(result?.latency_ms ?? result?.latencyMs ?? 0),
@@ -166,11 +195,11 @@ export const probeLocalNetwork = async (host: string, port: number): Promise<Net
       latencyMs: data.latencyMs || 0,
       message: data.message || (data.connected ? 'Reachable' : 'Unreachable'),
     };
-  } catch (err: any) {
+  } catch (err: unknown) {
     return {
       reachable: false,
       latencyMs: 0,
-      message: err.message || 'Failed to probe network',
+      message: getErrText(err, 'Failed to probe network'),
     };
   }
 };
@@ -181,8 +210,8 @@ export const runSambaNetworkProbe = async (host: string, share: string): Promise
       const { invoke } = await import('@tauri-apps/api/tauri');
       const output = await invoke<string>('run_samba_diagnostic', { host, share });
       return { success: true, output };
-    } catch (e: any) {
-      return { success: false, output: e?.message || String(e) };
+    } catch (e: unknown) {
+      return { success: false, output: getErrText(e, String(e)) };
     }
   }
   return { success: false, output: 'Network probe only supported in desktop app mode.' };

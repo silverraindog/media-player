@@ -1,8 +1,6 @@
 import React, { useState, useMemo, useRef, useEffect, useCallback } from 'react';
 import { useReducedMotion } from 'motion/react';
 import { MediaMetadata, MediaType, MediaCollection, SambaConfig, EpisodeMetadata, TrackMetadata, MediaSortOption, SambaShareNode } from '../types';
-import { globalSearchIndexer, SmartSearchSuggestion, IndexerTelemetry } from '../utils/globalSearchIndexer';
-import { buildUnifiedCollections } from '../utils/collections';
 import { VirtualizedMediaGrid } from './VirtualizedMediaGrid';
 import { RecentlyAddedShelf } from './media/RecentlyAddedShelf';
 import { MediaSearchSidebar } from './media/MediaSearchSidebar';
@@ -19,8 +17,21 @@ import { useMediaBatchCategorize, type MediaRetryBannerState } from './media/use
 import { useMediaLibraryPersistence } from './media/useMediaLibraryPersistence';
 import { useMediaFiltering } from './media/useMediaFiltering';
 import { getGenreIcon } from '../utils/mediaAffinity';
-import { logFullFileDiagnostics } from '../utils/fileImportDiagnostics';
 import { mainThreadProfiler } from '../utils/performanceProfiler';
+import { ContinueWatchingShelf } from './media/ContinueWatchingShelf';
+import { MediaBulkActionsBar } from './media/MediaBulkActionsBar';
+import { MediaBulkSelectGrid } from './media/MediaBulkSelectGrid';
+import { useMediaFileImport } from './media/useMediaFileImport';
+import { useMediaBulkActions } from './media/useMediaBulkActions';
+import { useMediaSearchSmartState } from './media/useMediaSearchSmartState';
+import { SavedFilterPresetsBar } from './media/SavedFilterPresetsBar';
+import { type LibraryFilterPreset } from '../utils/mediaCurationHelpers';
+import { buildContinueWatchingList } from '../utils/continueWatching';
+import type { SmartSearchSuggestion } from '../utils/globalSearchIndexer';
+import {
+  extractUniquePersonalTags,
+  usePersonalCurationMap,
+} from '../utils/personalCurationStore';
 
 interface MediaSearchProps {
   mediaLibrary: MediaMetadata[];
@@ -152,10 +163,16 @@ export const MediaSearch: React.FC<MediaSearchProps> = React.memo(({
   };
   const [originFilter, setOriginFilter] = useState<'all' | 'imported' | 'curated'>('all');
   const [minRating, setMinRating] = useState<number>(0);
+  const [selectedPersonalTag, setSelectedPersonalTag] = useState<string>('all');
+  const [minPersonalRating, setMinPersonalRating] = useState<number>(0);
   const [sortBy, setSortBy] = useState<MediaSortOption>('affinity');
+  const curationMap = usePersonalCurationMap();
+  const availablePersonalTags = useMemo(
+    () => extractUniquePersonalTags(curationMap),
+    [curationMap]
+  );
   const [isLoading] = useState(false);
   const [pushedIds, setPushedIds] = useState<Record<string, boolean>>({});
-  const [isDragging, setIsDragging] = useState(false);
   const [expandedCardIds, setExpandedCardIds] = useState<Record<string, boolean>>({});
   const toggleExpandCard = useCallback((id: string, e?: React.MouseEvent) => {
     if (e) e.stopPropagation();
@@ -163,9 +180,20 @@ export const MediaSearch: React.FC<MediaSearchProps> = React.memo(({
   }, []);
 
   const recentScrollRef = useRef<HTMLDivElement>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
-  const diagnosticFileInputRef = useRef<HTMLInputElement>(null);
-  const [isDiagnosticImportArmed, setIsDiagnosticImportArmed] = useState(false);
+  const {
+    isDragging,
+    isDiagnosticImportArmed,
+    setIsDiagnosticImportArmed,
+    fileInputRef,
+    diagnosticFileInputRef,
+    handleDragOver,
+    handleDragLeave,
+    handleDrop,
+    handleDiagnosticDragOver,
+    handleDiagnosticDrop,
+    handleFileInputChange,
+    handleDiagnosticFileInputChange,
+  } = useMediaFileImport(onImportFiles);
 
   const [isCategorizerModalOpen, setIsCategorizerModalOpen] = useState(false);
   const [isBulkSubtitlesModalOpen, setIsBulkSubtitlesModalOpen] = useState(false);
@@ -176,11 +204,6 @@ export const MediaSearch: React.FC<MediaSearchProps> = React.memo(({
 
   const [activeCollectionTab, setActiveCollectionTab] = useState<'all' | 'collections' | 'movie' | 'series' | 'album'>('all');
   const [selectedUniverseModal, setSelectedUniverseModal] = useState<UniverseCollection | null>(null);
-  const [collectionsComputeReady, setCollectionsComputeReady] = useState(() => selectedType === 'collections');
-
-  const [smartSuggestions, setSmartSuggestions] = useState<SmartSearchSuggestion[]>([]);
-  const [isSmartSearching, setIsSmartSearching] = useState(false);
-  const [indexerTelemetry, setIndexerTelemetry] = useState<IndexerTelemetry>(globalSearchIndexer.getTelemetry());
 
   const {
     watchlistIds,
@@ -198,6 +221,13 @@ export const MediaSearch: React.FC<MediaSearchProps> = React.memo(({
     initialWatchlistIds,
     setRetryBanner,
   });
+
+  const [dismissedContinueIds, setDismissedContinueIds] = useState<Set<string>>(() => new Set());
+
+  const continueWatchingItems = useMemo(
+    () => buildContinueWatchingList(rawHistory, mediaLibrary, dismissedContinueIds, 10),
+    [rawHistory, mediaLibrary, dismissedContinueIds]
+  );
 
   const { minLibraryYear, maxLibraryYear } = useMemo(() => {
     const years = mediaLibrary.map((m) => m.year).filter((y): y is number => Boolean(y) && !isNaN(y));
@@ -243,62 +273,52 @@ export const MediaSearch: React.FC<MediaSearchProps> = React.memo(({
     minRating,
     sortBy,
     debouncedSearchQuery,
+    curationMap,
+    selectedPersonalTag,
+    minPersonalRating,
+  });
+
+  const {
+    isBulkSelectMode,
+    bulkSelectedIds,
+    toggleSelectMode,
+    selectAllVisible,
+    clearSelection,
+    toggleItemSelection,
+    bulkAddToWatchlist,
+    bulkMarkWatched,
+    bulkAddToCollection,
+  } = useMediaBulkActions({
+    visibleItems: sortedAndFilteredMedia,
+    watchlistIds,
+    watchedItemsMap,
+    customCollections,
+    toggleWatchlist,
+    toggleWatchedStatus,
+  });
+
+  const {
+    smartSuggestions,
+    isSmartSearching,
+    indexerTelemetry,
+    universeCollections,
+    customPresets,
+    activePresetId,
+    setActivePresetId,
+    saveCustomPreset,
+    deleteCustomPreset,
+  } = useMediaSearchSmartState({
+    mediaLibrary,
+    safeMediaLibrary,
+    sambaTree,
+    customCollections,
+    debouncedSearchQuery,
+    selectedType,
+    onIndexedDbSearch,
   });
 
   useEffect(() => {
-    globalSearchIndexer.scheduleBackgroundIndexing(mediaLibrary, sambaTree);
-  }, [mediaLibrary, sambaTree]);
-
-  useEffect(() => {
-    return globalSearchIndexer.subscribe(() => {
-      setIndexerTelemetry(globalSearchIndexer.getTelemetry());
-    });
-  }, []);
-
-  useEffect(() => {
-    const q = debouncedSearchQuery.trim();
-    if (!q || q.length < 2) {
-      setSmartSuggestions([]);
-      setIsSmartSearching(false);
-      return;
-    }
-
-    let isCancelled = false;
-    const searchAbort = new AbortController();
-    setIsSmartSearching(true);
-
-    const timer = setTimeout(async () => {
-      try {
-        const [res] = await Promise.all([
-          globalSearchIndexer.performSmartSearch(
-            q,
-            selectedType === 'collections' ? 'all' : selectedType,
-            searchAbort.signal
-          ),
-          q.length >= 2 && onIndexedDbSearch
-            ? onIndexedDbSearch(selectedType === 'collections' ? 'all' : selectedType, q).catch(() => [])
-            : Promise.resolve([]),
-        ]);
-        if (!isCancelled) {
-          setSmartSuggestions(res.suggestions);
-        }
-      } catch (err) {
-        if (!isCancelled) console.warn('Smart search non-fatal error:', err);
-      } finally {
-        if (!isCancelled) setIsSmartSearching(false);
-      }
-    }, 100);
-
-    return () => {
-      isCancelled = true;
-      searchAbort.abort();
-      clearTimeout(timer);
-    };
-  }, [debouncedSearchQuery, selectedType, onIndexedDbSearch]);
-
-  useEffect(() => {
     if (selectedType === 'collections') {
-      setCollectionsComputeReady(true);
       setActiveCollectionTab('collections');
     } else if (selectedType === 'movie' || selectedType === 'series' || selectedType === 'album') {
       setActiveCollectionTab(selectedType);
@@ -307,29 +327,20 @@ export const MediaSearch: React.FC<MediaSearchProps> = React.memo(({
     }
   }, [selectedType]);
 
-  useEffect(() => {
-    if (collectionsComputeReady) return;
-    let idleId: number | null = null;
-    const timerId = window.setTimeout(() => {
-      const enable = () => setCollectionsComputeReady(true);
-      if ('requestIdleCallback' in window) {
-        idleId = (window as any).requestIdleCallback(enable, { timeout: 1500 });
-      } else {
-        enable();
-      }
-    }, 250);
-    return () => {
-      window.clearTimeout(timerId);
-      if (idleId !== null && 'cancelIdleCallback' in window) {
-        (window as any).cancelIdleCallback(idleId);
-      }
-    };
-  }, [collectionsComputeReady]);
-
-  const universeCollections = useMemo(() => {
-    if (!collectionsComputeReady) return [];
-    return buildUnifiedCollections(safeMediaLibrary, customCollections, sambaTree);
-  }, [collectionsComputeReady, safeMediaLibrary, customCollections, sambaTree]);
+  const handleApplyFilterPreset = (preset: LibraryFilterPreset) => {
+    setActivePresetId(preset.id);
+    setSelectedType(preset.selectedType);
+    setOriginFilter(preset.originFilter);
+    setActiveCategory(preset.activeCategory);
+    setSelectedGenres(preset.selectedGenres);
+    setMinRating(preset.minRating);
+    setSortBy(preset.sortBy);
+    setSearchQuery(preset.searchQuery || '');
+    setYearRange([
+      preset.yearMin ?? minLibraryYear,
+      preset.yearMax ?? maxLibraryYear,
+    ]);
+  };
 
   const handleToggleGenre = (genreName: string) => {
     setSelectedGenres((prev) =>
@@ -430,40 +441,6 @@ export const MediaSearch: React.FC<MediaSearchProps> = React.memo(({
     recentScrollRef.current?.scrollBy({ left: direction === 'left' ? -320 : 320, behavior: 'smooth' });
   };
 
-  const handleDragOver = (e: React.DragEvent) => {
-    e.preventDefault();
-    setIsDragging(true);
-  };
-  const handleDragLeave = (e: React.DragEvent) => {
-    e.preventDefault();
-    setIsDragging(false);
-  };
-  const handleDrop = async (e: React.DragEvent) => {
-    e.preventDefault();
-    setIsDragging(false);
-    if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-      const filesArray = Array.from(e.dataTransfer.files) as File[];
-      if (isDiagnosticImportArmed) logFullFileDiagnostics('dropped', filesArray, e.dataTransfer);
-      if (onImportFiles) await onImportFiles(filesArray);
-    }
-  };
-  const handleFileInputChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (e.target.files && e.target.files.length > 0) {
-      const filesArray = Array.from(e.target.files) as File[];
-      if (isDiagnosticImportArmed) logFullFileDiagnostics('selected', filesArray);
-      if (onImportFiles) await onImportFiles(filesArray);
-      if (fileInputRef.current) fileInputRef.current.value = '';
-    }
-  };
-  const handleDiagnosticFileInputChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (e.target.files && e.target.files.length > 0) {
-      const filesArray = Array.from(e.target.files) as File[];
-      logFullFileDiagnostics('selected', filesArray);
-      if (onImportFiles) await onImportFiles(filesArray);
-      if (diagnosticFileInputRef.current) diagnosticFileInputRef.current.value = '';
-    }
-  };
-
   const handleResetAllFilters = () => {
     setActiveCategory('all');
     setSelectedGenres([]);
@@ -473,6 +450,9 @@ export const MediaSearch: React.FC<MediaSearchProps> = React.memo(({
     setSearchQuery('');
     setSelectedType('all');
     setOriginFilter('all');
+    setSelectedPersonalTag('all');
+    setMinPersonalRating(0);
+    setActivePresetId(null);
   };
 
   const isAnyFilterActive =
@@ -482,6 +462,8 @@ export const MediaSearch: React.FC<MediaSearchProps> = React.memo(({
     yearRange[0] > minLibraryYear ||
     yearRange[1] < maxLibraryYear ||
     minRating > 0 ||
+    selectedPersonalTag !== 'all' ||
+    minPersonalRating > 0 ||
     rawSearchInput.trim().length > 0 ||
     originFilter !== 'all';
 
@@ -552,22 +534,8 @@ export const MediaSearch: React.FC<MediaSearchProps> = React.memo(({
           setIsDiagnosticImportArmed(true);
           diagnosticFileInputRef.current?.click();
         }}
-        onDiagnosticDragOver={(e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          setIsDragging(true);
-        }}
-        onDiagnosticDrop={async (e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          setIsDragging(false);
-          setIsDiagnosticImportArmed(true);
-          if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-            const filesArray = Array.from(e.dataTransfer.files) as File[];
-            logFullFileDiagnostics('dropped', filesArray, e.dataTransfer);
-            if (onImportFiles) await onImportFiles(filesArray);
-          }
-        }}
+        onDiagnosticDragOver={handleDiagnosticDragOver}
+        onDiagnosticDrop={handleDiagnosticDrop}
         onOpenWebCategorizer={() => {
           setCategorizerInitialQuery(searchQuery || '');
           setCategorizerInitialType(selectedType === 'collections' ? 'all' : selectedType);
@@ -587,6 +555,19 @@ export const MediaSearch: React.FC<MediaSearchProps> = React.memo(({
           onDismiss={() => setRetryBanner(null)}
         />
       )}
+
+      <ContinueWatchingShelf
+        items={continueWatchingItems}
+        onResume={(media, ep) => onPlayMedia?.(media, ep)}
+        onOpenDetails={onOpenDetails}
+        onDismiss={(historyId) =>
+          setDismissedContinueIds((prev) => {
+            const next = new Set(prev);
+            next.add(historyId);
+            return next;
+          })
+        }
+      />
 
       <RecentlyAddedShelf
         items={recentlyAdded}
@@ -701,6 +682,27 @@ export const MediaSearch: React.FC<MediaSearchProps> = React.memo(({
             onInspectSuggestion={handleInspectSuggestion}
           />
 
+          <SavedFilterPresetsBar
+            customPresets={customPresets}
+            activePresetId={activePresetId}
+            isAnyFilterActive={isAnyFilterActive}
+            onApplyPreset={handleApplyFilterPreset}
+            onSaveCurrentPreset={(name) =>
+              saveCustomPreset(name, {
+                selectedType,
+                originFilter,
+                activeCategory,
+                selectedGenres,
+                minRating,
+                sortBy,
+                searchQuery,
+                yearMin: yearRange[0],
+                yearMax: yearRange[1],
+              })
+            }
+            onDeletePreset={deleteCustomPreset}
+          />
+
           <MediaResultsHeaderBar
             totalCount={sortedAndFilteredMedia.length}
             activeCategory={activeCategory}
@@ -711,6 +713,11 @@ export const MediaSearch: React.FC<MediaSearchProps> = React.memo(({
             onChangeSort={setSortBy}
             minRating={minRating}
             onChangeMinRating={setMinRating}
+            availablePersonalTags={availablePersonalTags}
+            selectedPersonalTag={selectedPersonalTag}
+            onChangePersonalTag={setSelectedPersonalTag}
+            minPersonalRating={minPersonalRating}
+            onChangeMinPersonalRating={setMinPersonalRating}
             isIndexedQuerying={isIndexedQuerying}
             topAffinityGenres={topAffinityGenres}
             totalWatchEventsCount={totalWatchEventsCount}
@@ -726,6 +733,19 @@ export const MediaSearch: React.FC<MediaSearchProps> = React.memo(({
               onSearchWeb={(title) => handleOpenCategorizerForTitle(title)}
             />
           )}
+
+          <MediaBulkActionsBar
+            isSelectMode={isBulkSelectMode}
+            selectedCount={bulkSelectedIds.size}
+            visibleCount={sortedAndFilteredMedia.length}
+            collections={customCollections}
+            onToggleSelectMode={toggleSelectMode}
+            onSelectAllVisible={selectAllVisible}
+            onClearSelection={clearSelection}
+            onBulkAddToWatchlist={bulkAddToWatchlist}
+            onBulkMarkWatched={bulkMarkWatched}
+            onBulkAddToCollection={bulkAddToCollection}
+          />
 
           <MediaCollectionsGridPanel
             activeCollectionTab={activeCollectionTab}
@@ -744,33 +764,43 @@ export const MediaSearch: React.FC<MediaSearchProps> = React.memo(({
             shouldReduceMotion={shouldReduceMotion}
             onSelectCollection={setSelectedUniverseModal}
           >
-            <VirtualizedMediaGrid
-              items={sortedAndFilteredMedia}
-              layoutKey={`${selectedType}-${originFilter}-${activeCategory}-${selectedGenres.join(',')}-${yearRange[0]}-${yearRange[1]}-${minRating}-${debouncedSearchQuery}-${sortBy}`}
-              enableVirtualization={enableVirtualization}
-              pushedIds={pushedIds}
-              savedDbIds={savedDbIds}
-              watchlistIds={watchlistIds}
-              expandedCardIds={expandedCardIds}
-              watchedItemsMap={watchedItemsMap}
-              fileIntegrityMap={fileIntegrityMap}
-              mediaAffinityById={mediaAffinityById}
-              genreAffinityMap={genreAffinityMap}
-              sortBy={sortBy}
-              scanRootPath={scanRootPath}
-              sambaConfig={sambaConfig}
-              onToggleExpand={toggleExpandCard}
-              onToggleWatched={toggleWatchedStatus}
-              onToggleWatchlist={toggleWatchlist}
-              onOpenCategorizer={handleOpenCategorizerForTitle}
-              onPlayMedia={onPlayMedia}
-              onOpenDetails={onOpenDetails}
-              onSelectGenreOrCategory={handleSelectGenreOrCategory}
-              onVerifyFileIntegrity={verifyFileIntegrity}
-              onPushToSamba={handlePush}
-              onSaveToSqlite={handleSaveToSqlite}
-              onOpenInNfoStudio={onOpenInNfoStudio}
-            />
+            {isBulkSelectMode ? (
+              <MediaBulkSelectGrid
+                items={sortedAndFilteredMedia}
+                selectedIds={bulkSelectedIds}
+                onToggleItem={toggleItemSelection}
+              />
+            ) : (
+              <VirtualizedMediaGrid
+                items={sortedAndFilteredMedia}
+                layoutKey={`${selectedType}-${originFilter}-${activeCategory}-${selectedGenres.join(',')}-${yearRange[0]}-${yearRange[1]}-${minRating}-${selectedPersonalTag}-${minPersonalRating}-${debouncedSearchQuery}-${sortBy}`}
+                enableVirtualization={enableVirtualization}
+                pushedIds={pushedIds}
+                savedDbIds={savedDbIds}
+                watchlistIds={watchlistIds}
+                expandedCardIds={expandedCardIds}
+                watchedItemsMap={watchedItemsMap}
+                fileIntegrityMap={fileIntegrityMap}
+                mediaAffinityById={mediaAffinityById}
+                genreAffinityMap={genreAffinityMap}
+                sortBy={sortBy}
+                scanRootPath={scanRootPath}
+                sambaConfig={sambaConfig}
+                onToggleExpand={toggleExpandCard}
+                onToggleWatched={toggleWatchedStatus}
+                onToggleWatchlist={toggleWatchlist}
+                onOpenCategorizer={handleOpenCategorizerForTitle}
+                onPlayMedia={onPlayMedia}
+                onOpenDetails={onOpenDetails}
+                onSelectGenreOrCategory={handleSelectGenreOrCategory}
+                onVerifyFileIntegrity={verifyFileIntegrity}
+                onPushToSamba={handlePush}
+                onSaveToSqlite={handleSaveToSqlite}
+                onOpenInNfoStudio={onOpenInNfoStudio}
+                curationMap={curationMap}
+                onSelectPersonalTag={(tag) => setSelectedPersonalTag((prev) => (prev === tag ? 'all' : tag))}
+              />
+            )}
           </MediaCollectionsGridPanel>
         </main>
       </div>

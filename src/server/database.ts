@@ -8,6 +8,7 @@ import { calculateMediaSizeBytes } from './db/mediaSize';
 import { createThumbnailRepo, type ThumbnailDbRecord } from './db/thumbnailRepo';
 import { createCollectionsRepo } from './db/collectionsRepo';
 import { createBookmarksRepo, type ChapterBookmarkDb } from './db/bookmarksRepo';
+import { createPlaybackSettingsRepo } from './db/playbackSettingsRepo';
 import {
   createMediaRepo,
   type MediaItemDb,
@@ -276,6 +277,10 @@ async function initializeDatabase(initGen: number): Promise<Database> {
       media_id TEXT PRIMARY KEY,
       subtitle_offset_ms INTEGER DEFAULT 0,
       last_watched_seconds INTEGER DEFAULT 0,
+      playback_speed REAL DEFAULT 1.0,
+      user_rating INTEGER DEFAULT 0,
+      custom_tags TEXT DEFAULT '[]',
+      personal_notes TEXT DEFAULT '',
       last_watched_at TEXT DEFAULT (datetime('now'))
     );
 
@@ -400,6 +405,24 @@ async function initializeDatabase(initGen: number): Promise<Database> {
     // Column already exists
   }
 
+  try {
+    dbInstance.run(`ALTER TABLE media_playback_settings ADD COLUMN playback_speed REAL DEFAULT 1.0`);
+  } catch {
+    // Column already exists
+  }
+
+  for (const colSql of [
+    `ALTER TABLE media_playback_settings ADD COLUMN user_rating INTEGER DEFAULT 0`,
+    `ALTER TABLE media_playback_settings ADD COLUMN custom_tags TEXT DEFAULT '[]'`,
+    `ALTER TABLE media_playback_settings ADD COLUMN personal_notes TEXT DEFAULT ''`,
+  ]) {
+    try {
+      dbInstance.run(colSql);
+    } catch {
+      // Column already exists
+    }
+  }
+
   // Migration: ensure all watch_history_log columns exist for existing databases
   const historyColumnsToAdd = [
     `ALTER TABLE watch_history_log ADD COLUMN media_id TEXT`,
@@ -438,8 +461,16 @@ async function initializeDatabase(initGen: number): Promise<Database> {
 // SQLITE OPERATIONS (Extracted to ./db/mediaRepo.ts & ./db/historyRepo.ts)
 // ==========================================
 
-const MAX_PLAYBACK_SETTINGS_CACHE = 200;
-const lastPlaybackSettingsCache = new Map<string, { subtitleOffsetMs: number; lastWatchedSeconds: number }>();
+// Playback settings repository extracted to ./db/playbackSettingsRepo.ts
+const playbackSettingsRepo = createPlaybackSettingsRepo({
+  getDatabase,
+  persistDbToDisk,
+});
+export const {
+  getMediaPlaybackSettings,
+  saveMediaPlaybackSettings,
+  getAllMediaCuration,
+} = playbackSettingsRepo;
 
 const mediaRepo = createMediaRepo({
   getDatabase,
@@ -580,81 +611,6 @@ export const {
   deleteCollectionFromDb,
 } = collectionsRepo;
 
-export async function getMediaPlaybackSettings(mediaId: string) {
-  const db = await getDatabase();
-  const stmt = db.prepare(
-    "SELECT subtitle_offset_ms, last_watched_seconds, last_watched_at FROM media_playback_settings WHERE media_id = ?"
-  );
-  try {
-    stmt.bind([mediaId]);
-    if (!stmt.step()) {
-      return { subtitle_offset_ms: 0, last_watched_seconds: 0, last_watched_at: null };
-    }
-    const row = stmt.getAsObject() as {
-      subtitle_offset_ms?: number;
-      last_watched_seconds?: number;
-      last_watched_at?: string | null;
-    };
-    return {
-      subtitle_offset_ms: row.subtitle_offset_ms ?? 0,
-      last_watched_seconds: row.last_watched_seconds ?? 0,
-      last_watched_at: row.last_watched_at ?? null,
-    };
-  } finally {
-    stmt.free();
-  }
-}
-
-export async function saveMediaPlaybackSettings(mediaId: string, subtitleOffsetMs: number, lastWatchedSeconds: number) {
-  const normalizedOffset = Number.isFinite(subtitleOffsetMs) ? Math.round(subtitleOffsetMs) : 0;
-  const normalizedSeconds = Number.isFinite(lastWatchedSeconds) ? Math.floor(lastWatchedSeconds) : 0;
-  const cached = lastPlaybackSettingsCache.get(mediaId);
-  if (
-    cached &&
-    cached.subtitleOffsetMs === normalizedOffset &&
-    cached.lastWatchedSeconds === normalizedSeconds
-  ) {
-    return;
-  }
-
-  const db = await getDatabase();
-  if (!cached) {
-    const checkStmt = db.prepare(
-      "SELECT subtitle_offset_ms, last_watched_seconds FROM media_playback_settings WHERE media_id = ?"
-    );
-    try {
-      checkStmt.bind([mediaId]);
-      if (checkStmt.step()) {
-        const prev = checkStmt.getAsObject() as {
-          subtitle_offset_ms?: number;
-          last_watched_seconds?: number;
-        };
-        if (Number(prev.subtitle_offset_ms) === normalizedOffset && Number(prev.last_watched_seconds) === normalizedSeconds) {
-          if (lastPlaybackSettingsCache.size >= MAX_PLAYBACK_SETTINGS_CACHE) {
-            const oldest = lastPlaybackSettingsCache.keys().next().value;
-            if (oldest !== undefined) lastPlaybackSettingsCache.delete(oldest);
-          }
-          lastPlaybackSettingsCache.set(mediaId, { subtitleOffsetMs: normalizedOffset, lastWatchedSeconds: normalizedSeconds });
-          return;
-        }
-      }
-    } finally {
-      checkStmt.free();
-    }
-  }
-
-  db.run(
-    `INSERT OR REPLACE INTO media_playback_settings (media_id, subtitle_offset_ms, last_watched_seconds, last_watched_at)
-     VALUES (?, ?, ?, datetime('now'))`,
-    [mediaId, normalizedOffset, normalizedSeconds]
-  );
-  if (lastPlaybackSettingsCache.size >= MAX_PLAYBACK_SETTINGS_CACHE) {
-    const oldest = lastPlaybackSettingsCache.keys().next().value;
-    if (oldest !== undefined) lastPlaybackSettingsCache.delete(oldest);
-  }
-  lastPlaybackSettingsCache.set(mediaId, { subtitleOffsetMs: normalizedOffset, lastWatchedSeconds: normalizedSeconds });
-  persistDbToDisk();
-}
 
 // Chapter bookmarks repository extracted to ./db/bookmarksRepo.ts
 const bookmarksRepo = createBookmarksRepo({
@@ -741,7 +697,7 @@ export async function hardResetAndDeleteDatabaseFiles(): Promise<{
   }
 
   mediaRepo.resetMediaIndexCache();
-  lastPlaybackSettingsCache.clear();
+  playbackSettingsRepo.resetPlaybackSettingsCache();
   vaultStateStore.resetVaultStateCache();
 
   const filesToRemove = [

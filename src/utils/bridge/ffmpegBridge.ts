@@ -32,6 +32,44 @@ export interface FfmpegSidecarReport {
   error?: string | null;
 }
 
+interface TauriPathIntegrityResponse {
+  exists?: boolean;
+  is_dir?: boolean;
+  isDir?: boolean;
+  is_file?: boolean;
+  isFile?: boolean;
+  permissions?: string;
+  size?: number;
+  error?: string | null;
+}
+
+interface TauriFfmpegCodecsResponse {
+  available?: boolean;
+  version?: string;
+  has_h264?: boolean;
+  has_hevc?: boolean;
+  codecs?: string[];
+  os?: string;
+  error?: string;
+}
+
+interface TauriSidecarResponse {
+  available?: boolean;
+  is_bundled?: boolean;
+  isBundled?: boolean;
+  ffmpeg_path?: string;
+  ffmpegPath?: string;
+  ffprobe_path?: string;
+  ffprobePath?: string;
+  version?: string;
+  error?: string | null;
+}
+
+interface TauriShellOutput {
+  code?: number | null;
+  stdout?: string;
+}
+
 export const STANDARD_SYSTEM_FFMPEG_PATHS = [
   '/opt/homebrew/bin/ffmpeg',
   '/usr/local/bin/ffmpeg',
@@ -70,7 +108,7 @@ export const checkPathMetadata = async (path: string): Promise<PathMetadata | nu
   if (isTauriEnvironment()) {
     try {
       const { invoke } = await import('@tauri-apps/api/tauri');
-      const result = await invoke<any>('check_path_integrity', { path });
+      const result = await invoke<TauriPathIntegrityResponse>('check_path_integrity', { path });
       return {
         exists: Boolean(result?.exists),
         isDir: Boolean(result?.is_dir ?? result?.isDir),
@@ -193,7 +231,7 @@ export const checkFfmpegCodecsViaTauri = async (): Promise<FfmpegCodecDiagnostic
   if (isTauriEnvironment()) {
     try {
       const { invoke } = await import('@tauri-apps/api/tauri');
-      const res = await invoke<any>('check_ffmpeg_codecs');
+      const res = await invoke<TauriFfmpegCodecsResponse>('check_ffmpeg_codecs');
       if (res && typeof res === 'object') {
         return {
           available: Boolean(res.available),
@@ -213,7 +251,7 @@ export const checkFfmpegCodecsViaTauri = async (): Promise<FfmpegCodecDiagnostic
 
     try {
       const { Command } = await import('@tauri-apps/api/shell');
-      let versionOutput: any = null;
+      let versionOutput: TauriShellOutput | null = null;
       let matchedCmdName = 'ffmpeg';
       for (const cmdName of ['homebrew-ffmpeg', 'usr-local-ffmpeg', 'usr-bin-ffmpeg', 'ffmpeg']) {
         try {
@@ -278,7 +316,7 @@ export const checkFfmpegCodecsViaTauri = async (): Promise<FfmpegCodecDiagnostic
       message: data.message,
       source: 'server-api',
     };
-  } catch (apiErr: any) {
+  } catch (apiErr: unknown) {
     return {
       available: false,
       version: '',
@@ -286,7 +324,7 @@ export const checkFfmpegCodecsViaTauri = async (): Promise<FfmpegCodecDiagnostic
       hasHevc: false,
       codecs: [],
       os: typeof navigator !== 'undefined' ? navigator.platform : 'unknown',
-      error: apiErr?.message || 'FFmpeg diagnostics unavailable',
+      error: apiErr instanceof Error ? apiErr.message : 'FFmpeg diagnostics unavailable',
       message: 'Failed to probe FFmpeg diagnostics.',
       source: 'fallback',
     };
@@ -297,7 +335,7 @@ export const validateFfmpegSidecar = async (): Promise<FfmpegSidecarReport> => {
   if (isTauriEnvironment()) {
     try {
       const { invoke } = await import('@tauri-apps/api/tauri');
-      const result = await invoke<any>('validate_ffmpeg_sidecar');
+      const result = await invoke<TauriSidecarResponse>('validate_ffmpeg_sidecar');
       return {
         available: Boolean(result?.available),
         isBundled: Boolean(result?.is_bundled ?? result?.isBundled),
@@ -306,12 +344,12 @@ export const validateFfmpegSidecar = async (): Promise<FfmpegSidecarReport> => {
         version: result?.version || '',
         error: result?.error || null,
       };
-    } catch (e: any) {
+    } catch (e: unknown) {
       console.warn('[TauriBridge] validate_ffmpeg_sidecar invoke error:', e);
       return {
         available: false,
         isBundled: false,
-        error: e?.message || String(e),
+        error: e instanceof Error ? e.message : String(e),
       };
     }
   }

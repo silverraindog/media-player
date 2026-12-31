@@ -25,6 +25,7 @@ import {
 } from '../utils/commandPaletteSearch';
 import { buildUnifiedCollections } from '../utils/collections';
 import { apiCall } from '../lib/api';
+import { usePersonalCurationMap } from '../utils/personalCurationStore';
 
 interface CommandPaletteModalProps {
   isOpen: boolean;
@@ -105,19 +106,22 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     }));
   }, [mediaLibrary, customCollections]);
 
+  const curationMap = usePersonalCurationMap();
+
   const filtered = useMemo(
     () =>
       filterCommandPaletteItems({
         query,
         mediaLibrary,
         collections: searchableCollections,
+        curationMap,
         maxActions: query.trim() ? 6 : 4,
         maxTabs: query.trim() ? 6 : 4,
         maxCollections: query.trim() ? 5 : 3,
         maxTracks: query.trim() ? 8 : 4,
         maxMedia: query.trim() ? 8 : 6,
       }),
-    [query, mediaLibrary, searchableCollections]
+    [query, mediaLibrary, searchableCollections, curationMap]
   );
 
   const flatRows: FlatPaletteRow[] = useMemo(() => {
@@ -548,6 +552,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                           const idx = rowCursor++;
                           const isSelected = idx === selectedIndex;
                           const TypeIcon = media.type === 'movie' ? Film : media.type === 'album' ? Music : Tv;
+                          const curation = curationMap[media.id];
                           return (
                             <div
                               key={media.id}
@@ -570,10 +575,16 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                                         {media.year}
                                       </span>
                                     ) : null}
+                                    {curation && curation.userRating > 0 && (
+                                      <span className="text-[10px] font-mono tabular-nums text-amber-300 shrink-0">
+                                        My {curation.userRating}/10
+                                      </span>
+                                    )}
                                   </div>
                                   <div className="text-[11px] text-slate-400 truncate">
                                     {media.type.toUpperCase()}
                                     {media.genres?.length ? ` · ${media.genres.slice(0, 3).join(', ')}` : ''}
+                                    {curation?.customTags?.length ? ` · Tags: ${curation.customTags.slice(0, 3).join(', ')}` : ''}
                                   </div>
                                 </div>
                               </div>

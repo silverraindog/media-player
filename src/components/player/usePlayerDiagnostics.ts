@@ -31,6 +31,23 @@ export interface UsePlayerDiagnosticsOptions {
   setPlaybackError: (err: string | null) => void;
 }
 
+interface PathHealthState {
+  error?: string;
+  rawInput?: string;
+  cleanInput?: string;
+  result?: string;
+  isRelative?: boolean;
+  isTauriProtocol?: boolean;
+  startsInVolumes?: boolean;
+  timestamp?: number;
+}
+
+interface TauriDiagWindowCarrier {
+  __TAURI__?: { convertFileSrc?: (path: string) => string };
+  __TAURI_IPC__?: unknown;
+  __EXPRESS_PORT__?: number;
+}
+
 export function usePlayerDiagnostics({
   activeFilePath,
   streamUrl,
@@ -43,7 +60,7 @@ export function usePlayerDiagnostics({
   getActiveVideoElement,
   setPlaybackError,
 }: UsePlayerDiagnosticsOptions) {
-  const [pathHealth, setPathHealth] = useState<any>(null);
+  const [pathHealth, setPathHealth] = useState<PathHealthState | null>(null);
   const [networkStats, setNetworkStats] = useState<NetworkProbeStats | null>(null);
   const [isProbingNetwork, setIsProbingNetwork] = useState(false);
   const [videoSrcReport, setVideoSrcReport] = useState<VideoSrcDiagnostic | null>(null);
@@ -78,7 +95,7 @@ export function usePlayerDiagnostics({
   useEffect(() => {
     if (!showDiagnosticOverlay || diagView !== 'protocol') return;
 
-    const tauri = (window as any).__TAURI__;
+    const tauri = (window as unknown as TauriDiagWindowCarrier).__TAURI__;
     const convert = tauri?.convertFileSrc;
 
     if (!convert) {
@@ -113,15 +130,16 @@ export function usePlayerDiagnostics({
       }
       if (!urlToProbe) return;
 
+      const diagWin = typeof window !== 'undefined' ? (window as unknown as TauriDiagWindowCarrier) : null;
       if (
-        typeof window !== 'undefined' &&
+        diagWin &&
         urlToProbe.startsWith('/') &&
         (window.location.protocol === 'tauri:' ||
           window.location.origin.includes('tauri.localhost') ||
-          Boolean((window as any).__TAURI__) ||
-          Boolean((window as any).__TAURI_IPC__))
+          Boolean(diagWin.__TAURI__) ||
+          Boolean(diagWin.__TAURI_IPC__))
       ) {
-        const backendPort = (window as any).__EXPRESS_PORT__ || 3000;
+        const backendPort = diagWin.__EXPRESS_PORT__ || 3000;
         urlToProbe = `http://localhost:${backendPort}${urlToProbe}`;
       }
 
@@ -174,7 +192,7 @@ export function usePlayerDiagnostics({
               : null,
           rawHeaders: Object.fromEntries(res.headers.entries()),
         });
-      } catch (err: any) {
+      } catch (err: unknown) {
         const elapsed = Math.round(performance.now() - start);
         setNetworkStats({
           timestamp: Date.now(),
@@ -191,7 +209,10 @@ export function usePlayerDiagnostics({
           hasAcceptRangesBytes: false,
           hasValidContentRange: false,
           corsHeadersExposed: false,
-          error: err?.message || 'Connection refused or CORS headers blocking range response inspection',
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Connection refused or CORS headers blocking range response inspection',
         });
       } finally {
         setIsProbingNetwork(false);

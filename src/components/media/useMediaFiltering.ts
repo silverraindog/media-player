@@ -1,5 +1,6 @@
 import { useState, useMemo, useEffect } from 'react';
-import type { MediaMetadata, MediaSortOption, MediaType } from '../../types';
+import type { MediaMetadata, MediaSortOption, MediaType, WatchHistoryItem } from '../../types';
+import type { PersonalCurationData } from '../../utils/mediaCurationHelpers';
 import { buildLocalPosterDataUri } from '../../utils/artworkFallback';
 import { isMediaUncategorized } from '../../utils/mediaExtractor';
 import {
@@ -19,7 +20,7 @@ import {
 
 export interface UseMediaFilteringOptions {
   mediaLibrary: MediaMetadata[];
-  rawHistory: any[];
+  rawHistory: WatchHistoryItem[];
   selectedType: 'all' | MediaType | 'collections';
   originFilter: 'all' | 'imported' | 'curated';
   activeCategory: string;
@@ -32,6 +33,9 @@ export interface UseMediaFilteringOptions {
   minRating: number;
   sortBy: MediaSortOption;
   debouncedSearchQuery: string;
+  curationMap?: Record<string, PersonalCurationData>;
+  selectedPersonalTag?: string;
+  minPersonalRating?: number;
 }
 
 export function useMediaFiltering({
@@ -49,6 +53,9 @@ export function useMediaFiltering({
   minRating,
   sortBy,
   debouncedSearchQuery,
+  curationMap = {},
+  selectedPersonalTag = 'all',
+  minPersonalRating = 0,
 }: UseMediaFilteringOptions) {
   const safeMediaLibrary = useMemo(() => {
     if (!Array.isArray(mediaLibrary)) return [];
@@ -129,18 +136,18 @@ export function useMediaFiltering({
           signal: controller.signal,
         });
         if (!res.ok) return;
-        const data = await res.json();
+        const data = (await res.json()) as { success?: boolean; items?: Array<{ id?: string }> };
         if (data?.success && Array.isArray(data.items) && data.items.length > 0) {
           const order = new Map<string, number>();
-          data.items.forEach((row: any, idx: number) => {
+          data.items.forEach((row, idx: number) => {
             if (row?.id) order.set(String(row.id), idx);
           });
           setIndexedOrderIds(order);
         } else {
           setIndexedOrderIds(null);
         }
-      } catch (err: any) {
-        if (err?.name !== 'AbortError') {
+      } catch (err: unknown) {
+        if (!(err instanceof Error && err.name === 'AbortError')) {
           console.warn('[MediaSearch] Indexed SQLite query skipped:', err);
         }
       } finally {
@@ -359,6 +366,18 @@ export function useMediaFiltering({
         continue;
       }
 
+      const personalCuration = curationMap[media.id];
+      if (minPersonalRating > 0 && (personalCuration?.userRating || 0) < minPersonalRating) {
+        continue;
+      }
+      if (selectedPersonalTag !== 'all') {
+        const targetTag = selectedPersonalTag.trim().toLowerCase();
+        const hasTag = (personalCuration?.customTags || []).some(
+          (t) => t.trim().toLowerCase() === targetTag
+        );
+        if (!hasTag) continue;
+      }
+
       if (q) {
         if (genreTagMatch) {
           const hasGenreMatch = idx.genresLower.some((g) => g.includes(genreTagTarget));
@@ -373,7 +392,11 @@ export function useMediaFiltering({
           filtered.push(media);
           continue;
         }
-        const score = computeMediaSearchScore(q, queryWords, idx);
+        const tagMatch = (personalCuration?.customTags || []).some((t) =>
+          t.toLowerCase().includes(q)
+        );
+        const notesMatch = (personalCuration?.personalNotes || '').toLowerCase().includes(q);
+        const score = computeMediaSearchScore(q, queryWords, idx) + (tagMatch ? 450 : notesMatch ? 200 : 0);
         if (score > 0) {
           scores.set(media.id, score);
           filtered.push(media);
@@ -395,6 +418,9 @@ export function useMediaFiltering({
     yearRange,
     minRating,
     debouncedSearchQuery,
+    curationMap,
+    selectedPersonalTag,
+    minPersonalRating,
   ]);
 
   const sortedAndFilteredMedia = useMemo(() => {

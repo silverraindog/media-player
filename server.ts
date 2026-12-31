@@ -217,12 +217,40 @@ export async function startServer() {
   let viteServer: Awaited<ReturnType<typeof createViteServer>> | null = null;
 
   if (process.env.NODE_ENV !== 'production') {
-    const disableHmr = process.env.DISABLE_HMR === 'true';
+    // Express runs in middlewareMode on a single proxied port without attaching a WS upgrade server,
+    // so leave Vite HMR/WebSocket disabled unless explicitly opted in. Vite 8 still emits
+    // transport.connect() inside @vite/client even with hmr:false/ws:false, which causes
+    // "WebSocket closed without opened" errors in the browser console.
+    const enableHmr = process.env.ENABLE_HMR === 'true' && process.env.DISABLE_HMR !== 'true';
+    const disableClientWsPlugin = {
+      name: 'sambavault-disable-vite-client-ws',
+      enforce: 'post' as const,
+      transform(code: string, id: string) {
+        if (
+          id.includes('@vite/client') ||
+          id.endsWith('/vite/dist/client/client.mjs') ||
+          id.endsWith('\\vite\\dist\\client\\client.mjs')
+        ) {
+          const target = 'transport.connect(createHMRHandler(handleMessage));';
+          if (code.includes(target)) {
+            return {
+              code: code.replace(
+                target,
+                '/* HMR WebSocket disabled by SambaVault server middleware mode */'
+              ),
+              map: null,
+            };
+          }
+        }
+        return null;
+      },
+    };
     const vitePromise = createViteServer({
+      plugins: enableHmr ? [] : [disableClientWsPlugin],
       server: {
         middlewareMode: true,
-        hmr: disableHmr ? false : undefined,
-        ws: disableHmr ? false : undefined,
+        hmr: enableHmr ? undefined : false,
+        ws: enableHmr ? undefined : false,
       },
       appType: 'spa',
     }).then((vite) => {

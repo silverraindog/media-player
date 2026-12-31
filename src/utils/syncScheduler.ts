@@ -215,7 +215,7 @@ export function calculateNextRunDate(cronExpr: string, fromDate: Date = new Date
 
 export class SyncSchedulerEngine {
   private config: SyncScheduleConfig = DEFAULT_SYNC_SCHEDULE_CONFIG;
-  private intervalTimer: any = null;
+  private intervalTimer: ReturnType<typeof setInterval> | null = null;
   private syncCallback: (() => Promise<void>) | null = null;
   private storageKey = 'samba_vault_sync_schedule';
 
@@ -310,8 +310,9 @@ export class SyncSchedulerEngine {
 
       try {
         await this.triggerSyncNow('automated_schedule');
-      } catch (err: any) {
-        logger.error(`Scheduled Sync execution failed: ${err?.message || err}`, 'Scheduler');
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        logger.error(`Scheduled Sync execution failed: ${msg}`, 'Scheduler');
       }
     }
   }
@@ -343,8 +344,9 @@ export class SyncSchedulerEngine {
         nextRunAt: nextDate.toISOString(),
         consecutiveFailures: 0,
       });
-    } catch (err: any) {
-      const summary = `Sync failed: ${err?.message || err}`;
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const summary = `Sync failed: ${msg}`;
       logger.error(`Scheduled Background Sync Error: ${summary}`, 'Scheduler');
 
       const nextFailures = (this.config.consecutiveFailures || 0) + 1;

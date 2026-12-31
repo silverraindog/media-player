@@ -93,12 +93,31 @@ export function stripDeadBlobUrls(item: MediaMetadata): MediaMetadata {
   return cleaned;
 }
 
-export function hydrateMediaRecord(row: any): MediaMetadata | null {
+export interface SqliteMediaRowInput {
+  id?: string;
+  media_type?: MediaType | string;
+  title?: string;
+  original_title?: string;
+  synopsis?: string;
+  year?: number;
+  rating?: number;
+  poster_url?: string;
+  fanart_url?: string;
+  genres?: string | string[];
+  recommended_folder?: string;
+  file_path?: string;
+  raw_data?: string | Partial<MediaMetadata>;
+}
+
+export function hydrateMediaRecord(row: SqliteMediaRowInput | null | undefined): MediaMetadata | null {
   if (!row) return null;
-  let parsedRaw: any = null;
+  let parsedRaw: (Partial<MediaMetadata> & { id?: string; title?: string }) | null = null;
   if (row.raw_data) {
     try {
-      parsedRaw = typeof row.raw_data === 'string' ? JSON.parse(row.raw_data) : row.raw_data;
+      parsedRaw =
+        typeof row.raw_data === 'string'
+          ? (JSON.parse(row.raw_data) as Partial<MediaMetadata>)
+          : row.raw_data;
     } catch (err) {
       console.warn('[AppSync] Failed to parse raw_data JSON for media row:', row.id, err);
     }
@@ -140,7 +159,7 @@ export function hydrateMediaRecord(row: any): MediaMetadata | null {
       : 'movie';
 
   return stripDeadBlobUrls({
-    id: row.id,
+    id: row.id || '',
     type: normalizedType,
     title: row.title || 'Untitled',
     originalTitle: row.original_title || row.title || 'Untitled',
@@ -167,7 +186,8 @@ export async function buildImportedMediaItemsFromInputs(
       const cleanName = entry.split('/').pop() || entry;
       return { path: entry, rel_path: entry, name: cleanName, is_dir: false };
     }
-    const relPath = (entry as any).webkitRelativePath || (entry as any).path || entry.name;
+    const fileWithPaths = entry as File & { webkitRelativePath?: string; path?: string };
+    const relPath = fileWithPaths.webkitRelativePath || fileWithPaths.path || entry.name;
     return { path: relPath, rel_path: relPath, name: entry.name, is_dir: false };
   });
 

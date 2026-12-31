@@ -1,6 +1,8 @@
-import React from 'react';
-import { Sparkles, ChevronRight, Star } from 'lucide-react';
-import { MediaMetadata } from '../../types';
+import React, { useMemo, useRef } from 'react';
+import { ChevronLeft, ChevronRight, Sparkles, Star } from 'lucide-react';
+import type { MediaMetadata } from '../../types';
+import { rankSimilarMedia } from '../../utils/similarMediaHelpers';
+import { buildLocalPosterDataUri } from '../../utils/artworkFallback';
 
 interface SimilarMediaSectionProps {
   media: MediaMetadata;
@@ -13,53 +15,59 @@ interface SimilarMediaSectionProps {
 
 export const SimilarMediaSection: React.FC<SimilarMediaSectionProps> = ({
   media,
-  mediaLibrary,
+  mediaLibrary = [],
   setMedia,
   setActiveSeasonTab,
   setSelectedEpisodeNumber,
   onSelectMedia,
 }) => {
-  if (!mediaLibrary || mediaLibrary.length === 0) return null;
+  const railRef = useRef<HTMLDivElement>(null);
 
-  // Calculate similar media based on shared genres and studio tags
-  const currentGenres = new Set((media.genres || []).map(g => g.toLowerCase().trim()));
-  const currentStudio = media.studio ? media.studio.toLowerCase().trim() : '';
-
-  const scored = mediaLibrary
-    .filter((m) => m.id !== media.id)
-    .map((m) => {
-      let score = 0;
-      const mGenres = (m.genres || []).map(g => g.toLowerCase().trim());
-      const sharedGenres = mGenres.filter(g => currentGenres.has(g));
-      score += sharedGenres.length * 3;
-
-      if (currentStudio && m.studio && m.studio.toLowerCase().trim() === currentStudio) {
-        score += 5;
-      }
-
-      if (m.type === media.type) {
-        score += 2;
-      }
-
-      return { item: m, score, sharedGenres };
-    })
-    .filter((s) => s.score > 0)
-    .sort((a, b) => b.score - a.score)
-    .slice(0, 6);
+  const scored = useMemo(() => rankSimilarMedia(media, mediaLibrary, 10), [media, mediaLibrary]);
 
   if (scored.length === 0) return null;
 
+  const scrollRail = (dir: 'left' | 'right') => {
+    railRef.current?.scrollBy({ left: dir === 'left' ? -300 : 300, behavior: 'smooth' });
+  };
+
   return (
     <div className="space-y-3 bg-slate-950/80 border border-indigo-500/30 rounded-xl p-4">
-      <div className="flex items-center justify-between">
-        <h3 className="text-xs font-bold text-indigo-300 uppercase tracking-wider flex items-center gap-1.5">
-          <Sparkles className="w-4 h-4 text-indigo-400" />
-          <span>Similar Media & Studio Recommendations ({scored.length})</span>
-        </h3>
-        <span className="text-[10px] text-slate-400">Matched by shared genres & studio tags</span>
+      <div className="flex items-center justify-between gap-2">
+        <div>
+          <h3 className="text-xs font-bold text-indigo-300 uppercase tracking-wider flex items-center gap-1.5">
+            <Sparkles className="w-4 h-4 text-indigo-400" />
+            <span>Similar Titles Rail ({scored.length})</span>
+          </h3>
+          <p className="text-[11px] text-slate-400 mt-0.5">
+            Ranked by shared genres, cast, directors, studio, and era
+          </p>
+        </div>
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => scrollRail('left')}
+            aria-label="Scroll similar titles left"
+            className="p-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 hover:text-white cursor-pointer"
+          >
+            <ChevronLeft className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => scrollRail('right')}
+            aria-label="Scroll similar titles right"
+            className="p-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 hover:text-white cursor-pointer"
+          >
+            <ChevronRight className="w-3.5 h-3.5" />
+          </button>
+        </div>
       </div>
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-        {scored.map(({ item, sharedGenres }) => (
+
+      <div
+        ref={railRef}
+        className="flex items-stretch gap-3 overflow-x-auto pb-2 snap-x snap-mandatory scrollbar-thin scrollbar-thumb-slate-700"
+      >
+        {scored.map(({ item, matchReasons }) => (
           <button
             key={item.id}
             type="button"
@@ -73,30 +81,31 @@ export const SimilarMediaSection: React.FC<SimilarMediaSectionProps> = ({
               }
               if (onSelectMedia) onSelectMedia(item);
             }}
-            className="group flex items-center gap-3 p-2.5 rounded-xl bg-slate-900 border border-slate-800 hover:border-indigo-500/50 hover:bg-slate-850 transition text-left cursor-pointer shadow-sm"
+            className="group snap-start shrink-0 w-60 flex items-center gap-3 p-2.5 rounded-xl bg-slate-900 border border-slate-800 hover:border-indigo-500/60 hover:bg-slate-800/80 transition text-left cursor-pointer"
           >
             <div className="w-12 h-16 rounded-lg overflow-hidden bg-slate-950 shrink-0 border border-slate-700">
-              <img src={item.posterUrl} alt={item.title} className="w-full h-full object-cover group-hover:scale-105 transition" />
+              <img
+                src={item.posterUrl || buildLocalPosterDataUri(item.title, item.type)}
+                alt={item.title}
+                referrerPolicy="no-referrer"
+                className="w-full h-full object-cover group-hover:scale-105 transition"
+              />
             </div>
             <div className="min-w-0 flex-1 space-y-1">
               <h4 className="text-xs font-bold text-white group-hover:text-indigo-300 transition truncate">
                 {item.title}
               </h4>
-              <div className="flex items-center gap-2 text-[10px] text-slate-400">
+              <div className="flex items-center gap-2 text-[10px] text-slate-400 font-mono tabular-nums">
                 <span>{item.year}</span>
-                <span className="flex items-center gap-0.5 text-amber-300">
-                  <Star className="w-3 h-3 fill-amber-300" /> {item.rating.toFixed(1)}
+                <span aria-hidden="true">·</span>
+                <span className="inline-flex items-center gap-0.5 text-amber-300">
+                  <Star className="w-3 h-3 fill-amber-300" /> {Number(item.rating || 0).toFixed(1)}
                 </span>
-                {item.studio && <span className="truncate max-w-[90px]">{item.studio}</span>}
               </div>
-              {sharedGenres.length > 0 && (
-                <div className="flex flex-wrap gap-1 pt-0.5">
-                  {sharedGenres.slice(0, 2).map((g, i) => (
-                    <span key={i} className="px-1.5 py-0.5 rounded bg-indigo-950 text-indigo-300 text-[9px]">
-                      {g}
-                    </span>
-                  ))}
-                </div>
+              {matchReasons.length > 0 && (
+                <p className="text-[10px] text-indigo-300 truncate">
+                  {matchReasons.slice(0, 2).join(' · ')}
+                </p>
               )}
             </div>
             <ChevronRight className="w-4 h-4 text-slate-500 group-hover:text-indigo-300 shrink-0" />

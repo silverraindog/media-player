@@ -12,6 +12,7 @@ import {
   HardDrive,
   Layers,
   Music,
+  Printer,
   RefreshCw,
   Star,
   Tv,
@@ -31,6 +32,8 @@ interface StatsHeaderAndKpisProps {
   onChangeStorageUnit: (unit: 'GB' | 'MB') => void;
   onRefreshStats: () => void;
   onExportJson: () => void;
+  onExportCsv?: () => void;
+  onOpenPrintableSummary?: () => void;
   onNavigateToVault: () => void;
   onChangeMediaType: (type: 'all' | MediaType) => void;
   onChangeGenreSort: (sort: GenreSortOption) => void;
@@ -47,6 +50,8 @@ export const StatsHeaderAndKpis: React.FC<StatsHeaderAndKpisProps> = ({
   onChangeStorageUnit,
   onRefreshStats,
   onExportJson,
+  onExportCsv,
+  onOpenPrintableSummary,
   onNavigateToVault,
   onChangeMediaType,
   onChangeGenreSort,
@@ -112,11 +117,36 @@ export const StatsHeaderAndKpis: React.FC<StatsHeaderAndKpisProps> = ({
             id="export-stats-btn"
             onClick={onExportJson}
             disabled={!statsData}
-            className="px-3.5 py-1.5 bg-slate-800/90 hover:bg-slate-750 text-slate-200 hover:text-white border border-slate-700/80 rounded-lg text-xs font-medium flex items-center gap-2 transition-colors"
+            className="px-3.5 py-1.5 bg-slate-800/90 hover:bg-slate-750 text-slate-200 hover:text-white border border-slate-700/80 rounded-lg text-xs font-medium flex items-center gap-2 transition-colors disabled:opacity-50"
           >
             <Download className="w-3.5 h-3.5 text-emerald-400" />
             <span>Export JSON</span>
           </button>
+
+          {onExportCsv && (
+            <button
+              id="export-stats-csv-btn"
+              onClick={onExportCsv}
+              disabled={!statsData}
+              className="px-3.5 py-1.5 bg-slate-800/90 hover:bg-slate-750 text-slate-200 hover:text-white border border-slate-700/80 rounded-lg text-xs font-medium flex items-center gap-2 transition-colors disabled:opacity-50"
+            >
+              <Download className="w-3.5 h-3.5 text-cyan-400" />
+              <span>Export CSV</span>
+            </button>
+          )}
+
+          {onOpenPrintableSummary && (
+            <button
+              id="print-stats-summary-btn"
+              type="button"
+              onClick={onOpenPrintableSummary}
+              disabled={!statsData}
+              className="px-3.5 py-1.5 bg-slate-800/90 hover:bg-slate-750 text-slate-200 hover:text-white border border-slate-700/80 rounded-lg text-xs font-medium flex items-center gap-2 transition-colors disabled:opacity-50 cursor-pointer"
+            >
+              <Printer className="w-3.5 h-3.5 text-amber-400" />
+              <span>Print Summary</span>
+            </button>
+          )}
 
           <button
             id="goto-sqlite-vault-btn"

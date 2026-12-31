@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
-import type { MediaMetadata, MediaType } from '../../types';
+import type { MediaMetadata, MediaType, SqliteMediaItem, WatchHistoryItem } from '../../types';
 import { buildLocalPosterDataUri } from '../../utils/artworkFallback';
 import { logger } from '../../utils/loggerService';
 import { listMountedVolumes } from '../../utils/tauriBridge';
@@ -48,7 +48,7 @@ export function useMediaLibraryPersistence({
   >({});
   const watchedItemsMapRef = useRef(watchedItemsMap);
   watchedItemsMapRef.current = watchedItemsMap;
-  const [rawHistory, setRawHistory] = useState<any[]>([]);
+  const [rawHistory, setRawHistory] = useState<WatchHistoryItem[]>([]);
 
   const [savedDbIds, setSavedDbIds] = useState<Record<string, boolean>>({});
   const [fileIntegrityMap, setFileIntegrityMap] = useState<
@@ -62,12 +62,12 @@ export function useMediaLibraryPersistence({
         if (!res.ok) {
           throw new Error(await readResponseError(res));
         }
-        const data = await res.json();
+        const data = (await res.json()) as { success?: boolean; history?: WatchHistoryItem[] };
         if (!isCancelledRef?.cancelled && data.success && Array.isArray(data.history)) {
           setRawHistory(data.history);
           const map: Record<string, { isCompleted: boolean; progress: number }> = {};
-          data.history.forEach((h: any) => {
-            const isComp = h.is_completed || (h.progress_percentage || 0) >= 90;
+          data.history.forEach((h) => {
+            const isComp = Boolean(h.is_completed) || (h.progress_percentage || 0) >= 90;
             if (h.media_id) {
               map[h.media_id] = { isCompleted: isComp, progress: h.progress_percentage || 0 };
             }
@@ -109,9 +109,12 @@ export function useMediaLibraryPersistence({
         if (!res.ok) {
           throw new Error(await readResponseError(res));
         }
-        const data = await res.json();
+        const data = (await res.json()) as {
+          success?: boolean;
+          watchlist?: Array<{ media_id: string }>;
+        };
         if (!isCancelledRef?.cancelled && data.success && Array.isArray(data.watchlist)) {
-          const idSet = new Set<string>(data.watchlist.map((item: any) => item.media_id));
+          const idSet = new Set<string>(data.watchlist.map((item) => item.media_id));
           setWatchlistIds(idSet);
           setRetryBanner((prev) => (prev?.source === 'watchlist' ? null : prev));
         }
@@ -153,7 +156,7 @@ export function useMediaLibraryPersistence({
       if (!res.ok) {
         throw new Error(await readResponseError(res));
       }
-      const data = await res.json();
+      const data = (await res.json()) as { success?: boolean; items?: SqliteMediaItem[] };
       if (data.success && Array.isArray(data.items)) {
         const currentLibrary = mediaLibraryRef.current || [];
         const byId = new Map<string, MediaMetadata>();
@@ -163,7 +166,7 @@ export function useMediaLibraryPersistence({
           if (m.title) byTitle.set(m.title.toLowerCase(), m);
         }
 
-        const mapped: MediaMetadata[] = data.items.map((row: any) => {
+        const mapped: MediaMetadata[] = data.items.map((row) => {
           const existing =
             byId.get(row.id) || (row.title ? byTitle.get(String(row.title).toLowerCase()) : undefined);
           if (existing) return existing;
@@ -188,6 +191,7 @@ export function useMediaLibraryPersistence({
             overview: row.synopsis || 'Recently added media title',
             genres: parsedGenres.length > 0 ? parsedGenres : ['Drama'],
             recommendedFolderStructure: row.recommended_folder || `Media/${row.title}/`,
+            recommendedFilenames: [],
             source: 'sqlite-recent',
           };
         });
@@ -356,9 +360,10 @@ export function useMediaLibraryPersistence({
         { testedPaths: uniqueCandidates.slice(0, 10) }
       );
       setFileIntegrityMap((prev) => ({ ...prev, [media.id]: 'corrupted' }));
-    } catch (err: any) {
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
       logger.error(
-        `[File Integrity] Check error for "${media.title}": ${err?.message || err}`,
+        `[File Integrity] Check error for "${media.title}": ${msg}`,
         'Database'
       );
       setFileIntegrityMap((prev) => ({ ...prev, [media.id]: 'corrupted' }));

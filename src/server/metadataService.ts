@@ -53,8 +53,8 @@ export async function callGeminiWithTimeout(prompt: string, timeoutMs: number = 
       });
 
     return await Promise.race([aiPromise, timeoutPromise]);
-  } catch (err: any) {
-    console.warn('Gemini invocation error:', err?.message || err);
+  } catch (err: unknown) {
+    console.warn('Gemini invocation error:', err instanceof Error ? err.message : String(err));
     return null;
   }
 }
@@ -77,6 +77,73 @@ export async function fetchWithTimeout(
   }
 }
 
+export interface OmdbResponse {
+  Response?: string;
+  Title?: string;
+  Year?: string;
+  Plot?: string;
+  Genre?: string;
+  Poster?: string;
+  imdbRating?: string;
+  Actors?: string;
+  [key: string]: unknown;
+}
+
+export interface NormalizedEpisodeMetadata {
+  seasonNumber: number;
+  episodeNumber: number;
+  title?: string;
+  airDate?: string;
+  plot: string;
+  rating: number;
+  thumbUrl?: string;
+}
+
+interface TvMazeCastEntry {
+  person?: { name?: string };
+  character?: { name?: string };
+}
+
+interface TvMazeEpisodeEntry {
+  season?: number;
+  number?: number;
+  name?: string;
+  airdate?: string;
+  summary?: string;
+  rating?: { average?: number };
+  image?: { original?: string; medium?: string };
+}
+
+interface TvMazeShowResponse {
+  name?: string;
+  summary?: string;
+  image?: { original?: string; medium?: string };
+  rating?: { average?: number };
+  premiered?: string;
+  genres?: string[];
+  network?: { name?: string };
+  webChannel?: { name?: string };
+  _embedded?: {
+    cast?: TvMazeCastEntry[];
+    episodes?: TvMazeEpisodeEntry[];
+  };
+}
+
+interface ItunesSearchItem {
+  artworkUrl100?: string;
+  trackName?: string;
+  collectionName?: string;
+  releaseDate?: string;
+  longDescription?: string;
+  description?: string;
+  primaryGenreName?: string;
+}
+
+interface ItunesSearchResponse {
+  resultCount?: number;
+  results?: ItunesSearchItem[];
+}
+
 // Helper to fetch metadata from OMDb API (set OMDB_API_KEY in environment / secrets)
 export async function fetchFromOMDb(
   title: string,
@@ -84,7 +151,7 @@ export async function fetchFromOMDb(
   year?: number,
   season?: number,
   episode?: number
-): Promise<any> {
+): Promise<OmdbResponse | null> {
   const apiKey = getOmdbApiKey();
   if (!apiKey) return null;
 
@@ -98,7 +165,7 @@ export async function fetchFromOMDb(
 
     const res = await fetchWithTimeout(url, {}, 2500);
     if (!res.ok) return null;
-    const data = await res.json();
+    const data = (await res.json()) as OmdbResponse;
     if (data.Response === 'False') return null;
     return data;
   } catch (err) {
@@ -116,7 +183,7 @@ export interface SecondaryMetadataResult {
   posterUrl?: string;
   fanartUrl?: string;
   cast?: { name: string; role: string }[];
-  episodes?: any[];
+  episodes?: NormalizedEpisodeMetadata[];
   studio?: string;
   source: string;
 }
@@ -144,7 +211,7 @@ export async function fetchSecondaryMetadataFromTVMazeOrTMDB(
         2500
       );
       if (tvmazeRes.ok) {
-        const data: any = await tvmazeRes.json();
+        const data = (await tvmazeRes.json()) as TvMazeShowResponse;
         if (data && data.name) {
           const overview = (data.summary || '')
             .replace(/<[^>]*>/g, '')
@@ -155,11 +222,11 @@ export async function fetchSecondaryMetadataFromTVMazeOrTMDB(
           const rating = data.rating?.average || 8.4;
           const premiered = data.premiered ? parseInt(data.premiered.substring(0, 4), 10) : year || 2001;
           const genres = data.genres && data.genres.length > 0 ? data.genres : ['Action', 'Drama', 'Thriller'];
-          const cast = (data._embedded?.cast || []).slice(0, 12).map((c: any) => ({
+          const cast = (data._embedded?.cast || []).slice(0, 12).map((c) => ({
             name: c.person?.name || 'Cast Member',
             role: c.character?.name || 'Cast',
           }));
-          const episodes = (data._embedded?.episodes || []).slice(0, 50).map((e: any) => ({
+          const episodes: NormalizedEpisodeMetadata[] = (data._embedded?.episodes || []).slice(0, 50).map((e) => ({
             seasonNumber: e.season || 1,
             episodeNumber: e.number || 1,
             title: e.name,
@@ -196,8 +263,8 @@ export async function fetchSecondaryMetadataFromTVMazeOrTMDB(
       2500
     );
     if (itunesRes.ok) {
-      const data: any = await itunesRes.json();
-      if (data.resultCount > 0 && data.results[0]) {
+      const data = (await itunesRes.json()) as ItunesSearchResponse;
+      if ((data.resultCount ?? 0) > 0 && data.results?.[0]) {
         const item = data.results[0];
         const poster = (item.artworkUrl100 || '').replace('/100x100bb.jpg', '/1000x1000bb.jpg');
         return {
@@ -229,7 +296,7 @@ export interface MediaArtResult {
   genres?: string[];
   rating?: number;
   cast?: { name: string; role: string }[];
-  episodes?: any[];
+  episodes?: NormalizedEpisodeMetadata[];
 }
 
 // Comprehensive artwork and media asset resolver across OMDb, TVMaze, and iTunes
@@ -249,15 +316,16 @@ export async function fetchMediaArt(
         2500
       );
       if (itunesRes.ok) {
-        const itunesData: any = await itunesRes.json();
-        if (itunesData.resultCount > 0 && itunesData.results[0]?.artworkUrl100) {
-          const highResArtwork = itunesData.results[0].artworkUrl100.replace('/100x100bb.jpg', '/1000x1000bb.jpg');
+        const itunesData = (await itunesRes.json()) as ItunesSearchResponse;
+        const firstResult = itunesData.results?.[0];
+        if ((itunesData.resultCount ?? 0) > 0 && firstResult?.artworkUrl100) {
+          const highResArtwork = firstResult.artworkUrl100.replace('/100x100bb.jpg', '/1000x1000bb.jpg');
           return {
             posterUrl: highResArtwork,
             fanartUrl: highResArtwork,
             source: 'itunes',
-            title: itunesData.results[0].collectionName || cleanTitle,
-            genres: itunesData.results[0].primaryGenreName ? [itunesData.results[0].primaryGenreName] : undefined,
+            title: firstResult.collectionName || cleanTitle,
+            genres: firstResult.primaryGenreName ? [firstResult.primaryGenreName] : undefined,
           };
         }
       }

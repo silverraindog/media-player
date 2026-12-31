@@ -20,7 +20,10 @@ import {
   RefreshCw,
   X,
   Shuffle,
+  Plus,
+  FileText,
 } from 'lucide-react';
+import { MusicLyricsDrawer } from './player/MusicLyricsDrawer';
 import { MediaMetadata, TrackMetadata, SambaConfig, SmartPlaylist } from '../types';
 import { SmartPlaylistSidebar } from './SmartPlaylistSidebar';
 import { sanitizeSambaPath } from '../utils/pathSanitizer';
@@ -29,6 +32,17 @@ import {
   saveMusicQueuePrefs,
   sortAlbumTracks,
 } from '../utils/musicQueueHelpers';
+import { CustomAudioPlaylistsPanel } from './music/CustomAudioPlaylistsPanel';
+import {
+  type CustomAudioPlaylist,
+  type CustomAudioPlaylistTrack,
+  createCustomAudioPlaylist,
+  addTrackToPlaylist,
+  removeTrackFromPlaylist,
+  moveTrackInPlaylist,
+  loadCustomAudioPlaylists,
+  saveCustomAudioPlaylists,
+} from '../utils/musicPlaylists';
 
 interface MusicTabProps {
   mediaLibrary: MediaMetadata[];
@@ -50,6 +64,95 @@ export const MusicTab: React.FC<MusicTabProps> = React.memo(({
   const [selectedPlaylistId, setSelectedPlaylistId] = useState<string | null>(null);
   const [playlistError, setPlaylistError] = useState<string | null>(null);
   const [isLoadingPlaylists, setIsLoadingPlaylists] = useState(false);
+  const [customPlaylists, setCustomPlaylists] = useState<CustomAudioPlaylist[]>(() =>
+    loadCustomAudioPlaylists()
+  );
+  const [targetPlaylistId, setTargetPlaylistId] = useState<string>('');
+  const [addedTrackKey, setAddedTrackKey] = useState<string | null>(null);
+  const [lyricsTarget, setLyricsTarget] = useState<{ album: MediaMetadata; trackTitle?: string } | null>(null);
+
+  const persistCustomPlaylists = (next: CustomAudioPlaylist[]) => {
+    setCustomPlaylists(next);
+    saveCustomAudioPlaylists(next);
+  };
+
+  const handleCreateCustomPlaylist = (name: string) => {
+    const created = createCustomAudioPlaylist(name);
+    persistCustomPlaylists([created, ...customPlaylists]);
+    setTargetPlaylistId(created.id);
+  };
+
+  const handleDeleteCustomPlaylist = (id: string) => {
+    const next = customPlaylists.filter((p) => p.id !== id);
+    persistCustomPlaylists(next);
+    if (targetPlaylistId === id) setTargetPlaylistId(next[0]?.id || '');
+  };
+
+  const handleAddTrackToCustom = (album: MediaMetadata, track: TrackMetadata, idx: number) => {
+    let targetId = targetPlaylistId || customPlaylists[0]?.id || '';
+    let working = customPlaylists;
+    if (!targetId) {
+      const created = createCustomAudioPlaylist('My Mix');
+      working = [created];
+      targetId = created.id;
+      setTargetPlaylistId(created.id);
+    }
+    const artist =
+      Array.isArray(album.artists) && album.artists.length > 0
+        ? album.artists.join(', ')
+        : 'Various Artists';
+    const next = working.map((pl) =>
+      pl.id === targetId
+        ? addTrackToPlaylist(pl, {
+            albumId: album.id,
+            albumTitle: album.title || 'Album',
+            artist,
+            posterUrl: album.posterUrl,
+            trackNumber: track.trackNumber || idx + 1,
+            title: track.title || 'Track',
+            duration: track.duration || '0:00',
+            playbackUrl: track.playbackUrl,
+          })
+        : pl
+    );
+    persistCustomPlaylists(next);
+    const key = `${album.id}-${idx}`;
+    setAddedTrackKey(key);
+    window.setTimeout(() => setAddedTrackKey((curr) => (curr === key ? null : curr)), 1200);
+  };
+
+  const handlePlayCustomTrack = (entry: CustomAudioPlaylistTrack) => {
+    const foundAlbum = mediaLibrary.find((m) => m.id === entry.albumId);
+    if (foundAlbum) {
+      const matchTrack = foundAlbum.tracks?.find(
+        (t) => t.title === entry.title || t.trackNumber === entry.trackNumber
+      );
+      onPlayMedia(foundAlbum, matchTrack);
+    } else {
+      onPlayMedia(
+        {
+          id: entry.albumId,
+          title: entry.albumTitle,
+          type: 'album',
+          year: 0,
+          overview: '',
+          genres: ['Music'],
+          rating: 0,
+          posterUrl: entry.posterUrl || '',
+          recommendedFolderStructure: 'Music',
+          recommendedFilenames: [],
+          playbackUrl: entry.playbackUrl,
+        },
+        {
+          trackNumber: entry.trackNumber,
+          title: entry.title,
+          duration: entry.duration,
+          artist: entry.artist,
+          playbackUrl: entry.playbackUrl,
+        }
+      );
+    }
+  };
 
   useEffect(() => {
     fetchPlaylists();
@@ -64,9 +167,13 @@ export const MusicTab: React.FC<MusicTabProps> = React.memo(({
       if (!res.ok || !data?.success || !Array.isArray(data.playlists)) {
         throw new Error(data?.error || data?.message || `Failed to load smart playlists (HTTP ${res.status}).`);
       }
-      setPlaylists(data.playlists);
-    } catch (err: any) {
-      const message = err?.message || 'Failed to fetch playlists.';
+      setPlaylists(
+        (data.playlists as SmartPlaylist[]).filter(
+          (pl) => pl.rules?.kind !== 'smart_collection' && !pl.id.startsWith('smart-col')
+        )
+      );
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'Failed to fetch playlists.';
       console.error('Failed to fetch playlists:', err);
       setPlaylistError(message);
     } finally {
@@ -93,8 +200,8 @@ export const MusicTab: React.FC<MusicTabProps> = React.memo(({
         throw new Error(data?.error || data?.message || `Failed to create playlist (HTTP ${res.status}).`);
       }
       setPlaylists([playlist, ...playlists]);
-    } catch (err: any) {
-      const message = err?.message || 'Failed to create playlist.';
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'Failed to create playlist.';
       console.error('Failed to create playlist:', err);
       setPlaylistError(message);
     }
@@ -110,8 +217,8 @@ export const MusicTab: React.FC<MusicTabProps> = React.memo(({
       }
       setPlaylists(playlists.filter((p) => p.id !== id));
       if (selectedPlaylistId === id) setSelectedPlaylistId(null);
-    } catch (err: any) {
-      const message = err?.message || 'Failed to delete playlist.';
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'Failed to delete playlist.';
       console.error('Failed to delete playlist:', err);
       setPlaylistError(message);
     }
@@ -309,6 +416,34 @@ export const MusicTab: React.FC<MusicTabProps> = React.memo(({
         />
 
         <div className="flex-1 space-y-6">
+          <CustomAudioPlaylistsPanel
+            playlists={customPlaylists}
+            onCreatePlaylist={handleCreateCustomPlaylist}
+            onDeletePlaylist={handleDeleteCustomPlaylist}
+            onMoveTrack={(plId, trkId, dir) =>
+              persistCustomPlaylists(
+                customPlaylists.map((p) => (p.id === plId ? moveTrackInPlaylist(p, trkId, dir) : p))
+              )
+            }
+            onRemoveTrack={(plId, trkId) =>
+              persistCustomPlaylists(
+                customPlaylists.map((p) => (p.id === plId ? removeTrackFromPlaylist(p, trkId) : p))
+              )
+            }
+            onPlayTrack={handlePlayCustomTrack}
+          />
+
+          {lyricsTarget && (
+            <MusicLyricsDrawer
+              embedded
+              isOpen
+              onClose={() => setLyricsTarget(null)}
+              albumId={lyricsTarget.album.id}
+              albumTitle={lyricsTarget.album.title || 'Album'}
+              trackTitle={lyricsTarget.trackTitle || lyricsTarget.album.tracks?.[0]?.title}
+            />
+          )}
+
           {/* Controls Bar: Search & Genre Filters */}
           <div className="flex flex-col md:flex-row items-stretch md:items-center justify-between gap-4 bg-slate-900/90 border border-slate-800 p-4 rounded-xl shadow-lg">
             {/* Search input */}
@@ -464,20 +599,41 @@ export const MusicTab: React.FC<MusicTabProps> = React.memo(({
                             <span>{tracks.length} songs</span>
                           </div>
                           <div className="space-y-1 max-h-24 overflow-y-auto pr-1">
-                            {tracks.slice(0, 3).map((track, idx) => (
-                              <button
-                                key={track?.trackNumber || idx}
-                                onClick={() => onPlayMedia(album, track)}
-                                className="w-full text-left flex items-center justify-between p-1 rounded hover:bg-slate-800/80 text-[11px] text-slate-300 transition cursor-pointer group/track"
-                              >
-                                <span className="truncate pr-2 group-hover/track:text-emerald-300">
-                                  {track?.trackNumber || (idx + 1)}. {track?.title || 'Track'}
-                                </span>
-                                <span className="font-mono text-[10px] text-slate-500 shrink-0">
-                                  {track?.duration || '0:00'}
-                                </span>
-                              </button>
-                            ))}
+                            {tracks.slice(0, 3).map((track, idx) => {
+                              const tKey = `${album.id}-${idx}`;
+                              return (
+                                <div
+                                  key={track?.trackNumber || idx}
+                                  className="w-full flex items-center justify-between gap-1.5 p-1 rounded hover:bg-slate-800/80 text-[11px] text-slate-300 transition group/track"
+                                >
+                                  <button
+                                    type="button"
+                                    onClick={() => onPlayMedia(album, track)}
+                                    className="flex-1 min-w-0 text-left flex items-center justify-between gap-2 cursor-pointer"
+                                  >
+                                    <span className="truncate group-hover/track:text-emerald-300">
+                                      {track?.trackNumber || idx + 1}. {track?.title || 'Track'}
+                                    </span>
+                                    <span className="font-mono text-[10px] text-slate-500 shrink-0">
+                                      {track?.duration || '0:00'}
+                                    </span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleAddTrackToCustom(album, track, idx)}
+                                    title="Add track to custom playlist"
+                                    aria-label={`Add ${track?.title || 'track'} to custom playlist`}
+                                    className="p-0.5 rounded hover:bg-emerald-500/20 text-slate-500 hover:text-emerald-300 shrink-0 cursor-pointer"
+                                  >
+                                    {addedTrackKey === tKey ? (
+                                      <Check className="w-3 h-3 text-emerald-400" />
+                                    ) : (
+                                      <Plus className="w-3 h-3" />
+                                    )}
+                                  </button>
+                                </div>
+                              );
+                            })}
                           </div>
                         </div>
                       )}
@@ -493,6 +649,20 @@ export const MusicTab: React.FC<MusicTabProps> = React.memo(({
                         </button>
 
                         <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setLyricsTarget({
+                                album,
+                                trackTitle: tracks[0]?.title || album.title,
+                              })
+                            }
+                            className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-emerald-300 hover:text-white transition cursor-pointer"
+                            title="Open Lyrics Drawer (LRC / Plain)"
+                            aria-label={`Open lyrics for ${album.title}`}
+                          >
+                            <FileText className="w-3.5 h-3.5" />
+                          </button>
                           <button
                             onClick={() => handleCopyPath(album)}
                             className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white transition cursor-pointer"

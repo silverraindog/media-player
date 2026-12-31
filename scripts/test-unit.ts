@@ -128,7 +128,15 @@ import {
   MIN_SUBTITLE_OFFSET_MS,
   type CueWithOriginals,
 } from '../src/utils/subtitleSyncHelpers';
-import type { MediaCollection, MediaMetadata, SambaConfig, SambaShareNode, WatchHistoryItem, WatchlistItem } from '../src/types';
+import type {
+  LibraryDistributionStatsResponse,
+  MediaCollection,
+  MediaMetadata,
+  SambaConfig,
+  SambaShareNode,
+  WatchHistoryItem,
+  WatchlistItem,
+} from '../src/types';
 import {
   computeWatchProgressPayload,
   findResumeHistoryEntry,
@@ -156,6 +164,66 @@ import {
   sanitizeArchiveEntryName,
 } from '../src/utils/nfoBatchExport';
 import JSZip from 'jszip';
+import {
+  clampPlaybackSpeed,
+  formatPlaybackSpeed,
+  PLAYBACK_SPEED_MAX,
+  PLAYBACK_SPEED_MIN,
+  stepPlaybackSpeed,
+} from '../src/utils/playbackSpeedHelpers';
+import {
+  addTrackToPlaylist,
+  buildCustomPlaylistM3u,
+  createCustomAudioPlaylist,
+  moveTrackInPlaylist,
+  removeTrackFromPlaylist,
+} from '../src/utils/musicPlaylists';
+import { buildContinueWatchingList } from '../src/utils/continueWatching';
+import {
+  buildLibraryStatsCsv,
+  buildLibraryStatsReportJson,
+  extractCodecAndHdrDistribution,
+} from '../src/utils/libraryStatsExport';
+import {
+  buildScreenshotFilename,
+  EMPTY_AB_LOOP,
+  formatAbTimestamp,
+  setAbPointA,
+  setAbPointB,
+  shouldLoopSeek,
+} from '../src/utils/abLoopAndCapture';
+import {
+  buildFilterPreset,
+  BUILT_IN_FILTER_PRESETS,
+  clampUserRating,
+  normalizeCustomTags,
+  sanitizePersonalNotes,
+} from '../src/utils/mediaCurationHelpers';
+import { rankSimilarMedia } from '../src/utils/similarMediaHelpers';
+import { buildWatchActivitySummary } from '../src/utils/watchActivityStats';
+import {
+  buildSubtitleCueCss,
+  normalizeSubtitleAppearance,
+} from '../src/utils/subtitleAppearance';
+import {
+  computeSeekTarget,
+  normalizeSkipIntervalSeconds,
+  SKIP_INTRO_SECONDS,
+} from '../src/utils/playbackSkipHelpers';
+import {
+  buildLyricsTrackKey,
+  findActiveLyricIndex,
+  formatLyricTimestamp,
+  parseLrcLyrics,
+} from '../src/utils/lrcParser';
+import {
+  computeScanDiffReport,
+  extractScanItemPaths,
+} from '../src/utils/scanDiffReport';
+import {
+  buildSelectiveRestorePayload,
+  parseBackupFileContent,
+} from '../src/utils/backupRestorePreview';
 
 let passed = 0;
 let failed = 0;
@@ -2693,6 +2761,646 @@ async function main() {
     ]);
     const overrideXml = await zip.file('Movies/Dune (2021)/movie.nfo')?.async('text');
     assert.equal(overrideXml, '<movie><title>Custom Override</title></movie>');
+  });
+
+  await test('playbackSpeedHelpers clamps, steps, and formats playback speeds', () => {
+    assert.equal(clampPlaybackSpeed(NaN), 1);
+    assert.equal(clampPlaybackSpeed(0.1), PLAYBACK_SPEED_MIN);
+    assert.equal(clampPlaybackSpeed(9.9), PLAYBACK_SPEED_MAX);
+    assert.equal(clampPlaybackSpeed(1.333), 1.33);
+    assert.equal(formatPlaybackSpeed(1), '1.0×');
+    assert.equal(formatPlaybackSpeed(1.25), '1.25×');
+    assert.equal(formatPlaybackSpeed(2), '2.0×');
+    assert.equal(stepPlaybackSpeed(1, 'faster'), 1.25);
+    assert.equal(stepPlaybackSpeed(1, 'slower'), 0.75);
+    assert.equal(stepPlaybackSpeed(2, 'faster'), PLAYBACK_SPEED_MAX);
+    assert.equal(stepPlaybackSpeed(0.5, 'slower'), PLAYBACK_SPEED_MIN);
+  });
+
+  await test('musicPlaylists creates, dedupes, removes, reorders, and exports M3U', () => {
+    const empty = createCustomAudioPlaylist('  Late Night  ', '  Chill cuts ');
+    assert.equal(empty.name, 'Late Night');
+    assert.equal(empty.description, 'Chill cuts');
+    assert.equal(empty.tracks.length, 0);
+
+    const added1 = addTrackToPlaylist(empty, {
+      albumId: 'alb-1',
+      albumTitle: 'Moon',
+      artist: 'Air',
+      trackNumber: 1,
+      title: 'La Femme',
+      duration: '03:54',
+      playbackUrl: 'https://example.com/1.flac',
+    });
+    const deduped = addTrackToPlaylist(added1, {
+      albumId: 'alb-1',
+      albumTitle: 'Moon',
+      artist: 'Air',
+      trackNumber: 1,
+      title: 'la femme',
+      duration: '03:54',
+    });
+    assert.equal(deduped.tracks.length, 1);
+
+    const added2 = addTrackToPlaylist(deduped, {
+      albumId: 'alb-2',
+      albumTitle: 'Mezzanine',
+      artist: 'Massive Attack',
+      trackNumber: 2,
+      title: 'Teardrop',
+      duration: '05:30',
+    });
+    assert.equal(added2.tracks.length, 2);
+
+    const moved = moveTrackInPlaylist(added2, added2.tracks[1].id, 'up');
+    assert.equal(moved.tracks[0].title, 'Teardrop');
+    assert.equal(moved.tracks[1].title, 'La Femme');
+
+    const m3u = buildCustomPlaylistM3u(moved);
+    assert.ok(m3u.startsWith('#EXTM3U\n'));
+    assert.ok(m3u.includes('Massive Attack - Teardrop'));
+    assert.ok(m3u.includes('https://example.com/1.flac'));
+
+    const removed = removeTrackFromPlaylist(moved, moved.tracks[0].id);
+    assert.equal(removed.tracks.length, 1);
+    assert.equal(removed.tracks[0].title, 'La Femme');
+  });
+
+  await test('continueWatching filters completed/dismissed items, dedupes, and sorts newest first', () => {
+    const library: MediaMetadata[] = [
+      {
+        id: 'm1',
+        title: 'Arrival',
+        type: 'movie',
+        year: 2016,
+        overview: 'First contact',
+        genres: ['Sci-Fi'],
+        rating: 8.1,
+        posterUrl: '',
+      },
+      {
+        id: 's1',
+        title: 'Andor',
+        type: 'series',
+        year: 2022,
+        overview: 'Rebellion',
+        genres: ['Sci-Fi'],
+        rating: 8.4,
+        posterUrl: '',
+      },
+    ];
+    const history: WatchHistoryItem[] = [
+      {
+        id: 'h-older',
+        media_id: 'm1',
+        title: 'Arrival',
+        media_type: 'movie',
+        playback_position_seconds: 600,
+        duration_seconds: 3600,
+        watched_at: '2026-01-01T10:00:00.000Z',
+        is_completed: 0,
+      },
+      {
+        id: 'h-newer',
+        media_id: 's1',
+        series_id: 's1',
+        title: 'Andor',
+        media_type: 'series',
+        playback_position_seconds: 1200,
+        duration_seconds: 2400,
+        watched_at: '2026-01-03T10:00:00.000Z',
+        is_completed: 0,
+      },
+      {
+        id: 'h-dup-old',
+        media_id: 's1',
+        series_id: 's1',
+        title: 'Andor',
+        media_type: 'series',
+        playback_position_seconds: 300,
+        duration_seconds: 2400,
+        watched_at: '2026-01-02T10:00:00.000Z',
+        is_completed: 0,
+      },
+      {
+        id: 'h-done',
+        media_id: 'm1',
+        title: 'Arrival',
+        media_type: 'movie',
+        playback_position_seconds: 3550,
+        duration_seconds: 3600,
+        watched_at: '2026-01-04T10:00:00.000Z',
+        is_completed: 1,
+      },
+      {
+        id: 'h-album',
+        media_id: 'a1',
+        title: 'Album',
+        media_type: 'album',
+        playback_position_seconds: 100,
+        duration_seconds: 300,
+        watched_at: '2026-01-05T10:00:00.000Z',
+        is_completed: 0,
+      },
+    ];
+    const list = buildContinueWatchingList(history, library);
+    assert.equal(list.length, 2);
+    assert.equal(list[0].media.id, 's1');
+    assert.equal(list[0].progressPercent, 50);
+    assert.equal(list[1].media.id, 'm1');
+    assert.equal(list[1].resumeSeconds, 600);
+
+    const dismissed = buildContinueWatchingList(history, library, new Set(['h-newer']));
+    assert.equal(dismissed.length, 2);
+    assert.equal(dismissed[0].history.id, 'h-dup-old');
+  });
+
+  await test('libraryStatsExport builds CSV, enriched JSON report, and codec/HDR buckets', () => {
+    const library: MediaMetadata[] = [
+      {
+        id: 'm-4k',
+        title: 'Blade Runner 2049',
+        type: 'movie',
+        year: 2017,
+        overview: '',
+        genres: ['Sci-Fi'],
+        rating: 8.5,
+        posterUrl: '',
+        resolution: '2160p HDR10',
+        matchedFilename: 'Blade.Runner.2049.2160p.HEVC.mkv',
+      },
+      {
+        id: 'm-1080',
+        title: 'Heat',
+        type: 'movie',
+        year: 1995,
+        overview: '',
+        genres: ['Crime'],
+        rating: 8.3,
+        posterUrl: '',
+        matchedFilename: 'Heat.1080p.x264.mkv',
+      },
+      {
+        id: 'alb-flac',
+        title: 'Discovery',
+        type: 'album',
+        year: 2001,
+        overview: '',
+        genres: ['Electronic'],
+        rating: 9.0,
+        posterUrl: '',
+      },
+    ];
+    const stats: LibraryDistributionStatsResponse = {
+      success: true,
+      summary: {
+        totalMediaItems: 3,
+        totalSizeBytes: 1000,
+        totalSizeGB: 42.5,
+        movieCount: 2,
+        movieSizeGB: 40,
+        seriesCount: 0,
+        seriesSizeGB: 0,
+        albumCount: 1,
+        albumSizeGB: 2.5,
+        uniqueGenresCount: 3,
+        avgRating: 8.6,
+        dbFileSizeBytes: 12345,
+        totalWatchProgressTracked: 2,
+      },
+      genreDistribution: [
+        {
+          genre: '=SUM(A1)',
+          totalCount: 1,
+          movieCount: 1,
+          seriesCount: 0,
+          albumCount: 0,
+          totalGB: 30,
+          avgRating: 8.5,
+          percentOfStorage: 70.6,
+        },
+      ],
+      mediaTypeDistribution: [],
+      decadeDistribution: [
+        {
+          decade: '2010s',
+          count: 1,
+          movieCount: 1,
+          seriesCount: 0,
+          albumCount: 0,
+          totalGB: 30,
+        },
+      ],
+      largestItems: [
+        {
+          id: 'm-4k',
+          title: 'Blade Runner 2049',
+          mediaType: 'movie',
+          year: 2017,
+          rating: 8.5,
+          totalGB: 30,
+          genres: ['Sci-Fi'],
+        },
+      ],
+    };
+
+    const csv = buildLibraryStatsCsv(stats);
+    assert.ok(csv.includes('"' + "'=SUM(A1)" + '"'), 'CSV formula neutralization expected');
+    assert.ok(csv.includes('LargestItem'));
+
+    const dist = extractCodecAndHdrDistribution(library);
+    assert.equal(dist.resolutions.find((b) => b.name === '4K / UHD')?.count, 1);
+    assert.equal(dist.resolutions.find((b) => b.name === 'HDR / Dolby Vision')?.count, 1);
+    assert.equal(dist.resolutions.find((b) => b.name === '1080p HD')?.count, 1);
+    assert.equal(dist.codecs.find((b) => b.name === 'HEVC / H.265')?.count, 1);
+    assert.equal(dist.codecs.find((b) => b.name === 'H.264 / AVC')?.count, 1);
+    assert.equal(dist.codecs.find((b) => b.name === 'FLAC / Lossless')?.count, 1);
+
+    const report = buildLibraryStatsReportJson(stats, library);
+    assert.ok(report.exportedAt);
+    assert.equal(report.summary.totalMediaItems, 3);
+    assert.equal(report.codecDistribution.length, 3);
+    assert.equal(report.resolutionHdrDistribution.length, 3);
+  });
+
+  await test('abLoopAndCapture manages A/B segment points, loop seeks, timestamps, and PNG filenames', () => {
+    const withA = setAbPointA(EMPTY_AB_LOOP, 12.345, 120);
+    assert.equal(withA.pointA, 12.35);
+    assert.equal(withA.enabled, false);
+
+    const tooCloseB = setAbPointB(withA, 12.5, 120);
+    assert.equal(tooCloseB.pointB, null);
+
+    const withB = setAbPointB(withA, 25.67, 120);
+    assert.equal(withB.pointB, 25.67);
+    assert.equal(withB.enabled, true);
+    assert.equal(shouldLoopSeek(withB, 20), false);
+    assert.equal(shouldLoopSeek(withB, 25.67), true);
+
+    const movedA = setAbPointA(withB, 30, 120);
+    assert.equal(movedA.pointB, null);
+    assert.equal(movedA.enabled, false);
+
+    const autoA = setAbPointB(EMPTY_AB_LOOP, 10, 120);
+    assert.equal(autoA.pointA, 0);
+    assert.equal(autoA.pointB, 10);
+    assert.equal(autoA.enabled, true);
+
+    assert.equal(formatAbTimestamp(null), '--:--');
+    assert.equal(formatAbTimestamp(65), '01:05');
+    assert.equal(formatAbTimestamp(3661), '1:01:01');
+    assert.equal(buildScreenshotFilename('Dune: Part Two!', 3723), 'Dune_Part_Two-01h02m03s.png');
+  });
+
+  await test('mediaCurationHelpers clamps ratings, normalizes tags, sanitizes notes, and builds presets', () => {
+    assert.equal(clampUserRating('invalid'), 0);
+    assert.equal(clampUserRating(0), 0);
+    assert.equal(clampUserRating(0.4), 1);
+    assert.equal(clampUserRating(8.6), 9);
+    assert.equal(clampUserRating(15), 10);
+
+    assert.deepEqual(
+      normalizeCustomTags('Sci-Fi, sci-fi,  Classic ,  , Favorites'),
+      ['Sci-Fi', 'Classic', 'Favorites']
+    );
+    assert.deepEqual(normalizeCustomTags('["4K","4k","Rewatch"]'), ['4K', 'Rewatch']);
+    assert.equal(normalizeCustomTags(Array.from({ length: 25 }, (_, i) => `tag-${i}`)).length, 20);
+
+    assert.equal(sanitizePersonalNotes(42), '');
+    assert.equal(sanitizePersonalNotes('x'.repeat(2500)).length, 2000);
+
+    assert.ok(BUILT_IN_FILTER_PRESETS.length >= 4);
+    const preset = buildFilterPreset(
+      '  Evening Sci-Fi  ',
+      {
+        selectedType: 'movie',
+        originFilter: 'all',
+        activeCategory: 'sci-fi',
+        selectedGenres: ['Sci-Fi'],
+        minRating: 7,
+        sortBy: 'rating-desc',
+      },
+      'preset-test'
+    );
+    assert.equal(preset.id, 'preset-test');
+    assert.equal(preset.name, 'Evening Sci-Fi');
+    assert.deepEqual(preset.selectedGenres, ['Sci-Fi']);
+    assert.equal(preset.searchQuery, '');
+  });
+
+  await test('rankSimilarMedia scores genre, director, cast, studio, and decade matches and excludes self', () => {
+    const target: MediaMetadata = {
+      id: 'm-target',
+      type: 'movie',
+      title: 'Dune',
+      year: 2021,
+      overview: 'Desert epic',
+      genres: ['Sci-Fi', 'Adventure'],
+      rating: 8.2,
+      posterUrl: '',
+      studio: 'Legendary',
+      directors: ['Denis Villeneuve'],
+      cast: [{ name: 'Rebecca Ferguson', role: 'Jessica' }],
+      recommendedFolderStructure: 'Movies/Dune (2021)',
+      recommendedFilenames: [],
+    };
+    const bestMatch: MediaMetadata = {
+      ...target,
+      id: 'm-best',
+      title: 'Dune: Part Two',
+      year: 2024,
+      rating: 8.6,
+    };
+    const genreOnly: MediaMetadata = {
+      id: 'm-genre',
+      type: 'series',
+      title: 'Old Sci-Fi Show',
+      year: 1995,
+      overview: '',
+      genres: ['Sci-Fi'],
+      rating: 7.4,
+      posterUrl: '',
+      recommendedFolderStructure: 'Series/Old Sci-Fi',
+      recommendedFilenames: [],
+    };
+    const unrelated: MediaMetadata = {
+      id: 'm-unrelated',
+      type: 'album',
+      title: 'Ambient Piano',
+      year: 2022,
+      overview: '',
+      genres: ['Classical'],
+      rating: 7.9,
+      posterUrl: '',
+      recommendedFolderStructure: 'Music/Ambient Piano',
+      recommendedFilenames: [],
+    };
+
+    const ranked = rankSimilarMedia(target, [target, unrelated, genreOnly, bestMatch], 5);
+    assert.equal(ranked.length, 2);
+    assert.equal(ranked[0].item.id, 'm-best');
+    assert.equal(ranked[1].item.id, 'm-genre');
+    assert.ok(ranked[0].score > ranked[1].score);
+    assert.ok(ranked[0].matchReasons.some((r) => r.includes('Dir: Denis Villeneuve')));
+  });
+
+  await test('buildWatchActivitySummary computes windowed totals, streaks, and peak weekday', () => {
+    const now = new Date('2026-12-30T12:00:00Z');
+    const history: WatchHistoryItem[] = [
+      {
+        id: 'h1',
+        media_id: 'm1',
+        media_type: 'movie',
+        title: 'Film A',
+        playback_position_seconds: 3600,
+        is_completed: 1,
+        watched_at: '2026-12-30T09:00:00Z',
+      },
+      {
+        id: 'h2',
+        media_id: 'm2',
+        media_type: 'movie',
+        title: 'Film B',
+        playback_position_seconds: 1800,
+        is_completed: 0,
+        watched_at: '2026-12-29T10:00:00Z',
+      },
+      {
+        id: 'h3',
+        media_id: 'm3',
+        media_type: 'series',
+        title: 'Show C',
+        playback_position_seconds: 2400,
+        is_completed: 1,
+        watched_at: '2026-12-28T10:00:00Z',
+      },
+      {
+        id: 'h4',
+        media_id: 'm4',
+        media_type: 'movie',
+        title: 'Older Film',
+        playback_position_seconds: 600,
+        is_completed: 1,
+        watched_at: '2026-12-10T10:00:00Z',
+      },
+      {
+        id: 'h5',
+        media_id: 'm5',
+        media_type: 'movie',
+        title: 'Older Film 2',
+        playback_position_seconds: 600,
+        is_completed: 1,
+        watched_at: '2026-12-11T10:00:00Z',
+      },
+      {
+        id: 'h6',
+        media_id: 'm6',
+        media_type: 'movie',
+        title: 'Older Film 3',
+        playback_position_seconds: 600,
+        is_completed: 1,
+        watched_at: '2026-12-12T10:00:00Z',
+      },
+      {
+        id: 'h7',
+        media_id: 'm7',
+        media_type: 'movie',
+        title: 'Older Film 4',
+        playback_position_seconds: 600,
+        is_completed: 1,
+        watched_at: '2026-12-13T10:00:00Z',
+      },
+    ];
+
+    const summary = buildWatchActivitySummary(history, 14, now);
+    assert.equal(summary.days.length, 14);
+    assert.equal(summary.activeDaysInWindow, 3);
+    assert.equal(summary.totalMinutesInWindow, 130);
+    assert.equal(summary.currentStreakDays, 3);
+    assert.equal(summary.longestStreakDays, 4);
+    assert.notEqual(summary.peakWeekday, '—');
+  });
+
+  await test('subtitleAppearance normalizes config and builds scoped ::cue CSS safely', () => {
+    const norm = normalizeSubtitleAppearance({
+      fontSize: 'xl',
+      color: 'amber',
+      backdropOpacity: 0.85,
+    });
+    assert.deepEqual(norm, { fontSize: 'xl', color: 'amber', backdropOpacity: 0.85 });
+
+    const fallback = normalizeSubtitleAppearance({
+      fontSize: 'huge',
+      color: 'purple',
+      backdropOpacity: 0.2,
+    });
+    assert.deepEqual(fallback, { fontSize: 'md', color: 'white', backdropOpacity: 0.45 });
+
+    const css = buildSubtitleCueCss('player scope!@#', norm);
+    assert.ok(css.startsWith('.playerscope video::cue {'));
+    assert.ok(css.includes('font-size: 1.7rem;'));
+    assert.ok(css.includes('color: #fde047;'));
+    assert.ok(css.includes('background-color: rgba(2, 6, 23, 0.85);'));
+  });
+
+  await test('playbackSkipHelpers validates intervals and clamps seek targets', () => {
+    assert.equal(SKIP_INTRO_SECONDS, 85);
+    assert.equal(normalizeSkipIntervalSeconds(15), 15);
+    assert.equal(normalizeSkipIntervalSeconds('30'), 30);
+    assert.equal(normalizeSkipIntervalSeconds(99), 10);
+
+    assert.equal(computeSeekTarget(10, -30, 120), 0);
+    assert.equal(computeSeekTarget(100, 85, 120), 120);
+    assert.equal(computeSeekTarget(20, 85, 240), 105);
+    assert.equal(computeSeekTarget(NaN, 15, 200), 15);
+  });
+
+  await test('lrcParser parses synced multi-timestamp LRC, skips metadata, and supports plain fallback', () => {
+    const synced = parseLrcLyrics(
+      [
+        '[ti:Sample Track]',
+        '[ar:Test Artist]',
+        '[00:05.50]First line',
+        '[00:10.00][00:25.25]Repeated chorus',
+        '[00:18.00]',
+      ].join('\n')
+    );
+    assert.equal(synced.isSynced, true);
+    assert.equal(synced.lines.length, 4);
+    assert.equal(synced.lines[0].text, 'First line');
+    assert.equal(synced.lines[1].timeSeconds, 10);
+    assert.equal(synced.lines[2].text, '♪');
+    assert.equal(synced.lines[3].timeSeconds, 25.25);
+
+    assert.equal(findActiveLyricIndex(synced.lines, 2), -1);
+    assert.equal(findActiveLyricIndex(synced.lines, 6), 0);
+    assert.equal(findActiveLyricIndex(synced.lines, 10.5), 1);
+    assert.equal(findActiveLyricIndex(synced.lines, 30), 3);
+    assert.equal(formatLyricTimestamp(125.4), '02:05');
+    assert.equal(buildLyricsTrackKey('Album-1', 'Track One'), 'album-1::track one');
+
+    const plain = parseLrcLyrics('Line one\n\nLine two');
+    assert.equal(plain.isSynced, false);
+    assert.equal(plain.lines.length, 2);
+    assert.equal(plain.lines[0].timeSeconds, null);
+  });
+
+  await test('scanDiffReport computes baseline and incremental added/removed/unchanged counts', () => {
+    const extracted = extractScanItemPaths([
+      { rel_path: 'Movies/A.mkv', is_dir: false },
+      { rel_path: '/Movies/A.mkv', is_dir: false },
+      { rel_path: 'Movies', is_dir: true },
+      { rel_path: 'Movies\\B.mp4', is_dir: false },
+    ]);
+    assert.deepEqual(extracted, ['Movies/A.mkv', 'Movies/B.mp4']);
+
+    const baseline = computeScanDiffReport(null, extracted);
+    assert.equal(baseline.isInitialBaseline, true);
+    assert.equal(baseline.addedCount, 2);
+    assert.equal(baseline.removedCount, 0);
+    assert.equal(baseline.unchangedCount, 0);
+
+    const diff = computeScanDiffReport(extracted, ['Movies/B.mp4', 'Movies/C.mkv', 'Movies/D.mkv'], 1);
+    assert.equal(diff.isInitialBaseline, false);
+    assert.equal(diff.addedCount, 2);
+    assert.equal(diff.removedCount, 1);
+    assert.equal(diff.unchangedCount, 1);
+    assert.deepEqual(diff.addedPaths, ['Movies/C.mkv']);
+    assert.deepEqual(diff.removedPaths, ['Movies/A.mkv']);
+    assert.equal(diff.truncated, true);
+  });
+
+  await test('backupRestorePreview parses JSON/CSV snapshots and builds merge vs replace payloads', () => {
+    const csvParsed = parseBackupFileContent(
+      'library.csv',
+      'ID,Title,Type,Year,Rating,Genres\nm-1,"Dune, Part Two",movie,2024,8.7,"Sci-Fi;Adventure"'
+    );
+    assert.equal(csvParsed.preview.sourceFormat, 'csv');
+    assert.equal(csvParsed.preview.mediaCount, 1);
+    assert.equal(csvParsed.payload.mediaLibrary?.[0].title, 'Dune, Part Two');
+    assert.deepEqual(csvParsed.payload.mediaLibrary?.[0].genres, ['Sci-Fi', 'Adventure']);
+
+    const jsonParsed = parseBackupFileContent(
+      'backup.json',
+      JSON.stringify({
+        exportedAt: '2026-12-30T00:00:00Z',
+        state: {
+          mediaLibrary: [{ id: 'm-1', title: 'Updated A', type: 'movie', year: 2024, overview: '', genres: [], rating: 9, posterUrl: '', recommendedFolderStructure: 'A', recommendedFilenames: [] }],
+          customCollections: [{ id: 'c-2', name: 'New Col', source: 'custom', itemIds: ['m-1'], createdAt: '2026-12-30T00:00:00Z' }],
+        },
+      })
+    );
+    assert.equal(jsonParsed.preview.sourceFormat, 'json');
+    assert.equal(jsonParsed.preview.mediaCount, 1);
+    assert.equal(jsonParsed.preview.collectionsCount, 1);
+
+    const existingMedia: MediaMetadata[] = [
+      { id: 'm-1', title: 'Old A', type: 'movie', year: 2020, overview: '', genres: [], rating: 7, posterUrl: '', recommendedFolderStructure: 'A', recommendedFilenames: [] },
+      { id: 'm-2', title: 'Keep B', type: 'movie', year: 2021, overview: '', genres: [], rating: 8, posterUrl: '', recommendedFolderStructure: 'B', recommendedFilenames: [] },
+    ];
+    const merged = buildSelectiveRestorePayload(
+      jsonParsed.payload,
+      { mediaLibrary: true, customCollections: true, sambaTree: false, syncLogs: false, sambaConfig: false, settings: false },
+      'merge',
+      { mediaLibrary: existingMedia, customCollections: [], sambaTree: [], syncLogs: [] }
+    );
+    assert.equal(merged.mediaLibrary?.length, 2);
+    assert.equal(merged.mediaLibrary?.find((m) => m.id === 'm-1')?.title, 'Updated A');
+    assert.equal(merged.customCollections?.length, 1);
+
+    const replaced = buildSelectiveRestorePayload(
+      jsonParsed.payload,
+      { mediaLibrary: true, customCollections: false, sambaTree: false, syncLogs: false, sambaConfig: false, settings: false },
+      'replace',
+      { mediaLibrary: existingMedia, customCollections: [], sambaTree: [], syncLogs: [] }
+    );
+    assert.equal(replaced.mediaLibrary?.length, 1);
+    assert.equal(replaced.customCollections, undefined);
+  });
+
+  await test('filterCommandPaletteItems matches personal curation tags, notes, and rating tokens', () => {
+    const library: MediaMetadata[] = [
+      {
+        id: 'cur-1',
+        type: 'movie',
+        title: 'Arrival',
+        year: 2016,
+        overview: 'First contact linguistics',
+        genres: ['Sci-Fi'],
+        rating: 7.9,
+        posterUrl: '',
+        recommendedFolderStructure: 'Movies/Arrival',
+        recommendedFilenames: [],
+      },
+      {
+        id: 'cur-2',
+        type: 'movie',
+        title: 'Heat',
+        year: 1995,
+        overview: 'LA heist classic',
+        genres: ['Crime'],
+        rating: 8.3,
+        posterUrl: '',
+        recommendedFolderStructure: 'Movies/Heat',
+        recommendedFilenames: [],
+      },
+    ];
+    const curationMap = {
+      'cur-1': {
+        userRating: 9,
+        customTags: ['Mind-Bending', 'Rewatch'],
+        personalNotes: 'Stunning sound design on OLED',
+      },
+    };
+
+    const byTag = filterCommandPaletteItems({ query: 'Rewatch', mediaLibrary: library, curationMap });
+    assert.equal(byTag.media[0]?.id, 'cur-1');
+
+    const byNotes = filterCommandPaletteItems({ query: 'OLED', mediaLibrary: library, curationMap });
+    assert.equal(byNotes.media[0]?.id, 'cur-1');
+
+    const byMyRating = filterCommandPaletteItems({ query: 'my:9', mediaLibrary: library, curationMap });
+    assert.equal(byMyRating.media[0]?.id, 'cur-1');
   });
 
   console.log(`\nUnit tests summary: ${passed} passed, ${failed} failed\n`);

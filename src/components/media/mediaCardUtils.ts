@@ -1,5 +1,6 @@
 import type React from 'react';
 import type { GenreAffinityScore, MediaMetadata, MediaSortOption, MediaType, SambaConfig } from '../../types';
+import type { PersonalCurationData } from '../../utils/mediaCurationHelpers';
 
 export interface MediaAffinityEntry {
   score: number;
@@ -96,6 +97,8 @@ export interface VirtualizedMediaGridProps {
   onPushToSamba: (media: MediaMetadata) => void;
   onSaveToSqlite: (media: MediaMetadata) => void;
   onOpenInNfoStudio: (media: MediaMetadata) => void;
+  curationMap?: Record<string, PersonalCurationData>;
+  onSelectPersonalTag?: (tag: string) => void;
 }
 
 export interface MediaCardProps {
@@ -123,4 +126,6 @@ export interface MediaCardProps {
   onPushToSamba: (media: MediaMetadata) => void;
   onSaveToSqlite: (media: MediaMetadata) => void;
   onOpenInNfoStudio: (media: MediaMetadata) => void;
+  personalCuration?: PersonalCurationData;
+  onSelectPersonalTag?: (tag: string) => void;
 }

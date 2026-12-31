@@ -19,11 +19,11 @@ export interface CategorizeResponse {
 export interface CategorizerDiagnosticLog {
   method: string;
   url: string;
-  requestBody?: any;
+  requestBody?: unknown;
   status: number;
   statusText: string;
   headers: Record<string, string>;
-  responseBody?: any;
+  responseBody?: unknown;
   error?: string;
 }
 
@@ -202,7 +202,7 @@ export async function categorizeMediaWithRetry(
 
   const executeRequest = async (): Promise<MediaMetadata | null> => {
     const startTime = Date.now();
-    let lastError: any = null;
+    let lastError: unknown = null;
 
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
       if (externalSignal?.aborted) return null;
@@ -248,10 +248,11 @@ export async function categorizeMediaWithRetry(
 
         if (!res.ok) {
           let errorText = '';
-          let parsedErrBody: any = null;
+          let parsedErrBody: unknown = null;
           try {
-            parsedErrBody = await res.json();
-            errorText = parsedErrBody.error || parsedErrBody.details || JSON.stringify(parsedErrBody);
+            const errJson = (await res.json()) as { error?: string; details?: string };
+            parsedErrBody = errJson;
+            errorText = errJson.error || errJson.details || JSON.stringify(errJson);
           } catch {
             errorText = await res.text();
             parsedErrBody = errorText;
@@ -324,13 +325,17 @@ export async function categorizeMediaWithRetry(
           error: data?.error || 'Invalid response structure',
         });
         lastError = new Error('Invalid response structure');
-      } catch (err: any) {
+      } catch (err: unknown) {
         clearTimeout(timer);
         externalSignal?.removeEventListener('abort', onExternalAbort);
         if (externalSignal?.aborted) return null;
 
-        const isAbort = err.name === 'AbortError';
-        const errMsg = isAbort ? `Request timed out after ${timeoutMs}ms` : err.message || String(err);
+        const isAbort = err instanceof Error && err.name === 'AbortError';
+        const errMsg = isAbort
+          ? `Request timed out after ${timeoutMs}ms`
+          : err instanceof Error
+          ? err.message
+          : String(err);
         onDiagnosticLog?.({
           method: 'POST',
           url: '/api/metadata/categorize',

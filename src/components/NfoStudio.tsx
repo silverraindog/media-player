@@ -35,6 +35,7 @@ import {
   insertAllMissingTagsIntoXml,
   autoFixNfoXmlSyntax,
 } from '../utils/nfoXmlHelpers';
+import { NfoXmlPreviewPane } from './nfo/NfoXmlPreviewPane';
 
 export type { RequiredTagWarning };
 
@@ -207,59 +208,6 @@ export const NfoStudio: React.FC<NfoStudioProps> = ({
       };
     });
   }, [xmlCode, xmlValidation]);
-
-  // Helper to colorize XML line content
-  const renderSyntaxHighlightedLine = (line: string) => {
-    if (line.trim().startsWith('<?xml') || line.trim().startsWith('<!DOCTYPE')) {
-      return <span className="text-cyan-400 font-semibold">{line}</span>;
-    }
-    if (line.trim().startsWith('<!--')) {
-      return <span className="text-slate-500 italic">{line}</span>;
-    }
-
-    // Match tags and values: <tag>value</tag> or <tag />
-    const tagMatch = line.match(/^(\s*)(<[a-zA-Z0-9_-]+>)(.*?)(<\/[a-zA-Z0-9_-]+>|\/>)(\s*)$/);
-    if (tagMatch) {
-      const [, leading, openTag, innerText, closeTag, trailing] = tagMatch;
-      return (
-        <>
-          <span>{leading}</span>
-          <span className="text-purple-400 font-bold">{openTag}</span>
-          <span className="text-emerald-300">{innerText}</span>
-          <span className="text-purple-400 font-bold">{closeTag}</span>
-          <span>{trailing}</span>
-        </>
-      );
-    }
-
-    // Match solitary open tag <tag>
-    const openTagOnly = line.match(/^(\s*)(<[a-zA-Z0-9_-]+[^>]*>)(\s*)$/);
-    if (openTagOnly) {
-      const [, leading, tag, trailing] = openTagOnly;
-      return (
-        <>
-          <span>{leading}</span>
-          <span className="text-indigo-400 font-bold">{tag}</span>
-          <span>{trailing}</span>
-        </>
-      );
-    }
-
-    // Match closing tag </tag>
-    const closeTagOnly = line.match(/^(\s*)(<\/[a-zA-Z0-9_-]+>)(\s*)$/);
-    if (closeTagOnly) {
-      const [, leading, tag, trailing] = closeTagOnly;
-      return (
-        <>
-          <span>{leading}</span>
-          <span className="text-indigo-400 font-bold">{tag}</span>
-          <span>{trailing}</span>
-        </>
-      );
-    }
-
-    return <span className="text-slate-200">{line}</span>;
-  };
 
   return (
     <div className="space-y-6">
@@ -761,26 +709,7 @@ export const NfoStudio: React.FC<NfoStudioProps> = ({
                         <span className="text-rose-400 text-[10px] font-bold">Syntax Error</span>
                       )}
                     </div>
-                    <div
-                      id="nfo-preview-pane"
-                      className="w-full bg-slate-950/90 border border-slate-800 rounded-xl p-3.5 font-mono text-[11px] leading-relaxed max-h-[380px] overflow-y-auto select-text space-y-0.5"
-                    >
-                      {previewLines.map(({ lineNum, text, isErrorLine }) => (
-                        <div
-                          key={lineNum}
-                          className={`flex items-start gap-2.5 px-1 py-0.5 rounded ${
-                            isErrorLine ? 'bg-rose-950/60 border border-rose-800/80 text-rose-200' : 'hover:bg-slate-900/60'
-                          }`}
-                        >
-                          <span className={`w-6 text-right select-none text-[10px] shrink-0 ${isErrorLine ? 'text-rose-400 font-bold' : 'text-slate-600'}`}>
-                            {lineNum}
-                          </span>
-                          <div className="flex-1 overflow-x-auto whitespace-pre">
-                            {renderSyntaxHighlightedLine(text)}
-                          </div>
-                        </div>
-                      ))}
-                    </div>
+                    <NfoXmlPreviewPane id="nfo-preview-pane" lines={previewLines} compact />
                   </div>
                 </div>
               )}
@@ -794,26 +723,7 @@ export const NfoStudio: React.FC<NfoStudioProps> = ({
                     </span>
                     <span className="text-purple-400">{xmlCode.length} bytes</span>
                   </div>
-                  <div
-                    id="nfo-preview-full"
-                    className="w-full bg-slate-950 border border-slate-800 rounded-xl p-4 font-mono text-xs leading-relaxed max-h-[440px] overflow-y-auto select-text space-y-0.5"
-                  >
-                    {previewLines.map(({ lineNum, text, isErrorLine }) => (
-                      <div
-                        key={lineNum}
-                        className={`flex items-start gap-3 px-1.5 py-0.5 rounded ${
-                          isErrorLine ? 'bg-rose-950/70 border border-rose-700 text-rose-200' : 'hover:bg-slate-900/60'
-                        }`}
-                      >
-                        <span className={`w-8 text-right select-none text-[11px] shrink-0 ${isErrorLine ? 'text-rose-400 font-bold' : 'text-slate-600'}`}>
-                          {lineNum}
-                        </span>
-                        <div className="flex-1 overflow-x-auto whitespace-pre">
-                          {renderSyntaxHighlightedLine(text)}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
+                  <NfoXmlPreviewPane id="nfo-preview-full" lines={previewLines} />
                 </div>
               )}
 

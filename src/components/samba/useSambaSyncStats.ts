@@ -196,8 +196,9 @@ export function useSambaSyncStats({
       setPerformanceMetrics((prev) => ({ ...prev, networkLatencyMs: lat }));
       setCopyToast(`Network Latency Probe: ${lat}ms to ${sambaConfig.server}:445 (${res.message || 'Reachable'})`);
       setTimeout(() => setCopyToast(null), 3500);
-    } catch (err: any) {
-      setCopyToast(`Network Probe Error: ${err?.message || 'Unreachable'}`);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Unreachable';
+      setCopyToast(`Network Probe Error: ${msg}`);
       setTimeout(() => setCopyToast(null), 3500);
     } finally {
       setIsProbingLatency(false);

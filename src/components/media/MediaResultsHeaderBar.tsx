@@ -1,5 +1,5 @@
 import React from 'react';
-import { ArrowUpDown, Info, Sparkles, Star, Target } from 'lucide-react';
+import { ArrowUpDown, Info, Sparkles, Star, Tag, Target } from 'lucide-react';
 import type { GenreAffinityScore, MediaSortOption, MediaType } from '../../types';
 import { MOVIE_SERIES_CATEGORIES } from '../../utils/mediaCategoryHelpers';
 
@@ -13,6 +13,11 @@ export interface MediaResultsHeaderBarProps {
   onChangeSort: (sort: MediaSortOption) => void;
   minRating?: number;
   onChangeMinRating?: (rating: number) => void;
+  availablePersonalTags?: Array<{ tag: string; count: number }>;
+  selectedPersonalTag?: string;
+  onChangePersonalTag?: (tag: string) => void;
+  minPersonalRating?: number;
+  onChangeMinPersonalRating?: (rating: number) => void;
   isIndexedQuerying?: boolean;
   topAffinityGenres: GenreAffinityScore[];
   totalWatchEventsCount: number;
@@ -29,6 +34,11 @@ export const MediaResultsHeaderBar: React.FC<MediaResultsHeaderBarProps> = ({
   onChangeSort,
   minRating = 0,
   onChangeMinRating,
+  availablePersonalTags = [],
+  selectedPersonalTag = 'all',
+  onChangePersonalTag,
+  minPersonalRating = 0,
+  onChangeMinPersonalRating,
   isIndexedQuerying = false,
   topAffinityGenres,
   totalWatchEventsCount,
@@ -103,6 +113,45 @@ export const MediaResultsHeaderBar: React.FC<MediaResultsHeaderBarProps> = ({
               <option value="7" className="bg-slate-900 text-slate-200">7.0+</option>
               <option value="8" className="bg-slate-900 text-slate-200">8.0+</option>
               <option value="9" className="bg-slate-900 text-slate-200">9.0+</option>
+            </select>
+          </div>
+        )}
+
+        {onChangeMinPersonalRating && (
+          <div className="flex items-center gap-1.5 bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1 text-slate-300">
+            <Star className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
+            <select
+              id="media-min-personal-rating-select"
+              aria-label="Filter by personal rating"
+              value={minPersonalRating}
+              onChange={(e) => onChangeMinPersonalRating(parseInt(e.target.value, 10) || 0)}
+              className="bg-transparent text-xs text-slate-200 focus:outline-hidden cursor-pointer font-medium"
+            >
+              <option value="0" className="bg-slate-900 text-slate-200">My Score: Any</option>
+              <option value="1" className="bg-slate-900 text-slate-200">My Rated (1+)</option>
+              <option value="7" className="bg-slate-900 text-slate-200">My Score 7+</option>
+              <option value="8" className="bg-slate-900 text-slate-200">My Score 8+</option>
+              <option value="9" className="bg-slate-900 text-slate-200">My Score 9+</option>
+            </select>
+          </div>
+        )}
+
+        {onChangePersonalTag && (availablePersonalTags.length > 0 || selectedPersonalTag !== 'all') && (
+          <div className="flex items-center gap-1.5 bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1 text-slate-300">
+            <Tag className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+            <select
+              id="media-personal-tag-select"
+              aria-label="Filter by personal tag"
+              value={selectedPersonalTag}
+              onChange={(e) => onChangePersonalTag(e.target.value)}
+              className="bg-transparent text-xs text-slate-200 focus:outline-hidden cursor-pointer font-medium max-w-[140px]"
+            >
+              <option value="all" className="bg-slate-900 text-slate-200">All My Tags</option>
+              {availablePersonalTags.map((t) => (
+                <option key={t.tag} value={t.tag} className="bg-slate-900 text-slate-200">
+                  #{t.tag} ({t.count})
+                </option>
+              ))}
             </select>
           </div>
         )}

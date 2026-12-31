@@ -29,6 +29,7 @@ const ApiDebuggerOverlay = lazy(() => import('../ApiDebuggerOverlay').then((m) =
 const FullDiskAccessOverlay = lazy(() => import('../FullDiskAccessOverlay').then((m) => ({ default: m.FullDiskAccessOverlay })));
 const VaultStorageBackupModal = lazy(() => import('../VaultStorageBackupModal').then((m) => ({ default: m.VaultStorageBackupModal })));
 const CommandPaletteModal = lazy(() => import('../CommandPaletteModal').then((m) => ({ default: m.CommandPaletteModal })));
+const AppShortcutsModal = lazy(() => import('./AppShortcutsModal').then((m) => ({ default: m.AppShortcutsModal })));
 
 interface AppOverlaysProps {
   detailModalMedia: MediaMetadata | null;
@@ -83,7 +84,9 @@ interface AppOverlaysProps {
   sambaTree: SambaShareNode[];
   setSambaTree: (t: SambaShareNode[]) => void;
   syncLogs: SyncLog[];
+  setSyncLogs: (logs: SyncLog[]) => void;
   mediaExtensionConfig: MediaScanExtensionConfig;
+  setMediaExtensionConfig: (cfg: MediaScanExtensionConfig) => void;
   storageInfo: any;
   dispatchMediaLibrary: (action: any) => void;
   customCollections: MediaCollection[];
@@ -91,6 +94,8 @@ interface AppOverlaysProps {
   persistVaultSnapshot: () => Promise<void> | void;
   isCommandPaletteOpen: boolean;
   setIsCommandPaletteOpen: (v: boolean) => void;
+  isShortcutsModalOpen: boolean;
+  setIsShortcutsModalOpen: (v: boolean) => void;
   onScanSamba: () => void;
   onQuickSync: () => void;
   onTriggerLocalImport: () => void;
@@ -140,7 +145,9 @@ export const AppOverlays: React.FC<AppOverlaysProps> = ({
   sambaTree,
   setSambaTree,
   syncLogs,
+  setSyncLogs,
   mediaExtensionConfig,
+  setMediaExtensionConfig,
   storageInfo,
   dispatchMediaLibrary,
   customCollections,
@@ -148,6 +155,8 @@ export const AppOverlays: React.FC<AppOverlaysProps> = ({
   persistVaultSnapshot,
   isCommandPaletteOpen,
   setIsCommandPaletteOpen,
+  isShortcutsModalOpen,
+  setIsShortcutsModalOpen,
   onScanSamba,
   onQuickSync,
   onTriggerLocalImport,
@@ -382,6 +391,7 @@ export const AppOverlays: React.FC<AppOverlaysProps> = ({
             classifierSettings={classifierSettings}
             mediaExtensionConfig={mediaExtensionConfig}
             mediaLibrary={mediaLibrary}
+            customCollections={customCollections}
             storageInfo={storageInfo}
             onRestoreState={(restored) => {
               if (Array.isArray(restored?.mediaLibrary)) {
@@ -389,8 +399,10 @@ export const AppOverlays: React.FC<AppOverlaysProps> = ({
               }
               if (Array.isArray(restored?.sambaTree)) setSambaTree(restored.sambaTree);
               if (Array.isArray(restored?.customCollections)) setCustomCollections(restored.customCollections);
+              if (Array.isArray(restored?.syncLogs)) setSyncLogs(restored.syncLogs);
               if (restored?.sambaConfig) setSambaConfig(restored.sambaConfig);
-              showToast('Vault backup restored.');
+              if (restored?.classifierSettings) setClassifierSettings(restored.classifierSettings);
+              if (restored?.mediaExtensionConfig) setMediaExtensionConfig(restored.mediaExtensionConfig);
             }}
             onForceSaveToDisk={async () => {
               await persistVaultSnapshot();
@@ -423,6 +435,15 @@ export const AppOverlays: React.FC<AppOverlaysProps> = ({
             onOpenApiDebugger={onOpenApiDebugger}
             onExportLibraryBackup={onExportLibraryBackup}
             showToast={showToast}
+          />
+        </Suspense>
+      )}
+
+      {isShortcutsModalOpen && (
+        <Suspense fallback={null}>
+          <AppShortcutsModal
+            isOpen={isShortcutsModalOpen}
+            onClose={() => setIsShortcutsModalOpen(false)}
           />
         </Suspense>
       )}

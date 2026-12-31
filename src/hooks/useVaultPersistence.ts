@@ -9,6 +9,7 @@ import {
   SyncLog,
   TranscodeConfig,
 } from '../types';
+import type { MediaLibraryAction } from '../reducers/mediaLibraryReducer';
 import { apiCall } from '../lib/api';
 import { sqliteBatchWriter } from '../services/sqliteBatchWriter';
 import { backgroundSyncService } from '../services/backgroundSyncService';
@@ -33,13 +34,52 @@ import {
   hydrateMediaRecord,
   mergeCollectionsFromSources,
   readStorageJson,
+  type SqliteMediaRowInput,
   stripDeadBlobUrls,
 } from '../utils/appSyncHelpers';
 import { logger } from '../utils/loggerService';
 
+export interface VaultStateApiResponse {
+  hasSavedState?: boolean;
+  state?: Partial<VaultStateSections> & {
+    removedMediaIds?: string[];
+  };
+}
+
+export interface DbMediaApiResponse {
+  indexes?: string[];
+  items?: Record<string, unknown>[];
+}
+
+export interface CollectionsApiResponse {
+  success?: boolean;
+  collections?: MediaCollection[];
+}
+
+export interface WatchlistApiResponse {
+  success?: boolean;
+  watchlist?: Array<{ media_id?: string }>;
+}
+
+export interface VaultStorageInfo {
+  success?: boolean;
+  [key: string]: unknown;
+}
+
+export interface VaultVersionInfo {
+  version?: string;
+  releaseTag?: string;
+  [key: string]: unknown;
+}
+
+interface IdleCallbackCarrier {
+  requestIdleCallback?: (cb: () => void, opts?: { timeout?: number }) => number;
+  cancelIdleCallback?: (id: number) => void;
+}
+
 export interface UseVaultPersistenceArgs {
   mediaLibrary: MediaMetadata[];
-  dispatchMediaLibrary: (action: any) => void;
+  dispatchMediaLibrary: (action: MediaLibraryAction) => void;
   sambaTree: SambaShareNode[];
   setSambaTree: React.Dispatch<React.SetStateAction<SambaShareNode[]>>;
   syncLogs: SyncLog[];
@@ -66,13 +106,13 @@ export interface UseVaultPersistenceArgs {
   upsertMediaItemsRef: React.MutableRefObject<(incoming: MediaMetadata[]) => void>;
   setWatchlistCount: React.Dispatch<React.SetStateAction<number>>;
   setInitialWatchlistIds: React.Dispatch<React.SetStateAction<string[] | null>>;
-  setStorageInfo: React.Dispatch<React.SetStateAction<any>>;
-  setServerVersionInfo: React.Dispatch<React.SetStateAction<any>>;
+  setStorageInfo: React.Dispatch<React.SetStateAction<VaultStorageInfo | null>>;
+  setServerVersionInfo: React.Dispatch<React.SetStateAction<VaultVersionInfo>>;
   setSystemVolumes: React.Dispatch<React.SetStateAction<string[]>>;
   setMountedVolumeInfo: React.Dispatch<React.SetStateAction<VolumeMountInfo | null>>;
   setIsMountedInFinder: React.Dispatch<React.SetStateAction<boolean>>;
   setIsConnected: React.Dispatch<React.SetStateAction<boolean>>;
-  ensureSqliteMediaIndexes: () => Promise<any>;
+  ensureSqliteMediaIndexes: () => Promise<unknown>;
   appendSyncLog: (entry: Omit<SyncLog, 'id' | 'timestamp'>) => void;
   showToast: (msg: string) => void;
 }
@@ -121,8 +161,8 @@ export function useVaultPersistence(args: UseVaultPersistenceArgs) {
   const hasHydratedRef = useRef<boolean>(false);
   const skipNextVaultPersistRef = useRef<boolean>(false);
   const didMountSettingsPersistRef = useRef<boolean>(false);
-  const latestVaultPayloadRef = useRef<any>(null);
-  const lastPersistedSectionsRef = useRef<Record<string, any> | null>(null);
+  const latestVaultPayloadRef = useRef<VaultStateSections | null>(null);
+  const lastPersistedSectionsRef = useRef<Record<string, unknown> | null>(null);
   const lastSavedLocalMediaRef = useRef<MediaMetadata[] | null>(null);
   const lastSavedLocalTreeRef = useRef<SambaShareNode[] | null>(null);
   const vaultPersistTimerRef = useRef<number | null>(null);
@@ -138,27 +178,27 @@ export function useVaultPersistence(args: UseVaultPersistenceArgs) {
 
       try {
         const [vaultData, dbMediaData, colData, wlData, storageRes, versionRes] = await Promise.all([
-          apiCall<any>('/api/vault/state').catch((err) => {
+          apiCall<VaultStateApiResponse>('/api/vault/state').catch((err) => {
             console.warn('[App] Failed loading vault state:', err);
             return null;
           }),
-          apiCall<any>('/api/db/media?ensureIndexes=1').catch((err) => {
+          apiCall<DbMediaApiResponse>('/api/db/media?ensureIndexes=1').catch((err) => {
             console.warn('[App] Failed loading SQLite media:', err);
             return null;
           }),
-          apiCall<any>('/api/collections').catch((err) => {
+          apiCall<CollectionsApiResponse>('/api/collections').catch((err) => {
             console.warn('[App] Failed loading collections:', err);
             return null;
           }),
-          apiCall<any>('/api/db/watchlist').catch((err) => {
+          apiCall<WatchlistApiResponse>('/api/db/watchlist').catch((err) => {
             console.warn('[App] Failed loading watchlist:', err);
             return null;
           }),
-          fetch('/api/vault/storage-info').then((r) => (r.ok ? r.json() : null)).catch((err) => {
+          fetch('/api/vault/storage-info').then((r) => (r.ok ? (r.json() as Promise<VaultStorageInfo>) : null)).catch((err) => {
             console.warn('[App] Failed loading vault storage info:', err);
             return null;
           }),
-          fetch('/api/version').then((r) => (r.ok ? r.json() : null)).catch((err) => {
+          fetch('/api/version').then((r) => (r.ok ? (r.json() as Promise<VaultVersionInfo>) : null)).catch((err) => {
             console.warn('[App] Failed loading app version:', err);
             return null;
           }),
@@ -214,7 +254,9 @@ export function useVaultPersistence(args: UseVaultPersistenceArgs) {
         const removedSet = new Set(removedMediaIdsRef.current);
 
         const diskLibraryRaw: MediaMetadata[] = Array.isArray(st?.mediaLibrary) ? st.mediaLibrary : [];
-        const dbItemsRaw: any[] = Array.isArray(dbMediaData?.items) ? dbMediaData.items : [];
+        const dbItemsRaw: SqliteMediaRowInput[] = Array.isArray(dbMediaData?.items)
+          ? (dbMediaData.items as SqliteMediaRowInput[])
+          : [];
         const dbHydratedItems = dbItemsRaw
           .map(hydrateMediaRecord)
           .filter((item): item is MediaMetadata => Boolean(item && item.id));
@@ -299,7 +341,9 @@ export function useVaultPersistence(args: UseVaultPersistenceArgs) {
 
         if (wlData?.success && Array.isArray(wlData.watchlist)) {
           setWatchlistCount(wlData.watchlist.length);
-          setInitialWatchlistIds(wlData.watchlist.map((w: any) => w.media_id).filter(Boolean));
+          setInitialWatchlistIds(
+            wlData.watchlist.map((w) => w.media_id).filter((id): id is string => Boolean(id))
+          );
         } else {
           setInitialWatchlistIds([]);
         }
@@ -376,10 +420,11 @@ export function useVaultPersistence(args: UseVaultPersistenceArgs) {
       };
 
       if (typeof window !== 'undefined') {
-        if ('requestIdleCallback' in window) {
+        const idleWin = window as unknown as IdleCallbackCarrier;
+        if (typeof idleWin.requestIdleCallback === 'function') {
           window.setTimeout(() => {
             if (!cancelled) {
-              (window as any).requestIdleCallback(runDeferredDiagnostics, { timeout: 3000 });
+              idleWin.requestIdleCallback?.(runDeferredDiagnostics, { timeout: 3000 });
             }
           }, 1200);
         } else {
@@ -415,16 +460,18 @@ export function useVaultPersistence(args: UseVaultPersistenceArgs) {
           console.warn('[App] Failed persisting media library to localStorage:', err);
         }
       };
-      if (typeof window !== 'undefined' && 'requestIdleCallback' in window) {
-        idleHandle = (window as any).requestIdleCallback(writeLib, { timeout: 3000 });
+      const idleWin = typeof window !== 'undefined' ? (window as unknown as IdleCallbackCarrier) : null;
+      if (typeof idleWin?.requestIdleCallback === 'function') {
+        idleHandle = idleWin.requestIdleCallback(writeLib, { timeout: 3000 });
       } else {
         writeLib();
       }
     }, 2500);
     return () => {
       window.clearTimeout(timer);
-      if (idleHandle !== null && typeof window !== 'undefined' && 'cancelIdleCallback' in window) {
-        (window as any).cancelIdleCallback(idleHandle);
+      const idleWin = typeof window !== 'undefined' ? (window as unknown as IdleCallbackCarrier) : null;
+      if (idleHandle !== null && typeof idleWin?.cancelIdleCallback === 'function') {
+        idleWin.cancelIdleCallback(idleHandle);
       }
     };
   }, [mediaLibrary]);
@@ -455,16 +502,18 @@ export function useVaultPersistence(args: UseVaultPersistenceArgs) {
           console.warn('[App] Failed persisting sambaTree to localStorage:', err);
         }
       };
-      if (typeof window !== 'undefined' && 'requestIdleCallback' in window) {
-        idleHandle = (window as any).requestIdleCallback(writeTree, { timeout: 3000 });
+      const idleWin = typeof window !== 'undefined' ? (window as unknown as IdleCallbackCarrier) : null;
+      if (typeof idleWin?.requestIdleCallback === 'function') {
+        idleHandle = idleWin.requestIdleCallback(writeTree, { timeout: 3000 });
       } else {
         writeTree();
       }
     }, 2500);
     return () => {
       window.clearTimeout(timer);
-      if (idleHandle !== null && typeof window !== 'undefined' && 'cancelIdleCallback' in window) {
-        (window as any).cancelIdleCallback(idleHandle);
+      const idleWin = typeof window !== 'undefined' ? (window as unknown as IdleCallbackCarrier) : null;
+      if (idleHandle !== null && typeof idleWin?.cancelIdleCallback === 'function') {
+        idleWin.cancelIdleCallback(idleHandle);
       }
     };
   }, [sambaTree]);
@@ -630,7 +679,7 @@ export function useVaultPersistence(args: UseVaultPersistenceArgs) {
       if (lastSavedLocalMediaRef.current !== payload.mediaLibrary && (payload.mediaLibrary?.length || 0) <= 2000) {
         try {
           localStorage.setItem('sambavault_media_library_v2', JSON.stringify(payload.mediaLibrary || []));
-          lastSavedLocalMediaRef.current = payload.mediaLibrary;
+          lastSavedLocalMediaRef.current = (payload.mediaLibrary || []) as MediaMetadata[];
         } catch (err) {
           console.warn('[App] Before-unload localStorage persist failed:', err);
         }

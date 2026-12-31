@@ -1,6 +1,36 @@
 import { useEffect, useState } from 'react';
 import type { SambaScanProgressInfo } from './SambaSyncProgressBanner';
 
+interface SambaScanProgressPayload {
+  items_count?: number;
+  scannedCount?: number;
+  scanned_count?: number;
+  total_discovered?: number;
+  items?: unknown[];
+  current_item?: string;
+  currentFile?: string;
+  current_file?: string;
+  currentPath?: string;
+  current_path?: string;
+  percentage?: number;
+  currentStep?: number;
+  totalSteps?: number;
+  phase?: SambaScanProgressInfo['phase'];
+  phaseDescription?: string;
+  message?: string;
+}
+
+interface TauriEventCarrier {
+  __TAURI__?: {
+    event?: {
+      listen: (
+        event: string,
+        handler: (event: { payload?: SambaScanProgressPayload }) => void
+      ) => Promise<() => void>;
+    };
+  };
+}
+
 export function useSambaScanProgress(
   isSyncing: boolean,
   isQuickSyncing: boolean,
@@ -14,7 +44,7 @@ export function useSambaScanProgress(
     let unlistenTauri: (() => void) | undefined;
     const scanStartTime = Date.now();
 
-    const handleProgressPayload = (payload: any) => {
+    const handleProgressPayload = (payload: SambaScanProgressPayload | null | undefined) => {
       if (isDisposed || !payload) return;
       const count =
         payload.items_count ??
@@ -56,20 +86,21 @@ export function useSambaScanProgress(
     };
 
     // 1. Tauri desktop app listener
-    if (typeof window !== 'undefined' && (window as any).__TAURI__) {
+    const tauriWindow = typeof window !== 'undefined' ? (window as unknown as TauriEventCarrier) : null;
+    if (tauriWindow?.__TAURI__?.event?.listen) {
       try {
-        const { listen } = (window as any).__TAURI__.event;
-        listen('scan-progress', (event: any) => {
+        const { listen } = tauriWindow.__TAURI__.event;
+        listen('scan-progress', (event) => {
           handleProgressPayload(event?.payload);
         })
-          .then((unlisten: any) => {
+          .then((unlisten) => {
             if (isDisposed) {
               if (typeof unlisten === 'function') unlisten();
             } else {
               unlistenTauri = unlisten;
             }
           })
-          .catch((err: any) => {
+          .catch((err: unknown) => {
             console.warn('[SambaExplorer] Tauri scan-progress listen registration failed:', err);
           });
       } catch (err) {
@@ -78,8 +109,8 @@ export function useSambaScanProgress(
     }
 
     // 2. Custom DOM event listeners for browser preview / server stream forwarding
-    const customListener = (e: any) => {
-      handleProgressPayload(e.detail);
+    const customListener = (e: Event) => {
+      handleProgressPayload((e as CustomEvent<SambaScanProgressPayload>).detail);
     };
     window.addEventListener('samba-scan-progress', customListener);
     window.addEventListener('scan-progress-stream', customListener);

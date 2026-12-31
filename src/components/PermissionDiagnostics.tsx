@@ -13,6 +13,12 @@ import {
 import { invoke } from '@tauri-apps/api/tauri';
 import { PermissionHelpModal } from './PermissionHelpModal';
 
+interface TauriCarrier {
+  __TAURI__?: unknown;
+}
+
+const getErrorMessage = (err: unknown): string => (err instanceof Error ? err.message : String(err));
+
 export const PermissionDiagnostics: React.FC = () => {
   const [tccAccess, setTccAccess] = useState<boolean | null>(null);
   const [fdaDetail, setFdaDetail] = useState<string | null>(null);
@@ -28,12 +34,12 @@ export const PermissionDiagnostics: React.FC = () => {
     let detailMsg = '';
 
     try {
-      if (typeof window !== 'undefined' && (window as any).__TAURI__) {
+      if (typeof window !== 'undefined' && Boolean((window as unknown as TauriCarrier).__TAURI__)) {
         // 1. Check TCC folder access (~/Documents)
         try {
           const res = await invoke<boolean>('check_tcc_access');
           tccGranted = Boolean(res);
-        } catch (e: any) {
+        } catch (e: unknown) {
           console.warn('check_tcc_access invoke error:', e);
           tccGranted = false;
         }
@@ -45,8 +51,8 @@ export const PermissionDiagnostics: React.FC = () => {
           if (!tccGranted && fdaRes && !fdaRes.toLowerCase().includes('denied')) {
             tccGranted = true;
           }
-        } catch (fdaErr: any) {
-          const errString = String(fdaErr?.message || fdaErr);
+        } catch (fdaErr: unknown) {
+          const errString = getErrorMessage(fdaErr);
           detailMsg = errString;
           setLastCheckError(errString);
         }
@@ -70,10 +76,10 @@ export const PermissionDiagnostics: React.FC = () => {
 
       setTccAccess(tccGranted);
       setFdaDetail(detailMsg);
-    } catch (e: any) {
+    } catch (e: unknown) {
       console.error('Failed to check TCC access', e);
       setTccAccess(false);
-      const errMsg = e?.message || String(e);
+      const errMsg = getErrorMessage(e);
       setLastCheckError(errMsg);
       setFdaDetail(errMsg);
     } finally {
@@ -87,12 +93,12 @@ export const PermissionDiagnostics: React.FC = () => {
 
   const handleOpenSettings = async () => {
     try {
-      if (typeof window !== 'undefined' && (window as any).__TAURI__) {
+      if (typeof window !== 'undefined' && Boolean((window as unknown as TauriCarrier).__TAURI__)) {
         await invoke('open_macos_security_privacy');
       } else {
         setIsHelpOpen(true);
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.warn('Failed opening macOS Security & Privacy settings:', err);
       setIsHelpOpen(true);
     }

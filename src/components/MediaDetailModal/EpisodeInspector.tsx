@@ -1,5 +1,5 @@
-import React, { useEffect } from 'react';
-import { Tv, Check, Clock, RotateCcw, Play, Sparkles, Edit3, Bookmark, Copy, HardDrive, Star, Film, Sparkle } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Tv, Check, CheckCheck, Clock, RotateCcw, Play, Sparkles, Edit3, Bookmark, Copy, HardDrive, Star, Film, Sparkle } from 'lucide-react';
 import { MediaMetadata, EpisodeMetadata, SambaConfig } from '../../types';
 
 interface EpisodeInspectorProps {
@@ -72,6 +72,34 @@ export const EpisodeInspector: React.FC<EpisodeInspectorProps> = ({
   const percent = prog ? prog.progress_percentage : 0;
   const isDone = prog ? Boolean(prog.is_completed) : false;
 
+  const [isBulkUpdatingSeason, setIsBulkUpdatingSeason] = useState(false);
+
+  const completedEpCount = episodeList.reduce((sum, ep) => {
+    const epProg = getEpisodeProgress(ep.episodeNumber);
+    return sum + (epProg && epProg.is_completed ? 1 : 0);
+  }, 0);
+  const seasonCompletionPct =
+    episodeList.length > 0 ? Math.round((completedEpCount / episodeList.length) * 100) : 0;
+
+  const handleBulkMarkSeason = async (markWatched: boolean) => {
+    if (episodeList.length === 0 || isBulkUpdatingSeason) return;
+    setIsBulkUpdatingSeason(true);
+    try {
+      for (const ep of episodeList) {
+        const epProg = getEpisodeProgress(ep.episodeNumber);
+        const alreadyDone = Boolean(epProg?.is_completed);
+        if (markWatched && alreadyDone) continue;
+        if (!markWatched && !epProg) continue;
+        const epTotalMins = epProg?.total_duration_seconds
+          ? Math.max(1, Math.round(epProg.total_duration_seconds / 60))
+          : 48;
+        await handleUpdateEpisodeWatchProgress(ep, markWatched ? epTotalMins : 0, epTotalMins, markWatched);
+      }
+    } finally {
+      setIsBulkUpdatingSeason(false);
+    }
+  };
+
   return (
     <div className="space-y-4">
       {/* Seasons and Extras Selector Tabs */}
@@ -106,6 +134,74 @@ export const EpisodeInspector: React.FC<EpisodeInspectorProps> = ({
           );
         })}
       </div>
+
+      {/* Season Episode Watched Matrix & Bulk Toggle */}
+      {episodeList.length > 0 && (
+        <div className="bg-slate-950/60 border border-slate-800 rounded-xl p-3 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs">
+              <span className="font-semibold text-slate-200">
+                {activeSeasonTab === 0 ? 'Specials' : `Season ${activeSeasonTab}`} Progress Matrix
+              </span>
+              <span className="font-mono text-[11px] text-emerald-400">
+                {completedEpCount}/{episodeList.length} watched ({seasonCompletionPct}%)
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                disabled={isBulkUpdatingSeason || completedEpCount === episodeList.length}
+                onClick={() => void handleBulkMarkSeason(true)}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-emerald-600/80 hover:bg-emerald-500 disabled:opacity-40 text-white text-[11px] font-semibold transition cursor-pointer"
+              >
+                <CheckCheck className="w-3.5 h-3.5" />
+                <span>{isBulkUpdatingSeason ? 'Updating…' : 'Mark All Watched'}</span>
+              </button>
+              <button
+                type="button"
+                disabled={isBulkUpdatingSeason || completedEpCount === 0}
+                onClick={() => void handleBulkMarkSeason(false)}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-300 text-[11px] font-medium transition cursor-pointer"
+                title="Reset watched status for all episodes in this season"
+              >
+                <RotateCcw className="w-3 h-3" />
+                <span>Reset</span>
+              </button>
+            </div>
+          </div>
+          <div className="w-full h-1.5 bg-slate-900 rounded-full overflow-hidden">
+            <div
+              className="h-full bg-gradient-to-r from-indigo-500 to-emerald-400 transition-all duration-300"
+              style={{ width: `${seasonCompletionPct}%` }}
+            />
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {episodeList.map((ep) => {
+              const epProg = getEpisodeProgress(ep.episodeNumber);
+              const done = Boolean(epProg?.is_completed);
+              const inProgress = !done && Number(epProg?.progress_percentage || 0) > 0;
+              const isSelected = activeEp?.episodeNumber === ep.episodeNumber;
+              return (
+                <button
+                  key={`matrix-${ep.episodeNumber}`}
+                  type="button"
+                  onClick={() => setSelectedEpisodeNumber(ep.episodeNumber)}
+                  title={`E${String(ep.episodeNumber).padStart(2, '0')} — ${ep.title}${done ? ' (Watched)' : inProgress ? ` (${epProg.progress_percentage}%)` : ' (Unwatched)'}`}
+                  className={`min-w-[34px] h-7 px-1.5 rounded-md font-mono text-[10px] font-bold border transition cursor-pointer ${
+                    done
+                      ? 'bg-emerald-600/80 border-emerald-400/70 text-white'
+                      : inProgress
+                      ? 'bg-indigo-600/60 border-indigo-400/70 text-indigo-100'
+                      : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-white hover:border-slate-600'
+                  } ${isSelected ? 'ring-2 ring-cyan-400 ring-offset-1 ring-offset-slate-950' : ''}`}
+                >
+                  {activeSeasonTab === 0 ? `X${ep.episodeNumber}` : `E${String(ep.episodeNumber).padStart(2, '0')}`}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {/* Two Column Layout: Episode List (Left) + Detailed Inspector (Right) */}
       <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-start">

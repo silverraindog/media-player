@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 import { WatchHistoryItem, WatchHistoryStats, MediaType } from '../types';
 import { formatResumeTimestamp, shouldAutoResume } from '../utils/playbackResumeHelpers';
+import { WatchActivityTimelinePanel } from './WatchActivityTimelinePanel';
 
 interface WatchHistoryTabProps {
   onOpenDetails?: (mediaId: string) => void;
@@ -418,6 +419,8 @@ export const WatchHistoryTab: React.FC<WatchHistoryTabProps> = ({
           </div>
         </div>
       )}
+
+      <WatchActivityTimelinePanel historyItems={historyItems} />
 
       {/* Filter and Search Bar */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 bg-slate-900/60 border border-slate-800/80 rounded-xl p-4">

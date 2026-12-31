@@ -15,6 +15,12 @@ import { createRafLatest } from '../utils/rafBatcher';
 import { performFastScan, scanSambaVolume } from '../utils/tauriBridge';
 import { mediaScannerWorkerPool } from '../workers/mediaScannerWorkerPool';
 import { INITIAL_SYNC_PROGRESS, readStorageJson } from '../utils/appSyncHelpers';
+import {
+  computeScanDiffReport,
+  extractScanItemPaths,
+  loadPreviousScanSnapshot,
+  saveScanSnapshot,
+} from '../utils/scanDiffReport';
 
 export interface UseSambaScanArgs {
   sambaConfig: SambaConfig;
@@ -43,7 +49,7 @@ export function useSambaScan(args: UseSambaScanArgs) {
 
   const [isConnected, setIsConnected] = useState(false);
   const [isTestingConnection, setIsTestingConnection] = useState(false);
-  const [connectionDetails, setConnectionDetails] = useState<any>(null);
+  const [connectionDetails, setConnectionDetails] = useState<Record<string, unknown> | null>(null);
   const [isSyncing, setIsSyncing] = useState(false);
   const [isQuickSyncing, setIsQuickSyncing] = useState(false);
   const [syncProgress, setSyncProgress] = useState<SyncProgressState>(INITIAL_SYNC_PROGRESS);
@@ -236,13 +242,20 @@ export function useSambaScan(args: UseSambaScanArgs) {
 
         const durationSec = Math.max(0.1, Number(((Date.now() - startedAt) / 1000).toFixed(2)));
         const maxDepthReached = scanResult.diagnostics?.maxDepthReached ?? 0;
+        const resolvedScanPath = scanResult.mountPath || rootTarget;
+        const scannedPaths = extractScanItemPaths(rawItems);
+        const previousSnapshot = customPath ? null : loadPreviousScanSnapshot(resolvedScanPath);
+        const diffReport = computeScanDiffReport(previousSnapshot, scannedPaths);
+        if (!customPath && scannedPaths.length > 0) {
+          saveScanSnapshot(resolvedScanPath, scannedPaths);
+        }
 
-        setLastScanSummary({
+        const nextSummary: LastScanSummary = {
           timestamp: new Date().toISOString(),
           totalFilesScanned: fileCount,
           totalFoldersScanned: folderCount,
           processingTimeSeconds: durationSec,
-          scanPath: scanResult.mountPath || rootTarget,
+          scanPath: resolvedScanPath,
           scanMode: customPath ? 'Folder Sync' : 'Full Deep Sync',
           depthLimit: effectiveDepth,
           maxDepthReached,
@@ -250,25 +263,33 @@ export function useSambaScan(args: UseSambaScanArgs) {
           bottlenecks: scanErrors,
           status: scanErrors.length > 0 && rawItems.length === 0 ? 'error' : scanErrors.length > 0 ? 'warning' : 'optimal',
           mediaExtractedCount: extracted.length,
-        });
+          diffReport,
+        };
+        setLastScanSummary(nextSummary);
+        try {
+          localStorage.setItem('samba_vault_last_scan_summary', JSON.stringify(nextSummary));
+        } catch (storageErr) {
+          console.warn('[useSambaScan] Failed persisting last scan summary:', storageErr);
+        }
 
         appendSyncLog({
           type: scanErrors.length > 0 && rawItems.length === 0 ? 'error' : 'connected',
           title: 'Samba Volume Scan Completed',
           details:
             rawItems.length > 0
-              ? `Scanned ${rootTarget} (${fileCount} files, ${folderCount} folders, max depth ${maxDepthReached}) and extracted ${extracted.length} media item(s).`
+              ? `Scanned ${rootTarget} (${fileCount} files, +${diffReport.addedCount}/-${diffReport.removedCount} delta, max depth ${maxDepthReached}) and extracted ${extracted.length} media item(s).`
               : scanErrors[0] || `No items found at ${rootTarget}.`,
           status: scanErrors.length > 0 && rawItems.length === 0 ? 'warning' : 'success',
         });
         showToast(
           rawItems.length > 0
-            ? `Scan complete: ${fileCount} files scanned, ${extracted.length} media indexed.`
+            ? `Scan complete: ${fileCount} files (+${diffReport.addedCount}/-${diffReport.removedCount}), ${extracted.length} media indexed.`
             : scanErrors[0] || 'Scan finished with 0 items found.'
         );
-      } catch (err: any) {
-        logger.error(`Scan failed: ${err?.message || err}`, 'Scanner');
-        showToast(`Samba volume scan failed: ${err?.message || 'Unknown error'}`);
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        logger.error(`Scan failed: ${msg}`, 'Scanner');
+        showToast(`Samba volume scan failed: ${msg || 'Unknown error'}`);
       } finally {
         scanProgressRaf.cancel();
         workerProgressRaf.cancel();

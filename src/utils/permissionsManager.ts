@@ -77,11 +77,11 @@ export class PermissionsManager {
     if (simulated === 'false') return false;
 
     // Check navigator properties safely
-    const nav = navigator as any;
+    const nav = navigator as Navigator & { userAgentData?: { platform?: string } };
     if (!nav || typeof nav.userAgent === 'undefined') return false;
     const userAgent = (nav.userAgent || '').toLowerCase();
     const platform = (nav.platform || '').toLowerCase();
-    const uaPlatform = (nav.userAgentData && typeof nav.userAgentData.platform === 'undefined') ? '' : (nav.userAgentData?.platform || '').toLowerCase();
+    const uaPlatform = (nav.userAgentData?.platform || '').toLowerCase();
 
     return (
       userAgent.includes('macintosh') ||
@@ -120,7 +120,10 @@ export class PermissionsManager {
     if (isTauriEnvironment()) {
       try {
         const { invoke } = await import('@tauri-apps/api/tauri');
-        const res = await invoke<any>('check_path_exists', { path: cleanPath });
+        const res = await invoke<{ exists?: boolean; readable?: boolean; message?: string }>(
+          'check_path_exists',
+          { path: cleanPath }
+        );
         return {
           path: cleanPath,
           exists: Boolean(res?.exists),
@@ -128,13 +131,13 @@ export class PermissionsManager {
           statAvailable: true,
           message: res?.message || (res?.readable ? 'Stat and read access verified' : 'Access denied'),
         };
-      } catch (err: any) {
+      } catch (err: unknown) {
         return {
           path: cleanPath,
           exists: false,
           readable: false,
           statAvailable: false,
-          message: err?.message || String(err),
+          message: err instanceof Error ? err.message : String(err),
         };
       }
     }
@@ -152,7 +155,7 @@ export class PermissionsManager {
           message: data?.message,
         };
       }
-    } catch (httpErr: any) {
+    } catch {
       // Ignored in offline preview mode
     }
 
@@ -285,7 +288,7 @@ export class PermissionsManager {
       try {
         const res = await openMacosSecurityPrivacy();
         return { success: true, message: res || 'Opened macOS Security & Privacy pane' };
-      } catch (err: any) {
+      } catch (err: unknown) {
         console.warn('[PermissionsManager] Tauri openMacosSecurityPrivacy error:', err);
       }
     }
@@ -315,7 +318,7 @@ export class PermissionsManager {
           success: true,
           message: 'Launched macOS System Settings url handler (x-apple.systempreferences:).',
         };
-      } catch (e: any) {
+      } catch {
         // Fallback
       }
     }

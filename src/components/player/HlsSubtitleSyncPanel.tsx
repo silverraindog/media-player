@@ -1,6 +1,6 @@
 import React, { useRef } from 'react';
 import { motion, AnimatePresence, useReducedMotion } from 'motion/react';
-import { Captions, RotateCcw, Upload, Trash2, X } from 'lucide-react';
+import { Captions, RotateCcw, Upload, Trash2, X, Type } from 'lucide-react';
 import type { StreamProbeData } from '../HLSPlayer';
 import {
   MAX_SUBTITLE_OFFSET_MS,
@@ -9,6 +9,13 @@ import {
   clampSubtitleOffsetMs,
   formatSubtitleOffsetSeconds,
 } from '../../utils/subtitleSyncHelpers';
+import type {
+  SubtitleAppearanceConfig,
+  SubtitleBackdropOpacity,
+  SubtitleColor,
+  SubtitleFontSize,
+} from '../../utils/subtitleAppearance';
+import { DEFAULT_SUBTITLE_APPEARANCE } from '../../utils/subtitleAppearance';
 
 export interface LocalSubtitleTrack {
   id: string;
@@ -30,6 +37,8 @@ interface HlsSubtitleSyncPanelProps {
   onUploadSubtitleFile?: (file: File) => void;
   onRemoveLocalSubtitle?: (id: string) => void;
   subtitleLoadError?: string | null;
+  subtitleAppearance?: SubtitleAppearanceConfig;
+  onChangeSubtitleAppearance?: (next: SubtitleAppearanceConfig) => void;
 }
 
 export const HlsSubtitleSyncPanel: React.FC<HlsSubtitleSyncPanelProps> = ({
@@ -44,6 +53,8 @@ export const HlsSubtitleSyncPanel: React.FC<HlsSubtitleSyncPanelProps> = ({
   onUploadSubtitleFile,
   onRemoveLocalSubtitle,
   subtitleLoadError,
+  subtitleAppearance = DEFAULT_SUBTITLE_APPEARANCE,
+  onChangeSubtitleAppearance,
 }) => {
   const prefersReducedMotion = useReducedMotion();
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -220,6 +231,77 @@ export const HlsSubtitleSyncPanel: React.FC<HlsSubtitleSyncPanelProps> = ({
               </button>
             </div>
           </div>
+
+          {onChangeSubtitleAppearance && (
+            <div className="space-y-2.5 border-t border-slate-800 pt-3">
+              <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
+                <Type className="w-3.5 h-3.5 text-indigo-400" />
+                <span>Caption Style</span>
+              </div>
+              <div className="grid grid-cols-4 gap-1">
+                {(['sm', 'md', 'lg', 'xl'] as SubtitleFontSize[]).map((sizeOpt) => (
+                  <button
+                    key={sizeOpt}
+                    type="button"
+                    onClick={() => onChangeSubtitleAppearance({ ...subtitleAppearance, fontSize: sizeOpt })}
+                    className={`py-1 rounded text-[11px] font-semibold uppercase border transition-colors cursor-pointer ${
+                      subtitleAppearance.fontSize === sizeOpt
+                        ? 'bg-indigo-600 text-white border-indigo-400'
+                        : 'bg-slate-900 text-slate-400 hover:text-white border-slate-800'
+                    }`}
+                  >
+                    {sizeOpt}
+                  </button>
+                ))}
+              </div>
+              <div className="grid grid-cols-3 gap-1">
+                {(
+                  [
+                    { id: 'white', label: 'White' },
+                    { id: 'amber', label: 'Amber' },
+                    { id: 'cyan', label: 'Cyan' },
+                  ] as Array<{ id: SubtitleColor; label: string }>
+                ).map((colOpt) => (
+                  <button
+                    key={colOpt.id}
+                    type="button"
+                    onClick={() => onChangeSubtitleAppearance({ ...subtitleAppearance, color: colOpt.id })}
+                    className={`py-1 rounded text-[11px] font-semibold border transition-colors cursor-pointer ${
+                      subtitleAppearance.color === colOpt.id
+                        ? 'bg-indigo-600 text-white border-indigo-400'
+                        : 'bg-slate-900 text-slate-400 hover:text-white border-slate-800'
+                    }`}
+                  >
+                    {colOpt.label}
+                  </button>
+                ))}
+              </div>
+              <div className="grid grid-cols-3 gap-1">
+                {(
+                  [
+                    { value: 0, label: 'No Box' },
+                    { value: 0.45, label: 'Soft Bg' },
+                    { value: 0.85, label: 'Solid Bg' },
+                  ] as Array<{ value: SubtitleBackdropOpacity; label: string }>
+                ).map((bgOpt) => (
+                  <button
+                    key={bgOpt.label}
+                    type="button"
+                    onClick={() =>
+                      onChangeSubtitleAppearance({ ...subtitleAppearance, backdropOpacity: bgOpt.value })
+                    }
+                    className={`py-1 rounded text-[11px] font-semibold border transition-colors cursor-pointer whitespace-nowrap ${
+                      subtitleAppearance.backdropOpacity === bgOpt.value
+                        ? 'bg-indigo-600 text-white border-indigo-400'
+                        : 'bg-slate-900 text-slate-400 hover:text-white border-slate-800'
+                    }`}
+                  >
+                    {bgOpt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
         </motion.div>
       )}
     </AnimatePresence>

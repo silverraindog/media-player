@@ -150,3 +150,63 @@ export function saveSmartCollections(list: SmartCollectionDefinition[]): void {
     // Ignore storage quota errors
   }
 }
+
+export function clearLegacySmartCollections(): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    window.localStorage.removeItem(SMART_COLLECTIONS_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function toSmartPlaylistPayload(def: SmartCollectionDefinition) {
+  return {
+    id: def.id,
+    name: def.name,
+    description: def.description || '',
+    createdAt: def.createdAt,
+    rules: {
+      kind: 'smart_collection' as const,
+      mediaType: def.rule.mediaType,
+      genre: def.rule.genre,
+      minRating: def.rule.minRating,
+      yearMin: def.rule.yearMin,
+      yearMax: def.rule.yearMax,
+      keyword: def.rule.keyword,
+    },
+  };
+}
+
+export function fromSmartPlaylistRecord(entry: {
+  id: string;
+  name: string;
+  description?: string;
+  createdAt?: string;
+  rules?: {
+    kind?: string;
+    mediaType?: 'all' | MediaType;
+    genre?: string;
+    minRating?: number;
+    yearMin?: number;
+    yearMax?: number;
+    keyword?: string;
+  };
+}): SmartCollectionDefinition | null {
+  if (!entry || typeof entry.id !== 'string' || typeof entry.name !== 'string') return null;
+  if (entry.rules?.kind !== 'smart_collection' && !entry.id.startsWith('smart-col')) return null;
+  return {
+    id: entry.id,
+    name: entry.name,
+    description: entry.description || '',
+    createdAt: entry.createdAt || new Date().toISOString(),
+    rule: {
+      mediaType: entry.rules?.mediaType || 'all',
+      genre: entry.rules?.genre,
+      minRating: entry.rules?.minRating,
+      yearMin: entry.rules?.yearMin,
+      yearMax: entry.rules?.yearMax,
+      keyword: entry.rules?.keyword,
+    },
+  };
+}

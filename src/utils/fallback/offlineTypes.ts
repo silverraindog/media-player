@@ -116,6 +116,21 @@ export interface CachedChapterBookmark {
   created_at: string;
 }
 
+export interface CachedSmartPlaylistRecord {
+  id: string;
+  name: string;
+  description?: string;
+  rules: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface CachedPlaybackSettings {
+  subtitle_offset_ms: number;
+  last_watched_seconds: number;
+  playback_speed: number;
+  last_watched_at: string | null;
+}
+
 export interface CachedMediaRecord {
   id?: string;
   media_type?: string;

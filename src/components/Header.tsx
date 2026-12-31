@@ -22,9 +22,17 @@ import {
   Bug,
   Settings,
   Layers,
+  Keyboard,
 } from 'lucide-react';
 import { SambaConfig, AppTab, SyncProgressState } from '../types';
 import { APP_VERSION, APP_RELEASE_TAG, getNextReleaseTag } from '../version';
+import { PWAInstallButton } from './PWAInstallButton';
+
+interface HeaderServerVersionInfo {
+  releaseTag?: string;
+  commit?: string;
+  buildDate?: string;
+}
 
 interface HeaderProps {
   activeTab: AppTab;
@@ -37,7 +45,8 @@ interface HeaderProps {
   isQuickSyncing?: boolean;
   watchlistCount?: number;
   onOpenApiDebugger?: () => void;
-  serverVersionInfo?: any;
+  onOpenShortcuts?: () => void;
+  serverVersionInfo?: HeaderServerVersionInfo | null;
   syncProgress?: SyncProgressState;
 }
 
@@ -52,6 +61,7 @@ export const Header: React.FC<HeaderProps> = React.memo(({
   isQuickSyncing = false,
   watchlistCount = 0,
   onOpenApiDebugger,
+  onOpenShortcuts,
   serverVersionInfo,
   syncProgress,
 }) => {
@@ -233,6 +243,7 @@ export const Header: React.FC<HeaderProps> = React.memo(({
 
           {/* Right Action Info */}
           <div className="flex items-center space-x-2">
+            <PWAInstallButton />
             {/* QuickSync Shallow Scan Button */}
             {onQuickSync && (
               <button
@@ -271,11 +282,26 @@ export const Header: React.FC<HeaderProps> = React.memo(({
               <button
                 id="header-api-debugger-btn"
                 onClick={onOpenApiDebugger}
-                className="flex items-center space-x-1.5 px-3 py-1.5 rounded-lg bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 border border-amber-500/40 text-xs font-semibold transition-colors cursor-pointer"
+                className="flex items-center space-x-1.5 px-3 py-1.5 rounded-lg bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 border border-amber-500/40 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
                 title="Open API Debugger & Network Inspector: inspect request headers, body, redirects, and 404/500 diagnostics"
               >
                 <Bug className="w-3.5 h-3.5 text-amber-400" />
                 <span>API Debugger</span>
+              </button>
+            )}
+            {onOpenShortcuts && (
+              <button
+                type="button"
+                id="header-shortcuts-btn"
+                onClick={onOpenShortcuts}
+                className="flex items-center space-x-1.5 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap"
+                title="Keyboard Shortcuts Reference (?)"
+              >
+                <Keyboard className="w-3.5 h-3.5 text-indigo-300" />
+                <span className="hidden xl:inline">Shortcuts</span>
+                <kbd className="px-1 rounded bg-slate-900 border border-slate-700 font-mono text-[10px] text-slate-300">
+                  ?
+                </kbd>
               </button>
             )}
           </div>

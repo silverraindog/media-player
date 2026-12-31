@@ -79,7 +79,27 @@ export interface PathExistsResult {
   mode?: string;
   message?: string;
   error?: string | null;
-  details?: any;
+  details?: unknown;
+}
+
+interface TauriPathCheckResponse {
+  exists?: boolean;
+  is_mounted?: boolean;
+  isMounted?: boolean;
+  is_directory?: boolean;
+  isDirectory?: boolean;
+  file_count?: number;
+  fileCount?: number;
+  files?: string[];
+  readable?: boolean;
+  writable?: boolean;
+  resolved_path?: string;
+  resolvedPath?: string;
+  first_playable_full_path?: string | null;
+  firstPlayableFullPath?: string | null;
+  first_playable_rel_path?: string | null;
+  firstPlayableRelPath?: string | null;
+  error_code?: string | null;
 }
 
 export interface PathAnalysisRecord {
@@ -186,7 +206,7 @@ const fetchBackendCheckPath = async (cleanPath: string, rawInput: string): Promi
       resolvedPath: cleanPath,
       message: `Backend path check failed with status ${res.status}`,
     };
-  } catch (err: any) {
+  } catch (err: unknown) {
     console.warn('[checkPathExists] fetch /api/samba/check-path error:', err);
     return {
       exists: false,
@@ -230,18 +250,19 @@ export const verifyPath = async (targetPath: string): Promise<PathExistsResult> 
   if (isTauriEnvironment()) {
     try {
       const { invoke } = await import('@tauri-apps/api/tauri');
-      const res = await invoke<any>('check_path_exists', { path: cleanPath })
-        .catch(() => invoke<any>('path_exists', { path: cleanPath }))
-        .catch(() => invoke<any>('checkPathExists', { path: cleanPath }));
+      const res = await invoke<boolean | TauriPathCheckResponse>('check_path_exists', { path: cleanPath })
+        .catch(() => invoke<boolean | TauriPathCheckResponse>('path_exists', { path: cleanPath }))
+        .catch(() => invoke<boolean | TauriPathCheckResponse>('checkPathExists', { path: cleanPath }));
 
-      const exists = typeof res === 'boolean' ? res : Boolean(res?.exists ?? res?.is_mounted ?? res?.isMounted);
-      const isDirectory = res?.is_directory ?? res?.isDirectory ?? false;
-      const fileCount = res?.file_count ?? res?.fileCount ?? (res?.files?.length || 0);
-      const readable = res?.readable ?? exists;
-      const writable = res?.writable ?? false;
-      const resolved = res?.resolved_path || res?.resolvedPath || cleanPath;
-      let firstPlayableFullPath = res?.first_playable_full_path || res?.firstPlayableFullPath || null;
-      let firstPlayableRelPath = res?.first_playable_rel_path || res?.firstPlayableRelPath || null;
+      const obj: TauriPathCheckResponse = typeof res === 'object' && res !== null ? res : {};
+      const exists = typeof res === 'boolean' ? res : Boolean(obj.exists ?? obj.is_mounted ?? obj.isMounted);
+      const isDirectory = obj.is_directory ?? obj.isDirectory ?? false;
+      const fileCount = obj.file_count ?? obj.fileCount ?? (obj.files?.length || 0);
+      const readable = obj.readable ?? exists;
+      const writable = obj.writable ?? false;
+      const resolved = obj.resolved_path || obj.resolvedPath || cleanPath;
+      let firstPlayableFullPath = obj.first_playable_full_path || obj.firstPlayableFullPath || null;
+      let firstPlayableRelPath = obj.first_playable_rel_path || obj.firstPlayableRelPath || null;
 
       if (isDirectory && !firstPlayableFullPath) {
         try {
@@ -266,14 +287,14 @@ export const verifyPath = async (targetPath: string): Promise<PathExistsResult> 
         rawInput,
         path: cleanPath,
         resolvedPath: resolved,
-        errorCode: res?.error_code || null,
+        errorCode: obj.error_code || null,
         firstPlayableFullPath,
         firstPlayableRelPath,
         message: exists
           ? `Host path "${resolved}" exists on system (${isDirectory ? `${fileCount} items found` : 'file'})`
           : `Host path "${cleanPath}" does not exist on local filesystem (resolved: "${resolved}")`,
       };
-    } catch (e: any) {
+    } catch (e: unknown) {
       console.warn('[checkPathExists] Tauri invoke error, falling back to backend:', e);
       result = await fetchBackendCheckPath(cleanPath, rawInput);
     }
@@ -517,7 +538,7 @@ export const checkMountFsAccess = async (
       );
       return data;
     }
-  } catch (err: any) {
+  } catch (err: unknown) {
     console.warn('[checkMountFsAccess] Error:', err);
   }
 

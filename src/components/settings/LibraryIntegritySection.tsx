@@ -79,8 +79,9 @@ export const LibraryIntegritySection: React.FC<LibraryIntegritySectionProps> = (
         `SQLite Integrity Check completed: ${report.summary.brokenPathCount} broken path(s), ${report.summary.orphanedMetadataCount} orphaned metadata row(s).`,
         'Database'
       );
-    } catch (err: any) {
-      setIntegrityFeedback(`Integrity check failed: ${err?.message || String(err)}`);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setIntegrityFeedback(`Integrity check failed: ${msg}`);
     } finally {
       setIsRunningIntegrityCheck(false);
     }
@@ -93,8 +94,9 @@ export const LibraryIntegritySection: React.FC<LibraryIntegritySectionProps> = (
       const res = await cleanLibraryIntegrityIssues({ removeAllOrphans: true });
       setIntegrityFeedback(res.message);
       await handleRunIntegrityCheck();
-    } catch (err: any) {
-      setIntegrityFeedback(`Failed to clean orphaned metadata: ${err?.message || String(err)}`);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setIntegrityFeedback(`Failed to clean orphaned metadata: ${msg}`);
     } finally {
       setIsCleaningIntegrity(false);
     }
@@ -107,8 +109,9 @@ export const LibraryIntegritySection: React.FC<LibraryIntegritySectionProps> = (
       const res = await cleanLibraryIntegrityIssues({ clearStaleBlobUrls: true });
       setIntegrityFeedback(res.message);
       await handleRunIntegrityCheck();
-    } catch (err: any) {
-      setIntegrityFeedback(`Failed to clear stale blob URLs: ${err?.message || String(err)}`);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setIntegrityFeedback(`Failed to clear stale blob URLs: ${msg}`);
     } finally {
       setIsCleaningIntegrity(false);
     }
@@ -127,8 +130,9 @@ export const LibraryIntegritySection: React.FC<LibraryIntegritySectionProps> = (
       }
       setIntegrityFeedback(res.message);
       await handleRunIntegrityCheck();
-    } catch (err: any) {
-      setIntegrityFeedback(`Failed to remove broken records: ${err?.message || String(err)}`);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setIntegrityFeedback(`Failed to remove broken records: ${msg}`);
     } finally {
       setIsCleaningIntegrity(false);
     }

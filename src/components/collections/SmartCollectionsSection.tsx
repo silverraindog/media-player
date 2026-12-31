@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Sparkles,
   Plus,
@@ -10,8 +10,9 @@ import {
   X,
   SlidersHorizontal,
   ChevronRight,
+  Database,
 } from 'lucide-react';
-import { EpisodeMetadata, MediaMetadata, MediaType, TrackMetadata } from '../../types';
+import { EpisodeMetadata, MediaMetadata, MediaType, SmartPlaylist, TrackMetadata } from '../../types';
 import {
   SmartCollectionDefinition,
   SmartCollectionRule,
@@ -20,9 +21,13 @@ import {
   formatSmartRuleSummary,
   loadSmartCollections,
   saveSmartCollections,
+  toSmartPlaylistPayload,
+  fromSmartPlaylistRecord,
+  clearLegacySmartCollections,
 } from '../../utils/smartCollectionRules';
 import { generateId } from '../../utils/idGenerator';
 import { buildLocalPosterDataUri } from '../../utils/artworkFallback';
+import { resolveBackendUrl } from '../../lib/api';
 
 interface SmartCollectionsSectionProps {
   mediaLibrary: MediaMetadata[];
@@ -38,6 +43,7 @@ export const SmartCollectionsSection: React.FC<SmartCollectionsSectionProps> = (
   const [smartCollections, setSmartCollections] = useState<SmartCollectionDefinition[]>(() =>
     loadSmartCollections()
   );
+  const [isSyncedDb, setIsSyncedDb] = useState(false);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [isCreatorOpen, setIsCreatorOpen] = useState(false);
 
@@ -51,9 +57,68 @@ export const SmartCollectionsSection: React.FC<SmartCollectionsSectionProps> = (
   const [keyword, setKeyword] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
 
-  const persist = (next: SmartCollectionDefinition[]) => {
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch(resolveBackendUrl('/api/playlists'));
+        if (!res.ok) return;
+        const data = await res.json();
+        if (cancelled || !data?.success || !Array.isArray(data.playlists)) return;
+        const fromDb = (data.playlists as SmartPlaylist[])
+          .map((pl) => fromSmartPlaylistRecord(pl))
+          .filter((entry): entry is SmartCollectionDefinition => entry !== null);
+
+        const legacy = loadSmartCollections();
+        if (legacy.length > 0) {
+          const existingIds = new Set(fromDb.map((d) => d.id));
+          const toMigrate = legacy.filter((l) => !existingIds.has(l.id));
+          for (const item of toMigrate) {
+            await fetch(resolveBackendUrl('/api/playlists'), {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(toSmartPlaylistPayload(item)),
+            }).catch(() => {});
+          }
+          clearLegacySmartCollections();
+          const merged = [...toMigrate, ...fromDb];
+          if (!cancelled) {
+            setSmartCollections(merged);
+            setIsSyncedDb(true);
+          }
+        } else if (!cancelled) {
+          setSmartCollections(fromDb);
+          setIsSyncedDb(true);
+        }
+      } catch {
+        // Keep localStorage cache silently when backend is unreachable
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const persistCreate = (created: SmartCollectionDefinition, next: SmartCollectionDefinition[]) => {
     setSmartCollections(next);
     saveSmartCollections(next);
+    fetch(resolveBackendUrl('/api/playlists'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(toSmartPlaylistPayload(created)),
+    })
+      .then((res) => {
+        if (res.ok) setIsSyncedDb(true);
+      })
+      .catch(() => {});
+  };
+
+  const persistDelete = (id: string, next: SmartCollectionDefinition[]) => {
+    setSmartCollections(next);
+    saveSmartCollections(next);
+    fetch(resolveBackendUrl(`/api/playlists/${encodeURIComponent(id)}`), {
+      method: 'DELETE',
+    }).catch(() => {});
   };
 
   const evaluated = useMemo(
@@ -107,7 +172,7 @@ export const SmartCollectionsSection: React.FC<SmartCollectionsSectionProps> = (
       rule: preset.rule,
       createdAt: new Date().toISOString(),
     };
-    persist([created, ...smartCollections]);
+    persistCreate(created, [created, ...smartCollections]);
     setActiveId(created.id);
   };
 
@@ -137,7 +202,7 @@ export const SmartCollectionsSection: React.FC<SmartCollectionsSectionProps> = (
       rule: draftRule,
       createdAt: new Date().toISOString(),
     };
-    persist([created, ...smartCollections]);
+    persistCreate(created, [created, ...smartCollections]);
     setActiveId(created.id);
     resetForm();
     setIsCreatorOpen(false);
@@ -146,7 +211,7 @@ export const SmartCollectionsSection: React.FC<SmartCollectionsSectionProps> = (
   const handleDelete = (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
     const next = smartCollections.filter((c) => c.id !== id);
-    persist(next);
+    persistDelete(id, next);
     if (activeId === id) setActiveId(null);
   };
 
@@ -163,6 +228,12 @@ export const SmartCollectionsSection: React.FC<SmartCollectionsSectionProps> = (
             <span className="px-2 py-0.5 rounded bg-cyan-500/15 border border-cyan-500/30 text-cyan-300 text-[10px] font-mono tabular-nums">
               {smartCollections.length}
             </span>
+            {isSyncedDb && (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-[10px] font-medium">
+                <Database className="w-2.5 h-2.5" />
+                SQLite Synced
+              </span>
+            )}
           </div>
           <p className="text-xs text-slate-400">
             Rule-based collections that update automatically as your library grows.

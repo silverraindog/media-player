@@ -25,13 +25,10 @@ import { MediaPlayerShortcutsOverlay } from './player/MediaPlayerShortcutsOverla
 import { MediaPlayerQueueBar } from './player/MediaPlayerQueueBar';
 import { motion, useReducedMotion } from 'motion/react';
 import { useMediaPlayerQueue } from './player/useMediaPlayerQueue';
-import {
-  computeWatchProgressPayload,
-  findResumeHistoryEntry,
-  formatResumeTimestamp,
-  shouldAutoResume,
-} from '../utils/playbackResumeHelpers';
-import type { WatchHistoryItem } from '../types';
+import { PlayerHudOverlay } from './player/PlayerHudOverlay';
+import { UpNextCountdownOverlay } from './player/UpNextCountdownOverlay';
+import { usePlayerHotkeys, usePlayerHud } from './player/usePlayerHotkeys';
+import { usePlayerHistoryResume } from './player/usePlayerHistoryResume';
 
 const MediaPlayerDiagnosticOverlay = lazy(() =>
   import('./player/MediaPlayerDiagnosticOverlay').then((m) => ({ default: m.MediaPlayerDiagnosticOverlay }))
@@ -122,18 +119,7 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
   const [fallbackPlaybackUrl, setFallbackPlaybackUrl] = useState<string | null>(null);
   const [isBufferingCache, setIsBufferingCache] = useState(false);
   const [bufferSecondsRemaining, setBufferSecondsRemaining] = useState(10);
-  const [resolvedResumeSeconds, setResolvedResumeSeconds] = useState<number | undefined>(
-    typeof initialSeekSeconds === 'number' && initialSeekSeconds > 0 ? initialSeekSeconds : undefined
-  );
-  const [resumeBannerText, setResumeBannerText] = useState<string | null>(
-    typeof initialSeekSeconds === 'number' && initialSeekSeconds > 0
-      ? `Resuming at ${formatResumeTimestamp(initialSeekSeconds)}`
-      : null
-  );
-  const [sleepTimerMinutes, setSleepTimerMinutes] = useState(0);
-  const [sleepRemainingSeconds, setSleepRemainingSeconds] = useState<number | null>(null);
-  const lastHistorySaveRef = useRef(0);
-  const currentPlaybackRef = useRef<{ time: number; duration: number }>({ time: 0, duration: 0 });
+  const { hud, showHud } = usePlayerHud();
 
   const activeFilePath = useMemo(() => {
     let resolved = '';
@@ -261,6 +247,33 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
     playerContainerRef,
   });
 
+  const {
+    resolvedResumeSeconds,
+    resumeBannerText,
+    sleepTimerMinutes,
+    setSleepTimerMinutes,
+    sleepRemainingSeconds,
+    setSleepRemainingSeconds,
+    upNextCountdown,
+    setUpNextCountdown,
+    shouldStartUpNextCountdown,
+    currentPlaybackRef,
+    persistWatchHistory,
+    persistSpeedForMedia,
+  } = usePlayerHistoryResume({
+    isOpen,
+    media,
+    currentEpisode,
+    initialSeekSeconds,
+    autoAdvance,
+    hasNextUp: Boolean(nextUpTarget),
+    onPlayNext: handlePlayNext,
+    setIsPlaying,
+    audioRef,
+    videoRef,
+    playerContainerRef,
+  });
+
   useEffect(() => {
     if (!activeFilePath || /^(blob|data|https?):/i.test(activeFilePath)) {
       setIsProbing(false);
@@ -335,87 +348,6 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
     setDuration(0);
   }, [streamUrl]);
 
-  useEffect(() => {
-    if (!isOpen || media.type === 'album') return;
-    if (typeof initialSeekSeconds === 'number' && initialSeekSeconds > 0) {
-      setResolvedResumeSeconds(initialSeekSeconds);
-      setResumeBannerText(`Resuming at ${formatResumeTimestamp(initialSeekSeconds)}`);
-      const hideTimer = window.setTimeout(() => setResumeBannerText(null), 5000);
-      return () => window.clearTimeout(hideTimer);
-    }
-
-    let cancelled = false;
-    fetch(resolveBackendUrl('/api/db/history?limit=100'))
-      .then((r) => r.json())
-      .then((data) => {
-        if (cancelled || !data?.success || !Array.isArray(data.history)) return;
-        const match = findResumeHistoryEntry(data.history as WatchHistoryItem[], media.id, currentEpisode);
-        if (
-          match &&
-          typeof match.playback_position_seconds === 'number' &&
-          shouldAutoResume(match.playback_position_seconds, match.duration_seconds)
-        ) {
-          setResolvedResumeSeconds(match.playback_position_seconds);
-          setResumeBannerText(`Resuming from ${formatResumeTimestamp(match.playback_position_seconds)}`);
-          window.setTimeout(() => setResumeBannerText(null), 5000);
-        } else {
-          setResolvedResumeSeconds(undefined);
-        }
-      })
-      .catch(() => {
-        // Silent fallback if backend history is unreachable
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [isOpen, media.id, media.type, currentEpisode, initialSeekSeconds]);
-
-  useEffect(() => {
-    if (sleepRemainingSeconds === null || sleepRemainingSeconds <= 0) return;
-    const interval = window.setInterval(() => {
-      setSleepRemainingSeconds((prev) => {
-        if (prev === null) return null;
-        if (prev <= 1) {
-          const el =
-            audioRef.current ||
-            videoRef.current ||
-            (playerContainerRef.current?.querySelector('video,audio') as HTMLMediaElement | null);
-          el?.pause();
-          setIsPlaying(false);
-          setSleepTimerMinutes(0);
-          return null;
-        }
-        return prev - 1;
-      });
-    }, 1000);
-    return () => window.clearInterval(interval);
-  }, [sleepRemainingSeconds]);
-
-  const persistWatchHistory = useCallback(
-    (timeSeconds: number, durSeconds: number, force = false) => {
-      if (media.type === 'album' || !Number.isFinite(timeSeconds) || timeSeconds < 5) return;
-      const now = Date.now();
-      if (!force && now - lastHistorySaveRef.current < 15000) return;
-      lastHistorySaveRef.current = now;
-      const payload = computeWatchProgressPayload({
-        media,
-        episode: currentEpisode,
-        positionSeconds: timeSeconds,
-        durationSeconds: durSeconds,
-      });
-      fetch(resolveBackendUrl('/api/db/history'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        keepalive: force,
-        body: JSON.stringify(payload),
-      }).catch(() => {
-        // Non-blocking history sync
-      });
-    },
-    [media, currentEpisode]
-  );
-
   const handleTimeUpdate = (time: number, dur?: number) => {
     const effectiveDur = typeof dur === 'number' && Number.isFinite(dur) && dur > 0 ? dur : duration;
     currentPlaybackRef.current = { time, duration: effectiveDur };
@@ -433,15 +365,6 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
       });
     }
   };
-
-  useEffect(() => {
-    return () => {
-      const snap = currentPlaybackRef.current;
-      if (snap.time >= 5) {
-        persistWatchHistory(snap.time, snap.duration, true);
-      }
-    };
-  }, [persistWatchHistory]);
 
   const getActiveVideoElement = useCallback((): HTMLVideoElement | null => {
     if (videoRef.current) return videoRef.current;
@@ -462,72 +385,37 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
     setPlaybackError,
   });
 
-  useEffect(() => {
-    if (!isOpen) return;
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        if (showShortcuts) {
-          setShowShortcuts(false);
-          return;
-        }
-        onClose();
-        return;
-      }
-      if (e.metaKey || e.ctrlKey || e.altKey) return;
-      const target = e.target as HTMLElement | null;
-      const tag = target?.tagName;
-      if (
-        target?.isContentEditable ||
-        ['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON', 'A', 'VIDEO', 'AUDIO'].includes(tag || '')
-      ) {
-        return;
-      }
-      if (e.key === '?') {
-        e.preventDefault();
-        setShowShortcuts((prev) => !prev);
-        return;
-      }
-      if ((e.key === 'n' || e.key === 'N') && nextUpTarget) {
-        e.preventDefault();
-        handlePlayNext();
-        return;
-      }
-      if ((e.key === 'p' || e.key === 'P') && prevTarget) {
-        e.preventDefault();
-        handlePlayPrevious();
-        return;
-      }
-      const el = media.type === 'album' ? audioRef.current : videoRef.current;
-      if (!el) return;
-      if (e.key === ' ' || e.key === 'k' || e.key === 'K') {
-        e.preventDefault();
-        if (el.paused) el.play().catch((err) => setPlaybackError(err.message || 'Could not play media.'));
-        else el.pause();
-      } else if (e.key === 'ArrowLeft') {
-        e.preventDefault();
-        el.currentTime = Math.max(0, el.currentTime - 5);
-      } else if (e.key === 'ArrowRight') {
-        e.preventDefault();
-        const maxTime = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : el.currentTime + 5;
-        el.currentTime = Math.min(maxTime, el.currentTime + 5);
-      } else if (e.key === 'm' || e.key === 'M') {
-        e.preventDefault();
-        el.muted = !el.muted;
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [
+  const handlePlaybackEndedWithCountdown = useCallback(() => {
+    if (shouldStartUpNextCountdown) {
+      setIsPlaying(false);
+      setUpNextCountdown(10);
+      return;
+    }
+    handlePlaybackEnded();
+  }, [shouldStartUpNextCountdown, setUpNextCountdown, handlePlaybackEnded]);
+
+  usePlayerHotkeys({
     isOpen,
-    isPlaying,
-    media.type,
-    onClose,
+    mediaType: media.type,
     showShortcuts,
-    nextUpTarget,
-    prevTarget,
-    handlePlayNext,
-    handlePlayPrevious,
-  ]);
+    setShowShortcuts,
+    onClose,
+    hasNextUp: Boolean(nextUpTarget),
+    hasPrevious: Boolean(prevTarget),
+    onPlayNext: () => {
+      setUpNextCountdown(null);
+      handlePlayNext();
+    },
+    onPlayPrevious: () => {
+      setUpNextCountdown(null);
+      handlePlayPrevious();
+    },
+    audioRef,
+    videoRef,
+    setPlaybackError,
+    showHud,
+    onSpeedPersisted: persistSpeedForMedia,
+  });
 
   const copyToClipboard = (text: string, key: string) => {
     if (navigator?.clipboard?.writeText) {
@@ -758,7 +646,7 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
                   setPlayerEngine('hls');
                   setPlaybackError(null);
                 }}
-                onEnded={handlePlaybackEnded}
+                onEnded={handlePlaybackEndedWithCountdown}
               />
             ) : (
               <HLSPlayer
@@ -784,9 +672,21 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
                 onClose={onClose}
                 onFallbackDirect={() => setPlayerEngine('direct')}
                 onSwitchToDirect={() => setPlayerEngine('direct')}
-                onEnded={handlePlaybackEnded}
+                onEnded={handlePlaybackEndedWithCountdown}
               />
             )}
+            <PlayerHudOverlay hud={hud} />
+            <UpNextCountdownOverlay
+              visible={upNextCountdown !== null && Boolean(nextUpTarget)}
+              label={nextUpTarget?.label || ''}
+              secondsRemaining={upNextCountdown ?? 0}
+              totalSeconds={10}
+              onPlayNow={() => {
+                setUpNextCountdown(null);
+                handlePlayNext();
+              }}
+              onCancel={() => setUpNextCountdown(null)}
+            />
             {resumeBannerText && (
               <div className="pointer-events-none absolute top-4 left-1/2 -translate-x-1/2 z-40 px-3 py-1.5 rounded-full bg-indigo-950/90 border border-indigo-400/40 text-indigo-200 text-xs font-medium shadow-lg">
                 {resumeBannerText}

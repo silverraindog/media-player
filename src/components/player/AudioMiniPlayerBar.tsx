@@ -31,6 +31,8 @@ import {
 import { getMountedDisplayPath, extractCleanLocalPath } from '../../utils/pathSanitizer';
 import { SLEEP_TIMER_OPTIONS, formatSleepTimerRemaining } from '../../utils/srtToVtt';
 import { formatPlaybackTime } from './playerDiagnosticTypes';
+import { LiveAudioVisualizer } from './LiveAudioVisualizer';
+import { useMediaSession } from '../../hooks/useMediaSession';
 
 export interface MiniPlayerState {
   media: MediaMetadata;
@@ -209,6 +211,46 @@ export const AudioMiniPlayerBar: React.FC<AudioMiniPlayerBarProps> = ({
     }
   };
 
+  useMediaSession({
+    enabled: Boolean(miniPlayer),
+    title: activeTrack?.title || miniPlayer?.media.title || 'SambaVault Audio',
+    artist: activeTrack?.artist || miniPlayer?.media.artists?.[0] || 'Various Artists',
+    album: miniPlayer?.media.title || '',
+    artworkUrl: miniPlayer?.media.posterUrl,
+    isPlaying,
+    duration,
+    currentTime,
+    onPlay: () => {
+      audioRef.current?.play().then(() => setIsPlaying(true)).catch(() => {});
+    },
+    onPause: () => {
+      audioRef.current?.pause();
+      setIsPlaying(false);
+    },
+    onPreviousTrack: sortedTracks.length > 1 ? handlePrev : undefined,
+    onNextTrack: sortedTracks.length > 1 ? handleNext : undefined,
+    onSeekTo: (secs) => {
+      if (audioRef.current) {
+        audioRef.current.currentTime = secs;
+        setCurrentTime(secs);
+      }
+    },
+    onSeekBackward: () => {
+      if (audioRef.current) {
+        const next = Math.max(0, (audioRef.current.currentTime || 0) - 10);
+        audioRef.current.currentTime = next;
+        setCurrentTime(next);
+      }
+    },
+    onSeekForward: () => {
+      if (audioRef.current) {
+        const next = Math.min(duration || Infinity, (audioRef.current.currentTime || 0) + 10);
+        audioRef.current.currentTime = next;
+        setCurrentTime(next);
+      }
+    },
+  });
+
   const progressPct = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
 
   return (
@@ -252,7 +294,7 @@ export const AudioMiniPlayerBar: React.FC<AudioMiniPlayerBarProps> = ({
                   <Disc3 className={`w-5 h-5 text-indigo-300 ${isPlaying ? 'animate-spin' : ''}`} />
                 </div>
               )}
-              <div className="min-w-0">
+              <div className="min-w-0 flex-1">
                 <div className="text-xs font-semibold text-white truncate">
                   {activeTrack?.title || miniPlayer.media.title}
                 </div>
@@ -260,6 +302,14 @@ export const AudioMiniPlayerBar: React.FC<AudioMiniPlayerBarProps> = ({
                   {activeTrack?.artist || miniPlayer.media.artists?.[0] || miniPlayer.media.title}
                 </div>
               </div>
+              <LiveAudioVisualizer
+                mediaElement={audioRef.current}
+                isPlaying={isPlaying}
+                barCount={10}
+                width={56}
+                height={24}
+                className="hidden md:block w-14 h-6 shrink-0"
+              />
             </div>
 
             <div className="flex items-center gap-1.5 shrink-0">

@@ -251,9 +251,10 @@ export function useSambaBulkActions({
       const selectedNodes = Array.from(selectedNodesMap.values());
       await downloadBulkMediaBundlesZip(selectedNodes);
       setCopyToast(`Successfully downloaded ZIP package with artifacts for ${selectedNodes.length} item(s)!`);
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('Bulk artifact download failed:', err);
-      setCopyToast(`Failed to package bulk artifacts: ${err?.message || err}`);
+      const msg = err instanceof Error ? err.message : String(err);
+      setCopyToast(`Failed to package bulk artifacts: ${msg}`);
     } finally {
       setIsBulkDownloading(false);
       setTimeout(() => setCopyToast(null), 4500);
@@ -281,12 +282,13 @@ export function useSambaBulkActions({
         logger.error(`[SambaExplorer] Direct local download unavailable for "${node.name}" (desktop app required).`, 'Samba');
         setCopyToast(`Direct local cache download requires the desktop app for "${node.name}".`);
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error(`Download exception for ${node.name}:`, err);
+      const msg = err instanceof Error ? err.message : String(err);
       setDownloadStates((prev) => ({ ...prev, [node.path]: 'error' }));
       setLocalDownloadState(node.path, 'error');
-      logger.error(`Download chain failed for "${node.name}": ${err.message || err}`, 'Samba');
-      setCopyToast(`Download failed for "${node.name}": ${err.message || 'Unavailable'}`);
+      logger.error(`Download chain failed for "${node.name}": ${msg}`, 'Samba');
+      setCopyToast(`Download failed for "${node.name}": ${err instanceof Error ? err.message : 'Unavailable'}`);
     } finally {
       setTimeout(() => setCopyToast(null), 4000);
     }

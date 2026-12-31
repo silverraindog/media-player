@@ -3,6 +3,7 @@ import { Info, Wand2 } from 'lucide-react';
 import { MediaMetadata } from '../../types';
 import { RelatedContent } from './RelatedContent';
 import { SimilarMediaSection } from './SimilarMediaSection';
+import { PersonalCurationPanel } from './PersonalCurationPanel';
 
 interface OverviewTabContentProps {
   media: MediaMetadata;
@@ -98,6 +99,8 @@ export const OverviewTabContent: React.FC<OverviewTabContentProps> = ({
           </div>
         )}
       </div>
+
+      <PersonalCurationPanel mediaId={media.id} />
 
       <RelatedContent
         media={media}

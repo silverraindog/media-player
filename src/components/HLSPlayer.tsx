@@ -16,7 +16,26 @@ import { useHlsSettingsSync } from './player/useHlsSettingsSync';
 import { clampSubtitleOffsetMs } from '../utils/subtitleSyncHelpers';
 import { parseSubtitleFileToVtt } from '../utils/srtToVtt';
 import { generateId } from '../utils/idGenerator';
+import { formatPlaybackSpeed } from '../utils/playbackSpeedHelpers';
 import type { LocalSubtitleTrack } from './player/HlsSubtitleSyncPanel';
+import { PlayerHudOverlay } from './player/PlayerHudOverlay';
+import { usePlayerHud } from './player/usePlayerHotkeys';
+import { PlayerAbLoopControls } from './player/PlayerAbLoopControls';
+import { EMPTY_AB_LOOP, shouldLoopSeek, type AbLoopState } from '../utils/abLoopAndCapture';
+import { useMediaSession } from '../hooks/useMediaSession';
+import {
+  buildSubtitleCueCss,
+  loadSubtitleAppearance,
+  saveSubtitleAppearance,
+  type SubtitleAppearanceConfig,
+} from '../utils/subtitleAppearance';
+import {
+  SKIP_INTRO_SECONDS,
+  computeSeekTarget,
+  loadSkipIntervalSeconds,
+  saveSkipIntervalSeconds,
+  type SkipIntervalSeconds,
+} from '../utils/playbackSkipHelpers';
 
 export interface StreamProbeData {
   format: {
@@ -154,6 +173,14 @@ export const HLSPlayer: React.FC<HLSPlayerProps> = ({
   const [showChaptersModal, setShowChaptersModal] = useState(false);
   const [showHdrInspector, setShowHdrInspector] = useState(false);
   const [showTranscodeQueue, setShowTranscodeQueue] = useState(false);
+  const [showLyricsDrawer, setShowLyricsDrawer] = useState(false);
+  const [subtitleAppearance, setSubtitleAppearance] = useState<SubtitleAppearanceConfig>(() =>
+    loadSubtitleAppearance()
+  );
+  const [skipIntervalSeconds, setSkipIntervalSeconds] = useState<SkipIntervalSeconds>(() =>
+    loadSkipIntervalSeconds()
+  );
+  const [abLoop, setAbLoop] = useState<AbLoopState>(EMPTY_AB_LOOP);
 
   // Transcoding & track configuration
   const [activePreset, setActivePreset] = useState<string>(initialPreset);
@@ -195,11 +222,15 @@ export const HLSPlayer: React.FC<HLSPlayerProps> = ({
     lastKnownTimeRef,
   });
 
+  const { hud, showHud } = usePlayerHud();
+
   const { settingsLoadedRef, savePlaybackSettings } = useHlsSettingsSync({
     mediaId,
     isPlaying: playback.isPlaying,
     subtitleOffset,
     setSubtitleOffset,
+    playbackSpeed: playback.playbackSpeed,
+    setPlaybackSpeed: playback.handleSpeedChange,
     lastKnownTimeRef,
     initialSeekPendingRef,
     initialSeekSeconds,
@@ -469,16 +500,44 @@ export const HLSPlayer: React.FC<HLSPlayerProps> = ({
     setBufferedEnd: playback.setBufferedEnd,
   });
 
+  useMediaSession({
+    enabled: Boolean(mediaId || title),
+    title: currentTrackTitle || currentEpisodeTitle || title,
+    artist: isAudio ? title : 'SambaVault',
+    album: isAudio ? title : '',
+    artworkUrl: posterUrl,
+    isPlaying: playback.isPlaying,
+    duration: playback.duration,
+    currentTime: playback.currentTime,
+    playbackRate: playback.playbackSpeed,
+    onPlay: () => {
+      if (!playback.isPlaying) playback.togglePlay();
+    },
+    onPause: () => {
+      if (playback.isPlaying) playback.togglePlay();
+    },
+    onSeekTo: (secs) => playback.handleSeek(secs),
+    onSeekBackward: () => playback.handleSeek(Math.max(0, playback.currentTime - 10)),
+    onSeekForward: () =>
+      playback.handleSeek(Math.min(playback.duration || Infinity, playback.currentTime + 10)),
+  });
+
   const bufferSecondsAhead = Math.max(0, playback.bufferedEnd - playback.currentTime);
   const keepChromeVisible =
-    playback.showControls || showEqualizer || showSubtitleSync || showProbeDetails || showTranscodeQueue;
+    playback.showControls ||
+    showEqualizer ||
+    showSubtitleSync ||
+    showProbeDetails ||
+    showTranscodeQueue ||
+    showLyricsDrawer;
 
   return (
     <div
       ref={containerRef}
       onMouseMove={playback.triggerUserActivity}
-      className="relative w-full h-full flex flex-col bg-slate-950 select-none overflow-hidden text-slate-100 group"
+      className="sv-hls-subtitle-stage relative w-full h-full flex flex-col bg-slate-950 select-none overflow-hidden text-slate-100 group"
     >
+      <style>{buildSubtitleCueCss('sv-hls-subtitle-stage', subtitleAppearance)}</style>
       <HlsTopBar
         showControls={keepChromeVisible}
         isAudio={isAudio}
@@ -517,6 +576,7 @@ export const HLSPlayer: React.FC<HLSPlayerProps> = ({
       </AnimatePresence>
 
       <div className="relative flex-1 flex items-center justify-center bg-black overflow-hidden">
+        <PlayerHudOverlay hud={hud} />
         <HlsErrorOverlays
           hlsStatus={hlsStatus}
           isRecovering={isRecovering}
@@ -574,6 +634,7 @@ export const HLSPlayer: React.FC<HLSPlayerProps> = ({
             posterUrl={posterUrl}
             currentTrackTitle={currentTrackTitle}
             isPlaying={playback.isPlaying}
+            mediaElement={videoRef.current}
           />
         ) : null}
 
@@ -612,6 +673,10 @@ export const HLSPlayer: React.FC<HLSPlayerProps> = ({
             }
           }}
           onTimeUpdate={() => {
+            if (videoRef.current && shouldLoopSeek(abLoop, videoRef.current.currentTime) && abLoop.pointA !== null) {
+              playback.handleSeek(abLoop.pointA);
+              return;
+            }
             playback.handleTimeUpdate();
             if (onProgressUpdate && videoRef.current) {
               onProgressUpdate(videoRef.current.currentTime, videoRef.current.duration || probeData?.format?.duration || 0);
@@ -653,6 +718,8 @@ export const HLSPlayer: React.FC<HLSPlayerProps> = ({
         mediaElement={videoRef.current}
         mediaId={mediaId}
         mediaTitle={title}
+        isAudio={isAudio}
+        currentTrackTitle={currentTrackTitle}
         probeData={probeData}
         currentTime={playback.currentTime}
         showEqualizer={showEqualizer}
@@ -667,6 +734,13 @@ export const HLSPlayer: React.FC<HLSPlayerProps> = ({
         onUploadSubtitleFile={(file) => void handleUploadSubtitleFile(file)}
         onRemoveLocalSubtitle={handleRemoveLocalSubtitle}
         subtitleLoadError={subtitleLoadError}
+        subtitleAppearance={subtitleAppearance}
+        onChangeSubtitleAppearance={(nextCfg) => {
+          setSubtitleAppearance(nextCfg);
+          saveSubtitleAppearance(nextCfg);
+        }}
+        showLyricsDrawer={showLyricsDrawer}
+        onCloseLyricsDrawer={() => setShowLyricsDrawer(false)}
         showTranscodeQueue={showTranscodeQueue}
         onCloseTranscodeQueue={() => setShowTranscodeQueue(false)}
         showChaptersModal={showChaptersModal}
@@ -692,19 +766,31 @@ export const HLSPlayer: React.FC<HLSPlayerProps> = ({
         formatTime={formatHlsTime}
         onTogglePlay={playback.togglePlay}
         onSeek={playback.handleSeek}
-        onToggleMute={playback.toggleMute}
-        onVolumeChange={playback.handleVolumeChange}
-        onSpeedChange={playback.handleSpeedChange}
+        onToggleMute={() => {
+          const nextMuted = !playback.isMuted;
+          playback.toggleMute();
+          showHud(nextMuted ? 'mute' : 'volume', nextMuted ? 'Muted' : `Vol ${Math.round(playback.volume * 100)}%`);
+        }}
+        onVolumeChange={(v) => {
+          playback.handleVolumeChange(v);
+          showHud(v === 0 ? 'mute' : 'volume', v === 0 ? 'Muted' : `Vol ${Math.round(v * 100)}%`);
+        }}
+        onSpeedChange={(spd) => {
+          playback.handleSpeedChange(spd);
+          showHud('speed', formatPlaybackSpeed(spd));
+        }}
         onToggleFullscreen={playback.toggleFullscreen}
         onToggleEqualizer={() => {
           setShowTranscodeQueue(false);
           setShowSubtitleSync(false);
+          setShowLyricsDrawer(false);
           setShowEqualizer((prev) => !prev);
         }}
         showEqualizer={showEqualizer}
         onToggleSubtitleSync={() => {
           setShowTranscodeQueue(false);
           setShowEqualizer(false);
+          setShowLyricsDrawer(false);
           setShowSubtitleSync((prev) => !prev);
         }}
         showSubtitleSync={showSubtitleSync}
@@ -714,12 +800,41 @@ export const HLSPlayer: React.FC<HLSPlayerProps> = ({
         onToggleTranscodeQueue={() => {
           setShowEqualizer(false);
           setShowSubtitleSync(false);
+          setShowLyricsDrawer(false);
           setShowTranscodeQueue((prev) => !prev);
         }}
         showTranscodeQueue={showTranscodeQueue}
         onTogglePiP={() => void playback.togglePiP()}
         isPipSupported={playback.isPipSupported}
         isPipActive={playback.isPipActive}
+        skipIntervalSeconds={skipIntervalSeconds}
+        onChangeSkipInterval={(secs) => {
+          const saved = saveSkipIntervalSeconds(secs);
+          setSkipIntervalSeconds(saved);
+        }}
+        onSkipIntro={() => {
+          const target = computeSeekTarget(playback.currentTime, SKIP_INTRO_SECONDS, playback.duration);
+          playback.handleSeek(target);
+          showHud('seek-forward', `Skip Intro +${SKIP_INTRO_SECONDS}s`);
+        }}
+        onToggleLyricsDrawer={() => {
+          setShowEqualizer(false);
+          setShowTranscodeQueue(false);
+          setShowSubtitleSync(false);
+          setShowLyricsDrawer((prev) => !prev);
+        }}
+        showLyricsDrawer={showLyricsDrawer}
+        abLoopSlot={
+          <PlayerAbLoopControls
+            videoRef={videoRef}
+            mediaTitle={title}
+            currentTime={playback.currentTime}
+            duration={playback.duration}
+            abLoop={abLoop}
+            onChangeAbLoop={setAbLoop}
+            compact
+          />
+        }
       />
     </div>
   );

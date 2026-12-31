@@ -8,6 +8,9 @@ import {
   Maximize,
   Minimize,
   RotateCcw,
+  RotateCw,
+  FastForward,
+  FileText,
   SlidersHorizontal,
   Bookmark,
   Sparkles,
@@ -17,6 +20,11 @@ import {
 } from 'lucide-react';
 import type { StreamProbeData } from '../HLSPlayer';
 import { formatSubtitleOffsetSeconds } from '../../utils/subtitleSyncHelpers';
+import {
+  SKIP_INTERVAL_OPTIONS,
+  computeSeekTarget,
+  type SkipIntervalSeconds,
+} from '../../utils/playbackSkipHelpers';
 
 export interface HlsControlBarProps {
   showControls: boolean;
@@ -50,6 +58,12 @@ export interface HlsControlBarProps {
   onTogglePiP?: () => void;
   isPipSupported?: boolean;
   isPipActive?: boolean;
+  abLoopSlot?: React.ReactNode;
+  skipIntervalSeconds?: SkipIntervalSeconds;
+  onChangeSkipInterval?: (seconds: SkipIntervalSeconds) => void;
+  onSkipIntro?: () => void;
+  onToggleLyricsDrawer?: () => void;
+  showLyricsDrawer?: boolean;
 }
 
 export const HlsControlBar: React.FC<HlsControlBarProps> = ({
@@ -84,6 +98,12 @@ export const HlsControlBar: React.FC<HlsControlBarProps> = ({
   onTogglePiP,
   isPipSupported,
   isPipActive,
+  abLoopSlot,
+  skipIntervalSeconds = 10,
+  onChangeSkipInterval,
+  onSkipIntro,
+  onToggleLyricsDrawer,
+  showLyricsDrawer = false,
 }) => {
   const prefersReducedMotion = useReducedMotion();
 
@@ -168,17 +188,58 @@ export const HlsControlBar: React.FC<HlsControlBarProps> = ({
             )}
           </motion.button>
 
-          <motion.button
-            type="button"
-            whileHover={prefersReducedMotion ? undefined : { scale: 1.12, rotate: -18 }}
-            whileTap={prefersReducedMotion ? undefined : { scale: 0.9 }}
-            transition={{ type: 'spring', stiffness: 420, damping: 22 }}
-            onClick={() => onSeek(Math.max(0, currentTime - 10))}
-            className="p-1.5 text-slate-400 hover:text-white hover:bg-slate-800/70 rounded-lg transition-colors hidden sm:inline cursor-pointer"
-            title="Rewind 10 seconds"
-          >
-            <RotateCcw className="w-4 h-4" />
-          </motion.button>
+          <div className="hidden sm:flex items-center gap-1">
+            <motion.button
+              type="button"
+              whileHover={prefersReducedMotion ? undefined : { scale: 1.08 }}
+              whileTap={prefersReducedMotion ? undefined : { scale: 0.92 }}
+              onClick={() => onSeek(computeSeekTarget(currentTime, -skipIntervalSeconds, duration))}
+              className="inline-flex items-center gap-1 px-1.5 py-1 text-[11px] font-mono tabular-nums text-slate-300 hover:text-white hover:bg-slate-800/80 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+              title={`Rewind ${skipIntervalSeconds} seconds`}
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>-{skipIntervalSeconds}s</span>
+            </motion.button>
+            <motion.button
+              type="button"
+              whileHover={prefersReducedMotion ? undefined : { scale: 1.08 }}
+              whileTap={prefersReducedMotion ? undefined : { scale: 0.92 }}
+              onClick={() => onSeek(computeSeekTarget(currentTime, skipIntervalSeconds, duration))}
+              className="inline-flex items-center gap-1 px-1.5 py-1 text-[11px] font-mono tabular-nums text-slate-300 hover:text-white hover:bg-slate-800/80 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+              title={`Forward ${skipIntervalSeconds} seconds`}
+            >
+              <span>+{skipIntervalSeconds}s</span>
+              <RotateCw className="w-3.5 h-3.5" />
+            </motion.button>
+            {onChangeSkipInterval && (
+              <select
+                value={skipIntervalSeconds}
+                onChange={(e) => onChangeSkipInterval(Number(e.target.value) as SkipIntervalSeconds)}
+                aria-label="Custom skip interval seconds"
+                className="bg-slate-900 text-slate-400 hover:text-slate-200 border border-slate-800 rounded px-1 py-0.5 text-[10px] font-mono cursor-pointer focus:outline-none"
+                title="Custom skip interval"
+              >
+                {SKIP_INTERVAL_OPTIONS.map((sec) => (
+                  <option key={sec} value={sec}>
+                    ±{sec}s
+                  </option>
+                ))}
+              </select>
+            )}
+            {!isAudio && onSkipIntro && (
+              <motion.button
+                type="button"
+                whileHover={prefersReducedMotion ? undefined : { scale: 1.05 }}
+                whileTap={prefersReducedMotion ? undefined : { scale: 0.95 }}
+                onClick={onSkipIntro}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/35 border border-indigo-500/40 text-indigo-200 text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                title="Skip Intro (+85s)"
+              >
+                <FastForward className="w-3 h-3" />
+                <span>Skip Intro</span>
+              </motion.button>
+            )}
+          </div>
 
           <div className="text-xs font-mono text-slate-300">
             <span className="text-white font-semibold">{formatTime(currentTime)}</span>
@@ -219,6 +280,8 @@ export const HlsControlBar: React.FC<HlsControlBarProps> = ({
             />
           </div>
 
+          {!isAudio && abLoopSlot}
+
           {onOpenChapters && (
             <motion.button
               type="button"
@@ -229,6 +292,24 @@ export const HlsControlBar: React.FC<HlsControlBarProps> = ({
               title="Chapters & Bookmarks"
             >
               <Bookmark className="w-4 h-4" />
+            </motion.button>
+          )}
+
+          {isAudio && onToggleLyricsDrawer && (
+            <motion.button
+              type="button"
+              whileHover={prefersReducedMotion ? undefined : { scale: 1.06 }}
+              whileTap={prefersReducedMotion ? undefined : { scale: 0.94 }}
+              onClick={onToggleLyricsDrawer}
+              className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                showLyricsDrawer
+                  ? 'bg-emerald-600/85 text-white shadow-md shadow-emerald-500/30'
+                  : 'text-slate-300 hover:text-white hover:bg-slate-800/70'
+              }`}
+              title="Lyrics Drawer (LRC & Plain Lyrics)"
+            >
+              <FileText className="w-4 h-4" />
+              <span className="hidden md:inline">Lyrics</span>
             </motion.button>
           )}
 

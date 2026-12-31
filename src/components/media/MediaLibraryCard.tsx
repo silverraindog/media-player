@@ -66,6 +66,8 @@ export const MediaLibraryCard: React.FC<MediaCardProps> = React.memo(({
   onPushToSamba,
   onSaveToSqlite,
   onOpenInNfoStudio,
+  personalCuration,
+  onSelectPersonalTag,
 }) => {
   const imageSrc = media.fanartUrl || media.posterUrl;
 
@@ -237,7 +239,16 @@ export const MediaLibraryCard: React.FC<MediaCardProps> = React.memo(({
             </button>
           )}
 
-          <div className="flex items-center gap-1 bg-slate-900/90 border border-amber-500/30 px-2 py-1 rounded-lg text-amber-400 text-xs font-bold shadow-md">
+          {personalCuration && personalCuration.userRating > 0 && (
+            <div
+              className="flex items-center gap-1 bg-indigo-950/95 border border-indigo-400/40 px-2 py-1 rounded-lg text-indigo-200 text-xs font-bold font-mono tabular-nums shadow-md"
+              title={`Your Personal Rating: ${personalCuration.userRating}/10`}
+            >
+              <span>My {personalCuration.userRating}</span>
+            </div>
+          )}
+
+          <div className="flex items-center gap-1 bg-slate-900/90 border border-amber-500/30 px-2 py-1 rounded-lg text-amber-400 text-xs font-bold font-mono tabular-nums shadow-md">
             <Star className="w-3.5 h-3.5 fill-amber-400" />
             <span>{safeRating(media.rating).toFixed(1)}</span>
           </div>
@@ -326,6 +337,26 @@ export const MediaLibraryCard: React.FC<MediaCardProps> = React.memo(({
         <p className="text-xs text-slate-400 line-clamp-3 leading-relaxed">
           {media.overview}
         </p>
+
+        {personalCuration && personalCuration.customTags.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+            <span className="text-slate-500 font-medium">Tags:</span>
+            {personalCuration.customTags.slice(0, 4).map((tag) => (
+              <button
+                key={tag}
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onSelectPersonalTag?.(tag);
+                }}
+                className="px-2 py-0.5 rounded-md bg-indigo-950/60 hover:bg-indigo-600 text-indigo-300 hover:text-white border border-indigo-500/30 transition cursor-pointer"
+                title={`Filter library by personal tag "${tag}"`}
+              >
+                #{tag}
+              </button>
+            ))}
+          </div>
+        )}
 
         {/* Target Samba Folder Path info & Verify Integrity */}
         <div className="space-y-1.5">

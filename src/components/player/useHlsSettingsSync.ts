@@ -6,6 +6,8 @@ export interface UseHlsSettingsSyncOptions {
   isPlaying: boolean;
   subtitleOffset: number;
   setSubtitleOffset: (val: number) => void;
+  playbackSpeed?: number;
+  setPlaybackSpeed?: (val: number) => void;
   lastKnownTimeRef: MutableRefObject<number>;
   initialSeekPendingRef: MutableRefObject<number | null>;
   initialSeekSeconds?: number;
@@ -16,6 +18,8 @@ export function useHlsSettingsSync({
   isPlaying,
   subtitleOffset,
   setSubtitleOffset,
+  playbackSpeed = 1,
+  setPlaybackSpeed,
   lastKnownTimeRef,
   initialSeekPendingRef,
   initialSeekSeconds,
@@ -23,10 +27,13 @@ export function useHlsSettingsSync({
   const settingsLoadedRef = useRef(false);
   const subtitleOffsetRef = useRef(subtitleOffset);
   subtitleOffsetRef.current = subtitleOffset;
+  const playbackSpeedRef = useRef(playbackSpeed);
+  playbackSpeedRef.current = playbackSpeed;
   const lastSavedSettingsRef = useRef<{
     mediaId: string;
     subtitleOffsetMs: number;
     lastWatchedSeconds: number;
+    playbackSpeed: number;
   } | null>(null);
 
   const savePlaybackSettings = useCallback(
@@ -35,13 +42,15 @@ export function useHlsSettingsSync({
       const payload = {
         subtitleOffsetMs: Math.round(subtitleOffsetRef.current),
         lastWatchedSeconds: Math.floor(lastKnownTimeRef.current),
+        playbackSpeed: Math.round(Math.max(0.25, Math.min(4, playbackSpeedRef.current)) * 100) / 100,
       };
       const prev = lastSavedSettingsRef.current;
       if (
         prev &&
         prev.mediaId === mediaId &&
         prev.subtitleOffsetMs === payload.subtitleOffsetMs &&
-        prev.lastWatchedSeconds === payload.lastWatchedSeconds
+        prev.lastWatchedSeconds === payload.lastWatchedSeconds &&
+        prev.playbackSpeed === payload.playbackSpeed
       ) {
         return;
       }
@@ -76,8 +85,12 @@ export function useHlsSettingsSync({
         if (d.success && d.settings) {
           const loadedOffset = d.settings.subtitle_offset_ms || 0;
           const loadedSeconds = d.settings.last_watched_seconds > 0 ? d.settings.last_watched_seconds : 0;
+          const rawSpeed = Number(d.settings.playback_speed);
+          const loadedSpeed = Number.isFinite(rawSpeed) && rawSpeed >= 0.25 && rawSpeed <= 4 ? rawSpeed : 1;
           const effectiveSeek = explicitSeek ?? (loadedSeconds > 0 ? loadedSeconds : 0);
           setSubtitleOffset(loadedOffset);
+          setPlaybackSpeed?.(loadedSpeed);
+          playbackSpeedRef.current = loadedSpeed;
           if (effectiveSeek > 0) {
             initialSeekPendingRef.current = effectiveSeek;
             lastKnownTimeRef.current = effectiveSeek;
@@ -86,6 +99,7 @@ export function useHlsSettingsSync({
             mediaId,
             subtitleOffsetMs: Math.round(loadedOffset),
             lastWatchedSeconds: Math.floor(effectiveSeek),
+            playbackSpeed: loadedSpeed,
           };
         }
       })
@@ -96,15 +110,15 @@ export function useHlsSettingsSync({
     return () => {
       cancelled = true;
     };
-  }, [mediaId, initialSeekSeconds, setSubtitleOffset, lastKnownTimeRef, initialSeekPendingRef]);
+  }, [mediaId, initialSeekSeconds, setSubtitleOffset, setPlaybackSpeed, lastKnownTimeRef, initialSeekPendingRef]);
 
   useEffect(() => {
     if (!settingsLoadedRef.current) return;
     const timer = setTimeout(() => {
       savePlaybackSettings();
-    }, 1000);
+    }, 600);
     return () => clearTimeout(timer);
-  }, [subtitleOffset, mediaId, savePlaybackSettings]);
+  }, [subtitleOffset, playbackSpeed, mediaId, savePlaybackSettings]);
 
   useEffect(() => {
     if (!isPlaying) return;

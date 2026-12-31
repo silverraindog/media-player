@@ -205,11 +205,27 @@ export async function fetchSecondaryMetadata(
           const genres = data.genres && data.genres.length > 0 ? data.genres : ['Action', 'Drama', 'Thriller'];
           const studio = data.network?.name || data.webChannel?.name || 'Television Network';
 
+          interface TvMazeEpisodeInput {
+            season?: number;
+            number?: number;
+            name?: string;
+            airdate?: string;
+            summary?: string;
+            rating?: { average?: number };
+            image?: { original?: string; medium?: string };
+          }
+          interface TvMazeCastInput {
+            person?: { name?: string };
+            character?: { name?: string };
+          }
+
           // Parse Embedded Episodes grouped by Season
-          const rawEpisodes = data._embedded?.episodes || [];
+          const rawEpisodes: TvMazeEpisodeInput[] = Array.isArray(data._embedded?.episodes)
+            ? (data._embedded.episodes as TvMazeEpisodeInput[])
+            : [];
           const seasonMap = new Map<number, EpisodeMetadata[]>();
 
-          rawEpisodes.forEach((ep: any) => {
+          rawEpisodes.forEach((ep) => {
             const sNum = ep.season || 1;
             const epNum = ep.number || 1;
             if (!seasonMap.has(sNum)) {
@@ -237,8 +253,10 @@ export async function fetchSecondaryMetadata(
             }));
 
           // Parse Embedded Cast
-          const rawCast = data._embedded?.cast || [];
-          const cast: CastMember[] = rawCast.slice(0, 12).map((c: any) => ({
+          const rawCast: TvMazeCastInput[] = Array.isArray(data._embedded?.cast)
+            ? (data._embedded.cast as TvMazeCastInput[])
+            : [];
+          const cast: CastMember[] = rawCast.slice(0, 12).map((c) => ({
             name: c.person?.name || 'Cast Member',
             role: c.character?.name || 'Cast',
           }));
@@ -418,8 +436,8 @@ export function isMediaImportedOrUnverified(m: MediaMetadata): boolean {
   );
 }
 
-export function isMediaMissingSynopsis(m: MediaMetadata): boolean {
-  const text = (m.overview || (m as any).synopsis || '').trim();
+export function isMediaMissingSynopsis(m: MediaMetadata & { synopsis?: string }): boolean {
+  const text = (m.overview || m.synopsis || '').trim();
   if (!text) return true;
   const lower = text.toLowerCase();
   if (

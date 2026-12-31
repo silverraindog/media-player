@@ -18,6 +18,9 @@ import {
   FileCheck,
   Flame,
   ArrowRight,
+  FileDiff,
+  PlusCircle,
+  MinusCircle,
 } from 'lucide-react';
 import { LastScanSummary } from '../types';
 
@@ -37,6 +40,7 @@ export const LastScanSummaryCard: React.FC<LastScanSummaryCardProps> = ({
   onInspectFiles,
 }) => {
   const [isExpanded, setIsExpanded] = useState(true);
+  const [showDiffPaths, setShowDiffPaths] = useState(false);
 
   const hasBottlenecks = summary.bottlenecks && summary.bottlenecks.length > 0;
   const isOptimal = summary.status === 'optimal' || (!hasBottlenecks && summary.totalFilesScanned > 0);
@@ -317,6 +321,74 @@ export const LastScanSummaryCard: React.FC<LastScanSummaryCardProps> = ({
               </div>
             )}
           </div>
+
+          {/* Section: Incremental Scan Diff Report */}
+          {summary.diffReport && (
+            <div className="space-y-2.5 pt-1">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-bold uppercase tracking-wider text-slate-300 flex items-center gap-1.5 font-mono">
+                  <FileDiff className="w-3.5 h-3.5 text-cyan-400" />
+                  <span>
+                    Incremental Scan Diff{' '}
+                    {summary.diffReport.isInitialBaseline ? '(Baseline Snapshot)' : '(vs. Previous Scan)'}
+                  </span>
+                </span>
+                <div className="flex items-center gap-2 font-mono text-[11px] tabular-nums">
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-950/70 border border-emerald-500/30 text-emerald-300">
+                    <PlusCircle className="w-3 h-3" />+{summary.diffReport.addedCount} added
+                  </span>
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-rose-950/70 border border-rose-500/30 text-rose-300">
+                    <MinusCircle className="w-3 h-3" />-{summary.diffReport.removedCount} removed
+                  </span>
+                  <span className="px-2 py-0.5 rounded bg-slate-900 border border-slate-800 text-slate-400">
+                    {summary.diffReport.unchangedCount} unchanged
+                  </span>
+                  {(summary.diffReport.addedPaths.length > 0 || summary.diffReport.removedPaths.length > 0) && (
+                    <button
+                      type="button"
+                      onClick={() => setShowDiffPaths((prev) => !prev)}
+                      className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-indigo-300 border border-slate-700 cursor-pointer whitespace-nowrap"
+                    >
+                      {showDiffPaths ? 'Hide Paths' : 'Inspect Paths'}
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {showDiffPaths && (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3 p-3 rounded-xl bg-slate-900/80 border border-slate-800 text-[11px] font-mono">
+                  <div className="space-y-1">
+                    <div className="text-emerald-300 font-semibold">Added ({summary.diffReport.addedCount})</div>
+                    {summary.diffReport.addedPaths.length === 0 ? (
+                      <div className="text-slate-500">No new files detected.</div>
+                    ) : (
+                      <div className="max-h-36 overflow-y-auto space-y-0.5 text-slate-300">
+                        {summary.diffReport.addedPaths.map((p) => (
+                          <div key={`add-${p}`} className="truncate">
+                            + {p}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                  <div className="space-y-1">
+                    <div className="text-rose-300 font-semibold">Removed ({summary.diffReport.removedCount})</div>
+                    {summary.diffReport.removedPaths.length === 0 ? (
+                      <div className="text-slate-500">No files removed since previous scan.</div>
+                    ) : (
+                      <div className="max-h-36 overflow-y-auto space-y-0.5 text-slate-300">
+                        {summary.diffReport.removedPaths.map((p) => (
+                          <div key={`rem-${p}`} className="truncate">
+                            - {p}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Technical Diagnostics Footer */}
           <div className="pt-3 border-t border-slate-800/80 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-400">

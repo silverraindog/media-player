@@ -2,16 +2,31 @@ import React, { useState, useEffect } from 'react';
 import { Terminal, Cpu, CheckCircle2, AlertTriangle, RefreshCw, HardDrive, ShieldCheck, ExternalLink } from 'lucide-react';
 import { isTauriEnvironment, detectFFmpegPath } from '../utils/tauriBridge';
 
+interface FfmpegDiagnosticsState {
+  available: boolean;
+  version?: string;
+  path?: string;
+  codecs?: string[];
+  error?: string;
+  os?: string;
+}
+
+interface TauriCodecProbeResult {
+  available?: boolean;
+  version?: string;
+  codecs?: string[];
+  os?: string;
+}
+
+interface TauriShellResult {
+  code?: number | null;
+  stdout?: string;
+  stderr?: string;
+}
+
 export const FfmpegHardwareDiagnosticsCard: React.FC = () => {
   const [isChecking, setIsChecking] = useState(false);
-  const [diagnostics, setDiagnostics] = useState<{
-    available: boolean;
-    version?: string;
-    path?: string;
-    codecs?: string[];
-    error?: string;
-    os?: string;
-  } | null>(null);
+  const [diagnostics, setDiagnostics] = useState<FfmpegDiagnosticsState | null>(null);
   const [shellLogs, setShellLogs] = useState<string>('');
 
   const runFfmpegCheck = async () => {
@@ -19,7 +34,7 @@ export const FfmpegHardwareDiagnosticsCard: React.FC = () => {
     setShellLogs('Executing system check for FFmpeg across standard system paths (/usr/local/bin, /opt/homebrew/bin, /usr/bin)...');
 
     const verifiedSystemPath = await detectFFmpegPath(true);
-    let resultData: any = {
+    let resultData: FfmpegDiagnosticsState = {
       available: false,
       path: verifiedSystemPath || undefined,
       codecs: ['h264', 'aac', 'mp3'],
@@ -28,7 +43,7 @@ export const FfmpegHardwareDiagnosticsCard: React.FC = () => {
     if (isTauriEnvironment()) {
       try {
         const { invoke } = await import('@tauri-apps/api/tauri');
-        const res = await invoke<any>('check_ffmpeg_codecs');
+        const res = await invoke<TauriCodecProbeResult>('check_ffmpeg_codecs');
         if (res && res.available) {
           resultData = {
             available: true,
@@ -39,14 +54,14 @@ export const FfmpegHardwareDiagnosticsCard: React.FC = () => {
           };
           setShellLogs(`[Tauri Native IPC Success]\nPath: ${verifiedSystemPath || 'System Binary'}\n${res.version}\nCodecs: ${(res.codecs || []).join(', ')}`);
         }
-      } catch (ipcErr: any) {
+      } catch (ipcErr: unknown) {
         console.warn('[FfmpegHardwareDiagnosticsCard] Tauri IPC check failed:', ipcErr);
       }
 
       if (!resultData.available) {
         try {
           const { Command } = await import('@tauri-apps/api/shell');
-          let output: any = null;
+          let output: TauriShellResult | null = null;
           let executedCmd = 'ffmpeg';
           for (const cmdName of ['homebrew-ffmpeg', 'usr-local-ffmpeg', 'usr-bin-ffmpeg', 'ffmpeg']) {
             try {
@@ -74,9 +89,10 @@ export const FfmpegHardwareDiagnosticsCard: React.FC = () => {
           } else {
             throw new Error(output?.stderr || 'Command returned non-zero exit code.');
           }
-        } catch (err: any) {
+        } catch (err: unknown) {
+          const msg = err instanceof Error ? err.message : String(err);
           console.warn('[FfmpegHardwareDiagnosticsCard] Tauri shell check failed, falling back to server API:', err);
-          setShellLogs(`[Tauri Shell Fallback] ${err?.message || err}. Querying backend API...`);
+          setShellLogs(`[Tauri Shell Fallback] ${msg}. Querying backend API...`);
         }
       }
     }
@@ -94,14 +110,15 @@ export const FfmpegHardwareDiagnosticsCard: React.FC = () => {
           os: data.os || navigator.platform,
         };
         setShellLogs(data.available ? `[API Check Success]\nPath: ${verifiedSystemPath || data.path}\n${data.version}` : `[API Check Error]\n${data.error || data.message || 'FFmpeg unavailable'}`);
-      } catch (apiErr: any) {
+      } catch (apiErr: unknown) {
+        const msg = apiErr instanceof Error ? apiErr.message : 'Network error probing FFmpeg';
         resultData = {
           available: false,
           path: verifiedSystemPath || undefined,
-          error: apiErr?.message || 'Network error probing FFmpeg',
+          error: msg,
           os: navigator.platform,
         };
-        setShellLogs(`[Error] Failed to connect to diagnostics endpoint: ${apiErr?.message}`);
+        setShellLogs(`[Error] Failed to connect to diagnostics endpoint: ${msg}`);
       }
     }
 

@@ -1,5 +1,5 @@
 import React from 'react';
-import { motion } from 'motion/react';
+import { motion, type Transition, type Variants } from 'motion/react';
 import { Bookmark, ChevronLeft, ChevronRight, Film, Music, Play, Sparkles, Star, Tv } from 'lucide-react';
 import { EpisodeMetadata, MediaMetadata, TrackMetadata } from '../../types';
 import { LazyThumbnail } from '../LazyThumbnail';
@@ -13,10 +13,10 @@ export interface RecentlyAddedShelfProps {
   onToggleWatchlist: (item: MediaMetadata, e: React.MouseEvent) => void;
   onOpenDetails: (media: MediaMetadata) => void;
   onPlayMedia?: (media: MediaMetadata, episode?: EpisodeMetadata, track?: TrackMetadata) => void;
-  cardVariants: any;
-  cardTransition: any;
-  posterVariants: any;
-  posterTransition: any;
+  cardVariants: Variants;
+  cardTransition: Transition;
+  posterVariants: Variants;
+  posterTransition: Transition;
 }
 
 export const RecentlyAddedShelf: React.FC<RecentlyAddedShelfProps> = ({

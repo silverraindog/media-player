@@ -24,15 +24,19 @@ const MAX_CACHE_ENTRIES = 1000;
 const MAX_LOCALSTORAGE_CACHE_ENTRIES = 400;
 const CACHE_SAVE_DEBOUNCE_MS = 2500;
 
+interface WindowWithIdleCallback {
+  requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+  cancelIdleCallback?: (id: number) => void;
+}
+
 class SqliteBatchWriterService {
   private queue: Map<string, QueuedMediaItem> = new Map();
   private cache: Map<string, MediaMetadata> = new Map();
-  private timer: any = null;
-  private countdownTimer: any = null;
+  private countdownTimer: ReturnType<typeof setInterval> | null = null;
   private secondsRemaining: number = BATCH_INTERVAL_SECONDS;
   private isFlushing: boolean = false;
   private isLocked: boolean = false;
-  private cacheSaveTimer: any = null;
+  private cacheSaveTimer: ReturnType<typeof setTimeout> | null = null;
   private cacheIdleHandle: number | null = null;
   private lastFlushTime: number | null = null;
   private lastFlushCount: number = 0;
@@ -114,12 +118,9 @@ class SqliteBatchWriterService {
       clearTimeout(this.cacheSaveTimer);
       this.cacheSaveTimer = null;
     }
-    if (
-      this.cacheIdleHandle !== null &&
-      typeof window !== 'undefined' &&
-      'cancelIdleCallback' in window
-    ) {
-      (window as any).cancelIdleCallback(this.cacheIdleHandle);
+    if (this.cacheIdleHandle !== null && typeof window !== 'undefined') {
+      const winIdle = window as unknown as WindowWithIdleCallback;
+      winIdle.cancelIdleCallback?.(this.cacheIdleHandle);
       this.cacheIdleHandle = null;
     }
   }
@@ -161,8 +162,9 @@ class SqliteBatchWriterService {
     this.cancelScheduledCacheSave();
     this.cacheSaveTimer = setTimeout(() => {
       this.cacheSaveTimer = null;
-      if ('requestIdleCallback' in window) {
-        this.cacheIdleHandle = (window as any).requestIdleCallback(
+      const winIdle = window as unknown as WindowWithIdleCallback;
+      if (typeof winIdle.requestIdleCallback === 'function') {
+        this.cacheIdleHandle = winIdle.requestIdleCallback(
           () => {
             this.cacheIdleHandle = null;
             this.saveCacheToDiskSync();

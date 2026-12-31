@@ -1,4 +1,4 @@
-import { MediaMetadata, SambaShareNode, SyncLog, DeepRefreshProviderAudit } from '../types';
+import { CastMember, EpisodeMetadata, MediaMetadata, SambaShareNode, SyncLog, DeepRefreshProviderAudit } from '../types';
 import { CURATED_MEDIA_DATABASE } from '../data/curatedMedia';
 import { resolveMediaWithFallback } from './clientMediaResolver';
 import { generateTvShowNfo } from './nfoGenerator';
@@ -112,9 +112,9 @@ export async function queryFallbackProvidersSequentially(
       const elapsed = Date.now() - p1Start;
       notify('primary-api', 'failed', `Primary API returned sparse or placeholder payload (${elapsed}ms). Continuing to TVMaze.`, elapsed);
     }
-  } catch (err: any) {
+  } catch (err: unknown) {
     const elapsed = Date.now() - p1Start;
-    notify('primary-api', 'failed', `Primary API query error: ${err.message || 'Connection failed'}. Continuing to TVMaze.`, elapsed);
+    notify('primary-api', 'failed', `Primary API query error: ${err instanceof Error ? err.message : 'Connection failed'}. Continuing to TVMaze.`, elapsed);
   }
 
   // Small delay for optical pacing
@@ -145,10 +145,23 @@ export async function queryFallbackProvidersSequentially(
         const studio = data.network?.name || data.webChannel?.name || 'Television Network';
 
         // Parse Embedded Episodes grouped by Season
-        const rawEpisodes = data._embedded?.episodes || [];
-        const seasonMap = new Map<number, any[]>();
+        interface RawTvMazeEpisode {
+          season?: number;
+          number?: number;
+          name?: string;
+          airdate?: string;
+          summary?: string;
+          rating?: { average?: number };
+          image?: { original?: string; medium?: string };
+        }
+        interface RawTvMazeCast {
+          person?: { name?: string };
+          character?: { name?: string };
+        }
+        const rawEpisodes: RawTvMazeEpisode[] = Array.isArray(data._embedded?.episodes) ? data._embedded.episodes : [];
+        const seasonMap = new Map<number, EpisodeMetadata[]>();
 
-        rawEpisodes.forEach((ep: any) => {
+        rawEpisodes.forEach((ep) => {
           const sNum = ep.season || 1;
           const epNum = ep.number || 1;
           if (!seasonMap.has(sNum)) seasonMap.set(sNum, []);
@@ -169,11 +182,11 @@ export async function queryFallbackProvidersSequentially(
             seasonNumber: seasonNum,
             name: seasonNum === 0 ? 'Specials' : `Season ${seasonNum}`,
             episodeCount: eps.length,
-            episodes: eps.sort((a: any, b: any) => a.episodeNumber - b.episodeNumber),
+            episodes: eps.sort((a, b) => a.episodeNumber - b.episodeNumber),
           }));
 
-        const rawCast = data._embedded?.cast || [];
-        const cast = rawCast.slice(0, 10).map((c: any) => ({
+        const rawCast: RawTvMazeCast[] = Array.isArray(data._embedded?.cast) ? data._embedded.cast : [];
+        const cast: CastMember[] = rawCast.slice(0, 10).map((c) => ({
           name: c.person?.name || 'Cast Member',
           role: c.character?.name || 'Cast',
         }));
@@ -218,9 +231,9 @@ export async function queryFallbackProvidersSequentially(
     }
     const elapsed = Date.now() - p2Start;
     notify('tvmaze-direct', 'failed', `TVMaze returned no matching show for "${cleanTitle}" (${elapsed}ms).`, elapsed);
-  } catch (err: any) {
+  } catch (err: unknown) {
     const elapsed = Date.now() - p2Start;
-    notify('tvmaze-direct', 'failed', `TVMaze query error: ${err.message || 'Network error'}.`, elapsed);
+    notify('tvmaze-direct', 'failed', `TVMaze query error: ${err instanceof Error ? err.message : 'Network error'}.`, elapsed);
   }
 
   await new Promise((r) => setTimeout(r, 120));
@@ -276,9 +289,9 @@ export async function queryFallbackProvidersSequentially(
     }
     const elapsed = Date.now() - p3Start;
     notify('itunes-tmdb', 'failed', `iTunes returned no results for "${cleanTitle}" (${elapsed}ms).`, elapsed);
-  } catch (err: any) {
+  } catch (err: unknown) {
     const elapsed = Date.now() - p3Start;
-    notify('itunes-tmdb', 'failed', `iTunes query error: ${err.message}.`, elapsed);
+    notify('itunes-tmdb', 'failed', `iTunes query error: ${err instanceof Error ? err.message : String(err)}.`, elapsed);
   }
 
   await new Promise((r) => setTimeout(r, 100));
@@ -478,12 +491,12 @@ export async function applyResolvedSeriesToVaultAndDisk(
       success: true,
       filesWritten,
     };
-  } catch (err: any) {
+  } catch (err: unknown) {
     console.error('[DeepRefresh] applyResolvedSeries error:', err);
     return {
       success: false,
       filesWritten: [],
-      error: err.message || 'Failed to write files',
+      error: err instanceof Error ? err.message : 'Failed to write files',
     };
   }
 }

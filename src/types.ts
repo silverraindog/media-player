@@ -514,6 +514,9 @@ export interface SmartPlaylistRules {
   yearMax?: number;
   artist?: string;
   minRating?: number;
+  mediaType?: 'all' | MediaType;
+  keyword?: string;
+  kind?: 'music' | 'smart_collection';
 }
 
 export interface SmartPlaylist {
@@ -627,6 +630,7 @@ export interface LastScanSummary {
   status: 'optimal' | 'warning' | 'throttled' | 'error';
   mediaExtractedCount?: number;
   retriesEncountered?: number;
+  diffReport?: import('./utils/scanDiffReport').ScanDiffReport;
 }
 
 export interface SyncProgressState {

@@ -4,6 +4,8 @@ import {
   CachedChapterBookmark,
   CachedCollectionRecord,
   CachedMediaRecord,
+  CachedPlaybackSettings,
+  CachedSmartPlaylistRecord,
   CollectionSaveInput,
   JsonRecord,
 } from './offlineTypes';
@@ -12,6 +14,14 @@ export interface MediaCollectionsFallbackAdapter {
   getCollections: () => CachedCollectionRecord[];
   saveCollection: (col: CollectionSaveInput) => CachedCollectionRecord;
   deleteCollection: (id: string) => boolean;
+  getSmartPlaylists: () => CachedSmartPlaylistRecord[];
+  saveSmartPlaylist: (pl: CachedSmartPlaylistRecord) => void;
+  deleteSmartPlaylist: (id: string) => boolean;
+  getPlaybackSettings: (mediaId: string) => CachedPlaybackSettings;
+  savePlaybackSettings: (
+    mediaId: string,
+    patch: { subtitleOffsetMs?: number; lastWatchedSeconds?: number; playbackSpeed?: number }
+  ) => CachedPlaybackSettings;
   getChapterBookmarks: (mediaId: string) => CachedChapterBookmark[];
   addChapterBookmark: (mediaId: string, title: string, timestampSeconds: number) => CachedChapterBookmark;
   deleteChapterBookmark: (mediaId: string, bookmarkId: string) => boolean;
@@ -54,6 +64,65 @@ export function handleMediaVaultFallbackRoute(
     if (method === 'DELETE') {
       adapter.deleteCollection(id);
       return respondWithCache({ success: true, source: 'local_storage_cache' });
+    }
+  }
+
+  if (path === '/api/playlists') {
+    if (method === 'GET') {
+      const playlists = adapter.getSmartPlaylists();
+      return respondWithCache({ success: true, playlists, source: 'local_storage_cache' });
+    }
+    if (method === 'POST') {
+      const id = typeof bodyObj?.id === 'string' ? bodyObj.id.trim() : '';
+      const name = typeof bodyObj?.name === 'string' ? bodyObj.name.trim() : '';
+      if (!id || !name) {
+        return respondWithCache({ success: false, error: 'Playlist id and name are required' }, 400);
+      }
+      const rawRules = bodyObj?.rules;
+      const rules =
+        rawRules && typeof rawRules === 'object' && !Array.isArray(rawRules)
+          ? (rawRules as Record<string, unknown>)
+          : {};
+      adapter.saveSmartPlaylist({
+        id,
+        name,
+        description: typeof bodyObj?.description === 'string' ? bodyObj.description : '',
+        rules,
+        createdAt: typeof bodyObj?.createdAt === 'string' ? bodyObj.createdAt : new Date().toISOString(),
+      });
+      return respondWithCache({ success: true, source: 'local_storage_cache' });
+    }
+  }
+
+  if (path.startsWith('/api/playlists/') && method === 'DELETE') {
+    const id = decodeURIComponent(path.replace('/api/playlists/', '')).trim();
+    if (!id) {
+      return respondWithCache({ success: false, error: 'Playlist id is required' }, 400);
+    }
+    adapter.deleteSmartPlaylist(id);
+    return respondWithCache({ success: true, source: 'local_storage_cache' });
+  }
+
+  const playbackSettingsMatch = path.match(/^\/api\/media\/settings\/([^/]+)$/);
+  if (playbackSettingsMatch) {
+    const mediaId = decodeURIComponent(playbackSettingsMatch[1]).trim();
+    if (!mediaId) {
+      return respondWithCache({ error: 'Media id is required' }, 400);
+    }
+    if (method === 'GET') {
+      const settings = adapter.getPlaybackSettings(mediaId);
+      return respondWithCache({ success: true, settings, source: 'local_storage_cache' });
+    }
+    if (method === 'POST') {
+      const settings = adapter.savePlaybackSettings(mediaId, {
+        subtitleOffsetMs:
+          bodyObj?.subtitleOffsetMs !== undefined ? Number(bodyObj.subtitleOffsetMs) : undefined,
+        lastWatchedSeconds:
+          bodyObj?.lastWatchedSeconds !== undefined ? Number(bodyObj.lastWatchedSeconds) : undefined,
+        playbackSpeed:
+          bodyObj?.playbackSpeed !== undefined ? Number(bodyObj.playbackSpeed) : undefined,
+      });
+      return respondWithCache({ success: true, settings, source: 'local_storage_cache' });
     }
   }
 

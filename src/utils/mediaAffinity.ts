@@ -1,4 +1,4 @@
-import { GenreAffinityScore, MediaMetadata } from '../types';
+import { GenreAffinityScore, MediaMetadata, WatchHistoryItem } from '../types';
 import { getSafeGenres } from './mediaCategoryHelpers';
 
 export interface MediaAffinityEntry {
@@ -29,8 +29,10 @@ export function getGenreIcon(genre: string): string {
   return '🏷️';
 }
 
+export type WatchHistoryAffinityInput = WatchHistoryItem & { genres?: string | string[] };
+
 export function computeGenreAffinitySummary(
-  rawHistory: any[],
+  rawHistory: WatchHistoryAffinityInput[],
   safeMediaLibrary: MediaMetadata[]
 ): {
   genreAffinityMap: Record<string, GenreAffinityScore>;
@@ -57,7 +59,7 @@ export function computeGenreAffinitySummary(
     if (m.title) mediaByTitle.set(m.title.toLowerCase(), m);
   }
 
-  rawHistory.forEach((h: any) => {
+  rawHistory.forEach((h) => {
     const matched =
       (h.media_id && mediaById.get(h.media_id)) ||
       (h.series_id && mediaById.get(h.series_id)) ||
@@ -66,11 +68,15 @@ export function computeGenreAffinitySummary(
     let genres = matched?.genres && matched.genres.length > 0 ? matched.genres : [];
 
     if (genres.length === 0 && h.genres) {
-      try {
-        genres = JSON.parse(h.genres);
-      } catch (err) {
-        console.warn('[mediaAffinity] Failed parsing history genres JSON, splitting CSV:', err);
-        genres = String(h.genres).split(',').map((g: string) => g.trim());
+      if (Array.isArray(h.genres)) {
+        genres = h.genres;
+      } else {
+        try {
+          genres = JSON.parse(h.genres);
+        } catch (err) {
+          console.warn('[mediaAffinity] Failed parsing history genres JSON, splitting CSV:', err);
+          genres = String(h.genres).split(',').map((g: string) => g.trim());
+        }
       }
     }
 

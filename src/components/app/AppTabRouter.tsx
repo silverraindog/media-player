@@ -109,6 +109,7 @@ interface AppTabRouterProps {
   handleDismissLastScanSummary: () => void;
   handleClearThumbnailCache: () => Promise<void>;
   handleExportLibraryBackup: () => void;
+  handleOpenBackupModal?: () => void;
   queryIndexedSqliteMedia: (mediaType?: string, query?: string) => Promise<MediaMetadata[]>;
   upsertMediaItems: (items: MediaMetadata[]) => void;
   showToast: (msg: string) => void;
@@ -392,6 +393,7 @@ export const AppTabRouter: React.FC<AppTabRouterProps> = (props) => {
               onUpdateSambaConfig={props.setSambaConfig}
               onClearThumbnailCache={props.handleClearThumbnailCache}
               onExportLibraryBackup={props.handleExportLibraryBackup}
+              onOpenBackupRestore={props.handleOpenBackupModal}
               onManualTriggerSync={props.handleScanRootSamba}
               scanDepthLimit={props.scanDepthLimit}
               onUpdateScanDepthLimit={props.setScanDepthLimit}

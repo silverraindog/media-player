@@ -34,8 +34,6 @@ import { FullDiskAccessStatus } from './utils/permissionsManager';
 import { mediaLibraryReducer } from './reducers/mediaLibraryReducer';
 import { createMediaLibrarySelectors } from './selectors/mediaLibrarySelectors';
 import { backgroundSyncService } from './services/backgroundSyncService';
-import { metadataSearchWorkerClient } from './services/metadataSearchWorkerClient';
-import { mediaScannerWorkerPool } from './workers/mediaScannerWorkerPool';
 import {
   DEFAULT_SAMBA_CONFIG,
   DEFAULT_TRANSCODE_CONFIG,
@@ -43,7 +41,8 @@ import {
   hydrateMediaRecord,
   buildImportedMediaItemsFromInputs,
 } from './utils/appSyncHelpers';
-import { useVaultPersistence } from './hooks/useVaultPersistence';
+import { useVaultPersistence, type VaultStorageInfo, type VaultVersionInfo } from './hooks/useVaultPersistence';
+import { useAppBlobCleanupAndErrors } from './hooks/useAppBlobCleanupAndErrors';
 import { useSambaScan } from './hooks/useSambaScan';
 import { useCollectionsCrud } from './hooks/useCollectionsCrud';
 import { generateId } from './utils/idGenerator';
@@ -98,11 +97,11 @@ export default function App() {
 
   const [watchlistCount, setWatchlistCount] = useState<number>(0);
   const [initialWatchlistIds, setInitialWatchlistIds] = useState<string[] | null>(null);
-  const [serverVersionInfo, setServerVersionInfo] = useState<any>({
+  const [serverVersionInfo, setServerVersionInfo] = useState<VaultVersionInfo>({
     version: APP_VERSION,
     releaseTag: APP_RELEASE_TAG,
   });
-  const [storageInfo, setStorageInfo] = useState<any>(null);
+  const [storageInfo, setStorageInfo] = useState<VaultStorageInfo | null>(null);
 
   const [detailModalMedia, setDetailModalMedia] = useState<MediaMetadata | null>(null);
   const [nfoTargetMedia, setNfoTargetMedia] = useState<MediaMetadata | null>(null);
@@ -131,6 +130,7 @@ export default function App() {
   const [fullDiskStatus, setFullDiskStatus] = useState<FullDiskAccessStatus | null>(null);
   const [isBackupModalOpen, setIsBackupModalOpen] = useState(false);
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
+  const [isShortcutsModalOpen, setIsShortcutsModalOpen] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
   const [removedMediaIds, setRemovedMediaIds] = useState<string[]>(() =>
@@ -226,81 +226,12 @@ export default function App() {
     }
   }, []);
 
-  useEffect(() => {
-    const activeBlobUrls = new Set<string>();
-    for (const item of mediaLibrary) {
-      if (typeof item.localBlobUrl === 'string' && item.localBlobUrl.startsWith('blob:')) {
-        activeBlobUrls.add(item.localBlobUrl);
-      }
-      if (typeof item.playbackUrl === 'string' && item.playbackUrl.startsWith('blob:')) {
-        activeBlobUrls.add(item.playbackUrl);
-      }
-      if (Array.isArray(item.seasons)) {
-        for (const season of item.seasons) {
-          if (Array.isArray(season.episodes)) {
-            for (const ep of season.episodes) {
-              if (typeof ep.playbackUrl === 'string' && ep.playbackUrl.startsWith('blob:')) {
-                activeBlobUrls.add(ep.playbackUrl);
-              }
-            }
-          }
-        }
-      }
-      if (Array.isArray(item.tracks)) {
-        for (const tr of item.tracks) {
-          if (typeof tr.playbackUrl === 'string' && tr.playbackUrl.startsWith('blob:')) {
-            activeBlobUrls.add(tr.playbackUrl);
-          }
-        }
-      }
-    }
-
-    for (const blobUrl of Array.from(createdBlobUrlsRef.current)) {
-      if (!activeBlobUrls.has(blobUrl)) {
-        URL.revokeObjectURL(blobUrl);
-        createdBlobUrlsRef.current.delete(blobUrl);
-      }
-    }
-  }, [mediaLibrary]);
-
-  useEffect(() => {
-    return () => {
-      for (const blobUrl of createdBlobUrlsRef.current) {
-        URL.revokeObjectURL(blobUrl);
-      }
-      createdBlobUrlsRef.current.clear();
-      mediaScannerWorkerPool.terminateAll();
-      backgroundSyncService.stop();
-      metadataSearchWorkerClient.terminate();
-    };
-  }, []);
-
-  useEffect(() => {
-    if (!playerState.isOpen) return;
-
-    const handleGlobalPlayerError = (event: ErrorEvent) => {
-      const msg = event?.message || 'Unexpected media player runtime error.';
-      if (/video|audio|stream|media|hls|matroska|decode|source/i.test(msg)) {
-        console.error('[StreamRecovery] Global stream error intercepted:', msg);
-        setPlayerRecoveryError(msg);
-      }
-    };
-
-    const handleCustomPlayerError = (event: Event) => {
-      const detail = (event as CustomEvent)?.detail;
-      if (!detail || detail.fatal === false) return;
-      const msg = detail.message || 'Stream playback encountered a fatal interruption.';
-      console.error('[StreamRecovery] Player error event intercepted:', detail);
-      setPlayerRecoveryError(msg);
-    };
-
-    window.addEventListener('error', handleGlobalPlayerError);
-    window.addEventListener('sambavault-player-error', handleCustomPlayerError);
-    return () => {
-      window.removeEventListener('error', handleGlobalPlayerError);
-      window.removeEventListener('sambavault-player-error', handleCustomPlayerError);
-    };
-  }, [playerState.isOpen]);
+  useAppBlobCleanupAndErrors(
+    mediaLibrary,
+    createdBlobUrlsRef,
+    playerState.isOpen,
+    setPlayerRecoveryError
+  );
 
   const handleRetryStream = useCallback(() => {
     setPlayerRecoveryError(null);
@@ -609,7 +540,9 @@ export default function App() {
   const handleSaveCategorizedMedia = useCallback((m: MediaMetadata) => upsertMediaItems([m]), [upsertMediaItems]);
   const handleImportMediaBatch = useCallback((items: MediaMetadata[]) => upsertMediaItems(items), [upsertMediaItems]);
   const handleOpenApiDebugger = useCallback(() => setIsApiDebuggerOpen(true), []);
+  const handleOpenBackupModal = useCallback(() => setIsBackupModalOpen(true), []);
   const handleToggleCommandPalette = useCallback(() => setIsCommandPaletteOpen((prev) => !prev), []);
+  const handleToggleShortcutsModal = useCallback(() => setIsShortcutsModalOpen((prev) => !prev), []);
   const handleOpenCollectionsTab = useCallback(() => setActiveTab('collections'), []);
   const handleNavigateToSearchAll = useCallback(() => {
     setSelectedSearchMediaType('all');
@@ -695,6 +628,8 @@ export default function App() {
         onRefreshStatus={handleRefreshSambaStatus}
         onOpenApiDebugger={handleOpenApiDebugger}
         onOpenCommandPalette={handleToggleCommandPalette}
+        onOpenShortcuts={handleToggleShortcutsModal}
+        isPlayerOpen={playerState.isOpen}
       />
 
       <Header
@@ -708,6 +643,7 @@ export default function App() {
         isQuickSyncing={isQuickSyncing}
         watchlistCount={watchlistCount}
         onOpenApiDebugger={handleOpenApiDebugger}
+        onOpenShortcuts={handleToggleShortcutsModal}
         serverVersionInfo={serverVersionInfo}
         syncProgress={syncProgress}
       />
@@ -790,6 +726,7 @@ export default function App() {
         handleDismissLastScanSummary={handleDismissLastScanSummary}
         handleClearThumbnailCache={handleClearThumbnailCache}
         handleExportLibraryBackup={handleExportLibraryBackup}
+        handleOpenBackupModal={handleOpenBackupModal}
         queryIndexedSqliteMedia={queryIndexedSqliteMedia}
         upsertMediaItems={upsertMediaItems}
         showToast={showToast}
@@ -834,7 +771,9 @@ export default function App() {
         sambaTree={sambaTree}
         setSambaTree={setSambaTree}
         syncLogs={syncLogs}
+        setSyncLogs={setSyncLogs}
         mediaExtensionConfig={mediaExtensionConfig}
+        setMediaExtensionConfig={setMediaExtensionConfig}
         storageInfo={storageInfo}
         dispatchMediaLibrary={dispatchMediaLibrary}
         customCollections={customCollections}
@@ -842,6 +781,8 @@ export default function App() {
         persistVaultSnapshot={persistVaultSnapshot}
         isCommandPaletteOpen={isCommandPaletteOpen}
         setIsCommandPaletteOpen={setIsCommandPaletteOpen}
+        isShortcutsModalOpen={isShortcutsModalOpen}
+        setIsShortcutsModalOpen={setIsShortcutsModalOpen}
         onScanSamba={handleScanRootSamba}
         onQuickSync={handleQuickSync}
         onTriggerLocalImport={handleTriggerLocalImport}

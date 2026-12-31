@@ -49,7 +49,8 @@ export function useSambaDeepRefresh({
       for (const node of nodes) {
         if (
           node.type === 'folder' &&
-          (node.artworkStatus === 'pending' || (node as any).artworkStatus === 'Pending')
+          typeof node.artworkStatus === 'string' &&
+          node.artworkStatus.toLowerCase() === 'pending'
         ) {
           pendingFolders.push(node);
         }
@@ -200,7 +201,7 @@ export function useSambaDeepRefresh({
 
       setVerifyStatusMessage(`Verified ${verifiedCount} folders on share${fixedCount > 0 ? `, created artwork for ${fixedCount} folders` : ''}.`);
       setTimeout(() => setVerifyStatusMessage(null), 4500);
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.warn('[SambaExplorer] Artwork verification check failed:', err);
       setVerifyStatusMessage('Verification check encountered an error');
       setTimeout(() => setVerifyStatusMessage(null), 3000);
@@ -260,7 +261,7 @@ export function useSambaDeepRefresh({
             ...prev,
           ]);
         }
-      } catch (e: any) {
+      } catch (e: unknown) {
         console.warn('Retry failed for log:', log.id, e);
       }
     }

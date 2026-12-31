@@ -6,6 +6,8 @@ import type {
   CachedChapterBookmark,
   CachedCollectionRecord,
   CachedMediaRecord,
+  CachedPlaybackSettings,
+  CachedSmartPlaylistRecord,
   CachedWatchHistoryInput,
   CachedWatchHistoryRecord,
   CachedWatchlistRecord,
@@ -20,6 +22,8 @@ export type {
   CachedWatchlistRecord,
   CachedCollectionRecord,
   CachedChapterBookmark,
+  CachedSmartPlaylistRecord,
+  CachedPlaybackSettings,
   CachedMediaRecord,
   WatchHistoryQueryOptions,
 } from './fallback/offlineTypes';
@@ -31,6 +35,8 @@ const STORAGE_KEYS = {
   PROGRESS: 'media_vault_progress_cache',
   COLLECTIONS: 'media_vault_collections_cache',
   CHAPTER_BOOKMARKS: 'media_vault_chapter_bookmarks_cache',
+  SMART_PLAYLISTS: 'media_vault_smart_playlists_cache',
+  PLAYBACK_SETTINGS: 'media_vault_playback_settings_cache',
 };
 
 const INITIAL_WATCH_HISTORY: CachedWatchHistoryRecord[] = [];
@@ -216,6 +222,8 @@ class LocalDatabaseFallbackService {
     this.setJson(STORAGE_KEYS.PROGRESS, []);
     this.setJson(STORAGE_KEYS.COLLECTIONS, []);
     this.setJson(STORAGE_KEYS.CHAPTER_BOOKMARKS, []);
+    this.setJson(STORAGE_KEYS.SMART_PLAYLISTS, []);
+    this.setJson(STORAGE_KEYS.PLAYBACK_SETTINGS, {});
     try {
       if (typeof window !== 'undefined' && window.localStorage) {
         localStorage.removeItem('sambavault_media_library_v2');
@@ -359,6 +367,62 @@ class LocalDatabaseFallbackService {
     return true;
   }
 
+  public getSmartPlaylists(): CachedSmartPlaylistRecord[] {
+    return this.getJson<CachedSmartPlaylistRecord[]>(STORAGE_KEYS.SMART_PLAYLISTS, []);
+  }
+
+  public saveSmartPlaylist(pl: CachedSmartPlaylistRecord): void {
+    const list = this.getSmartPlaylists();
+    const idx = list.findIndex((p) => p.id === pl.id);
+    if (idx >= 0) list[idx] = pl;
+    else list.unshift(pl);
+    this.setJson(STORAGE_KEYS.SMART_PLAYLISTS, list);
+  }
+
+  public deleteSmartPlaylist(id: string): boolean {
+    const list = this.getSmartPlaylists().filter((p) => p.id !== id);
+    this.setJson(STORAGE_KEYS.SMART_PLAYLISTS, list);
+    return true;
+  }
+
+  public getPlaybackSettings(mediaId: string): CachedPlaybackSettings {
+    const all = this.getJson<Record<string, CachedPlaybackSettings>>(STORAGE_KEYS.PLAYBACK_SETTINGS, {});
+    return (
+      all[mediaId] || {
+        subtitle_offset_ms: 0,
+        last_watched_seconds: 0,
+        playback_speed: 1,
+        last_watched_at: null,
+      }
+    );
+  }
+
+  public savePlaybackSettings(
+    mediaId: string,
+    patch: { subtitleOffsetMs?: number; lastWatchedSeconds?: number; playbackSpeed?: number }
+  ): CachedPlaybackSettings {
+    const all = this.getJson<Record<string, CachedPlaybackSettings>>(STORAGE_KEYS.PLAYBACK_SETTINGS, {});
+    const prev = this.getPlaybackSettings(mediaId);
+    const next: CachedPlaybackSettings = {
+      subtitle_offset_ms:
+        patch.subtitleOffsetMs !== undefined && Number.isFinite(patch.subtitleOffsetMs)
+          ? Math.round(patch.subtitleOffsetMs)
+          : prev.subtitle_offset_ms,
+      last_watched_seconds:
+        patch.lastWatchedSeconds !== undefined && Number.isFinite(patch.lastWatchedSeconds)
+          ? Math.max(0, Math.floor(patch.lastWatchedSeconds))
+          : prev.last_watched_seconds,
+      playback_speed:
+        patch.playbackSpeed !== undefined && Number.isFinite(patch.playbackSpeed)
+          ? Math.round(Math.max(0.25, Math.min(4, patch.playbackSpeed)) * 100) / 100
+          : prev.playback_speed,
+      last_watched_at: new Date().toISOString(),
+    };
+    all[mediaId] = next;
+    this.setJson(STORAGE_KEYS.PLAYBACK_SETTINGS, all);
+    return next;
+  }
+
   public handleDbRequestFallback(
     urlStr: string,
     method = 'GET',
@@ -396,6 +460,11 @@ class LocalDatabaseFallbackService {
           getCollections: () => this.getCollections(),
           saveCollection: (col) => this.saveCollection(col),
           deleteCollection: (id) => this.deleteCollection(id),
+          getSmartPlaylists: () => this.getSmartPlaylists(),
+          saveSmartPlaylist: (pl) => this.saveSmartPlaylist(pl),
+          deleteSmartPlaylist: (id) => this.deleteSmartPlaylist(id),
+          getPlaybackSettings: (mediaId) => this.getPlaybackSettings(mediaId),
+          savePlaybackSettings: (mediaId, patch) => this.savePlaybackSettings(mediaId, patch),
           getChapterBookmarks: (mediaId) => this.getChapterBookmarks(mediaId),
           addChapterBookmark: (mediaId, title, ts) => this.addChapterBookmark(mediaId, title, ts),
           deleteChapterBookmark: (mediaId, bookmarkId) => this.deleteChapterBookmark(mediaId, bookmarkId),

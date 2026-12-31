@@ -1,5 +1,5 @@
 import React from 'react';
-import { Database, Download, RefreshCw, Trash2 } from 'lucide-react';
+import { Database, Download, RefreshCw, Trash2, Upload } from 'lucide-react';
 
 interface SettingsVaultToolsGridProps {
   mountMappingsCount: number;
@@ -7,6 +7,7 @@ interface SettingsVaultToolsGridProps {
   onClearMountMappings: () => void;
   onClearThumbnailCache: () => void;
   onExportLibraryBackup: () => void;
+  onOpenBackupRestore?: () => void;
   isConfirmingReset: boolean;
   confirmDeleteText: string;
   isResetting: boolean;
@@ -22,6 +23,7 @@ export const SettingsVaultToolsGrid: React.FC<SettingsVaultToolsGridProps> = ({
   onClearMountMappings,
   onClearThumbnailCache,
   onExportLibraryBackup,
+  onOpenBackupRestore,
   isConfirmingReset,
   confirmDeleteText,
   isResetting,
@@ -70,21 +72,33 @@ export const SettingsVaultToolsGrid: React.FC<SettingsVaultToolsGridProps> = ({
       </button>
     </div>
 
-    {/* Export Full Backup JSON */}
+    {/* Export & Restore Full Backup JSON/CSV */}
     <div className="p-4 rounded-xl bg-slate-950 border border-slate-800 flex flex-col justify-between space-y-3">
       <div>
-        <span className="text-xs font-bold text-white block">Full Vault State Backup</span>
+        <span className="text-xs font-bold text-white block">Vault Backup &amp; Restore</span>
         <p className="text-[11px] text-slate-400 mt-1">
-          Export complete SQLite media database, watch history, and classifier settings as JSON.
+          Export full JSON snapshots or preview &amp; selectively restore JSON/CSV backups.
         </p>
       </div>
-      <button
-        onClick={onExportLibraryBackup}
-        className="w-full px-3 py-2 bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold rounded-lg transition cursor-pointer flex items-center justify-center gap-2 shadow"
-      >
-        <Download className="w-3.5 h-3.5" />
-        <span>Export Vault Backup JSON</span>
-      </button>
+      <div className="space-y-2">
+        <button
+          onClick={onExportLibraryBackup}
+          className="w-full px-3 py-2 bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold rounded-lg transition cursor-pointer flex items-center justify-center gap-2 shadow"
+        >
+          <Download className="w-3.5 h-3.5" />
+          <span>Export Backup JSON</span>
+        </button>
+        {onOpenBackupRestore && (
+          <button
+            type="button"
+            onClick={onOpenBackupRestore}
+            className="w-full px-3 py-1.5 bg-slate-900 hover:bg-slate-800 border border-emerald-500/40 text-emerald-300 text-xs font-semibold rounded-lg transition cursor-pointer flex items-center justify-center gap-1.5"
+          >
+            <Upload className="w-3.5 h-3.5" />
+            <span>Preview &amp; Restore</span>
+          </button>
+        )}
+      </div>
     </div>
 
     {/* Reset Database (SQLite) Card */}

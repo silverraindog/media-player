@@ -33,6 +33,8 @@ interface MenuBarProps {
   isAllExpanded?: boolean;
   onOpenApiDebugger?: () => void;
   onOpenCommandPalette?: () => void;
+  onOpenShortcuts?: () => void;
+  isPlayerOpen?: boolean;
 }
 
 export const MenuBar: React.FC<MenuBarProps> = React.memo(({
@@ -56,6 +58,8 @@ export const MenuBar: React.FC<MenuBarProps> = React.memo(({
   isAllExpanded = true,
   onOpenApiDebugger,
   onOpenCommandPalette,
+  onOpenShortcuts,
+  isPlayerOpen = false,
 }) => {
   const [openMenu, setOpenMenu] = useState<MenuBarOpenMenu>(null);
   const [isHelpModalOpen, setIsHelpModalOpen] = useState(false);
@@ -79,6 +83,8 @@ export const MenuBar: React.FC<MenuBarProps> = React.memo(({
     onSelectViewMediaType,
     onOpenApiDebugger,
     onOpenCommandPalette,
+    onOpenShortcuts,
+    isPlayerOpen,
   });
   shortcutActionsRef.current = {
     onScanSamba,
@@ -86,6 +92,8 @@ export const MenuBar: React.FC<MenuBarProps> = React.memo(({
     onSelectViewMediaType,
     onOpenApiDebugger,
     onOpenCommandPalette,
+    onOpenShortcuts,
+    isPlayerOpen,
   };
 
   // Keyboard shortcut listener (stable registration via ref)
@@ -101,9 +109,21 @@ export const MenuBar: React.FC<MenuBarProps> = React.memo(({
         }
       }
 
-      // Check if inside input or textarea
-      if (['INPUT', 'TEXTAREA'].includes((e.target as HTMLElement)?.tagName)) {
+      // Check if inside input, select, or textarea
+      const targetEl = e.target as HTMLElement | null;
+      if (
+        targetEl?.isContentEditable ||
+        ['INPUT', 'TEXTAREA', 'SELECT'].includes(targetEl?.tagName || '')
+      ) {
         return;
+      }
+
+      if (e.key === '?' && !e.metaKey && !e.ctrlKey && !e.altKey && !actions.isPlayerOpen) {
+        if (actions.onOpenShortcuts) {
+          e.preventDefault();
+          actions.onOpenShortcuts();
+          return;
+        }
       }
 
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'r') {

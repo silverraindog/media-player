@@ -6,11 +6,15 @@ import { ChapterMarkersModal } from './ChapterMarkersModal';
 import { HdrInspectorModal } from './HdrInspectorModal';
 import { TranscodeQueuePanel } from './TranscodeQueuePanel';
 import { HlsSubtitleSyncPanel, type LocalSubtitleTrack } from './HlsSubtitleSyncPanel';
+import { MusicLyricsDrawer } from './MusicLyricsDrawer';
+import type { SubtitleAppearanceConfig } from '../../utils/subtitleAppearance';
 
 interface HlsOverlayStackProps {
   mediaElement: HTMLVideoElement | null;
   mediaId: string;
   mediaTitle: string;
+  isAudio?: boolean;
+  currentTrackTitle?: string;
   probeData: StreamProbeData | null;
   currentTime: number;
   showEqualizer: boolean;
@@ -25,6 +29,10 @@ interface HlsOverlayStackProps {
   onUploadSubtitleFile?: (file: File) => void;
   onRemoveLocalSubtitle?: (id: string) => void;
   subtitleLoadError?: string | null;
+  subtitleAppearance?: SubtitleAppearanceConfig;
+  onChangeSubtitleAppearance?: (next: SubtitleAppearanceConfig) => void;
+  showLyricsDrawer?: boolean;
+  onCloseLyricsDrawer?: () => void;
   showTranscodeQueue: boolean;
   onCloseTranscodeQueue: () => void;
   showChaptersModal: boolean;
@@ -38,6 +46,8 @@ export const HlsOverlayStack: React.FC<HlsOverlayStackProps> = ({
   mediaElement,
   mediaId,
   mediaTitle,
+  isAudio = false,
+  currentTrackTitle,
   probeData,
   currentTime,
   showEqualizer,
@@ -52,6 +62,10 @@ export const HlsOverlayStack: React.FC<HlsOverlayStackProps> = ({
   onUploadSubtitleFile,
   onRemoveLocalSubtitle,
   subtitleLoadError,
+  subtitleAppearance,
+  onChangeSubtitleAppearance,
+  showLyricsDrawer = false,
+  onCloseLyricsDrawer,
   showTranscodeQueue,
   onCloseTranscodeQueue,
   showChaptersModal,
@@ -79,7 +93,21 @@ export const HlsOverlayStack: React.FC<HlsOverlayStackProps> = ({
       onUploadSubtitleFile={onUploadSubtitleFile}
       onRemoveLocalSubtitle={onRemoveLocalSubtitle}
       subtitleLoadError={subtitleLoadError}
+      subtitleAppearance={subtitleAppearance}
+      onChangeSubtitleAppearance={onChangeSubtitleAppearance}
     />
+
+    {isAudio && onCloseLyricsDrawer && (
+      <MusicLyricsDrawer
+        isOpen={showLyricsDrawer}
+        onClose={onCloseLyricsDrawer}
+        albumId={mediaId}
+        albumTitle={mediaTitle}
+        trackTitle={currentTrackTitle}
+        currentTime={currentTime}
+        onSeek={onSeek}
+      />
+    )}
 
     <AnimatePresence>
       {showTranscodeQueue && (

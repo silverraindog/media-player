@@ -1186,6 +1186,51 @@ async function main() {
       200,
       (j) => (j?.success === true ? null : `failed deleting bookmark ${createdBookmarkId}`)
     );
+
+    await check(
+      'POST /api/media/settings/:id saves personal curation rating, tags, and notes',
+      'POST',
+      '/api/media/settings/curate-smoke-1',
+      200,
+      (j) => (j?.success === true ? null : `unexpected curation save response: ${JSON.stringify(j)}`),
+      { userRating: 9, customTags: ['Rewatch', '4K-Master'], personalNotes: 'Reference disc' }
+    );
+    await check(
+      'GET /api/media/settings/:id returns saved personal curation fields',
+      'GET',
+      '/api/media/settings/curate-smoke-1',
+      200,
+      (j) => {
+        const s = j?.settings || j;
+        const rating = s?.user_rating ?? s?.userRating;
+        const tags = s?.custom_tags ?? s?.customTags;
+        const notes = s?.personal_notes ?? s?.personalNotes;
+        const hasTags = Array.isArray(tags) && tags.includes('Rewatch') && tags.includes('4K-Master');
+        return j?.success === true && rating === 9 && hasTags && notes === 'Reference disc'
+          ? null
+          : `curation readback mismatch: ${JSON.stringify(j)}`;
+      }
+    );
+    await check(
+      'GET /api/media/curation/all includes saved personal curation entry',
+      'GET',
+      '/api/media/curation/all',
+      200,
+      (j) => {
+        const entry = j?.curation?.['curate-smoke-1'];
+        return j?.success === true && entry?.userRating === 9 && Array.isArray(entry?.customTags) && entry.customTags.includes('Rewatch')
+          ? null
+          : `curation map missing curate-smoke-1: ${JSON.stringify(j)}`;
+      }
+    );
+    await check(
+      'POST /api/media/settings/:id updates and clears tags cleanly',
+      'POST',
+      '/api/media/settings/curate-smoke-1',
+      200,
+      (j) => (j?.success === true ? null : `unexpected curation update response: ${JSON.stringify(j)}`),
+      { userRating: 0, customTags: [], personalNotes: '' }
+    );
     await check('DELETE /api/db/reset cleans up seeded filter test rows', 'DELETE', '/api/db/reset', 200);
   } finally {
     streaming.cleanupHlsSessions();

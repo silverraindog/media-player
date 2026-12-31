@@ -32,12 +32,17 @@ export function useSambaDiagnostics({
   } | null>(null);
 
   useEffect(() => {
-    const handlePathError = (e: any) => {
-      if (e.detail?.path) {
+    const handlePathError = (e: Event) => {
+      const customEvent = e as CustomEvent<{
+        path?: string;
+        resolvedPath?: string;
+        message?: string;
+      }>;
+      if (customEvent.detail?.path) {
         setLastPathError({
-          path: e.detail.path,
-          resolvedPath: e.detail.resolvedPath || e.detail.path,
-          message: e.detail.message,
+          path: customEvent.detail.path,
+          resolvedPath: customEvent.detail.resolvedPath || customEvent.detail.path,
+          message: customEvent.detail.message,
         });
       }
     };
@@ -192,9 +197,10 @@ export function useSambaDiagnostics({
         setSanitizeToast(`Sanitization failed: ${data.message || 'Unknown error'}`);
         setTimeout(() => setSanitizeToast(null), 4000);
       }
-    } catch (e: any) {
+    } catch (e: unknown) {
       console.error('Error running global path sanitizer:', e);
-      setSanitizeToast(`Error: ${e?.message || 'Network error'}`);
+      const msg = e instanceof Error ? e.message : 'Network error';
+      setSanitizeToast(`Error: ${msg}`);
       setTimeout(() => setSanitizeToast(null), 4000);
     } finally {
       setIsSanitizingPaths(false);
@@ -220,9 +226,10 @@ export function useSambaDiagnostics({
         setCopyToast(data.error || data.message || 'Sample library generator is currently disabled.');
         setTimeout(() => setCopyToast(null), 4500);
       }
-    } catch (e: any) {
+    } catch (e: unknown) {
       console.error('Failed to generate large library:', e);
-      setCopyToast(`Failed to populate sample library: ${e?.message || 'Network error'}`);
+      const msg = e instanceof Error ? e.message : 'Network error';
+      setCopyToast(`Failed to populate sample library: ${msg}`);
       setTimeout(() => setCopyToast(null), 4500);
     } finally {
       setIsGeneratingLibrary(false);
@@ -332,11 +339,11 @@ export function useSambaDiagnostics({
         setIsRenameSubmitting(false);
         setRenamingNode(null);
       }, 900);
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('Quick rename error:', err);
       setRenameFeedback({
         type: 'error',
-        message: err.message || 'Error occurred while renaming file on Samba share',
+        message: err instanceof Error ? err.message : 'Error occurred while renaming file on Samba share',
       });
       setIsRenameSubmitting(false);
     }

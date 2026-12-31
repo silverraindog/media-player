@@ -1,4 +1,5 @@
 import { AppTab, MediaCollection, MediaMetadata, TrackMetadata } from '../types';
+import type { PersonalCurationData } from './mediaCurationHelpers';
 
 export interface CommandPaletteTabEntry {
   id: string;
@@ -264,6 +265,7 @@ export function filterCommandPaletteItems(params: {
   query: string;
   mediaLibrary: MediaMetadata[];
   collections?: MediaCollection[];
+  curationMap?: Record<string, PersonalCurationData>;
   tabs?: CommandPaletteTabEntry[];
   actions?: CommandPaletteActionEntry[];
   maxActions?: number;
@@ -276,6 +278,7 @@ export function filterCommandPaletteItems(params: {
     query,
     mediaLibrary,
     collections = [],
+    curationMap = {},
     tabs = COMMAND_PALETTE_TABS,
     actions = COMMAND_PALETTE_ACTIONS,
     maxActions = 5,
@@ -350,11 +353,16 @@ export function filterCommandPaletteItems(params: {
     .map((media) => {
       const titleScore = scoreFuzzyMatch(trimmed, media.title || '');
       const yearStr = media.year ? String(media.year) : '';
-      const metaHaystack = `${media.originalTitle || ''} ${yearStr} ${(media.genres || []).join(' ')} ${media.type}`;
-      const metaScore = scoreFuzzyMatch(trimmed, metaHaystack) * 0.7;
+      const curation = curationMap[media.id];
+      const tagStr = curation?.customTags?.length ? curation.customTags.join(' ') : '';
+      const notesStr = curation?.personalNotes || '';
+      const ratingToken = curation?.userRating ? `${curation.userRating}/10 my:${curation.userRating}` : '';
+      const metaHaystack = `${media.originalTitle || ''} ${yearStr} ${(media.genres || []).join(' ')} ${media.type} ${tagStr} ${notesStr} ${ratingToken}`;
+      const tagScore = tagStr ? scoreFuzzyMatch(trimmed, tagStr) * 0.92 : 0;
+      const metaScore = scoreFuzzyMatch(trimmed, metaHaystack) * 0.72;
       return {
         item: media,
-        score: Math.max(titleScore, metaScore),
+        score: Math.max(titleScore, tagScore, metaScore),
       };
     })
     .filter((entry) => entry.score > 0)

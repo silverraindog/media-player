@@ -26,7 +26,10 @@ import { BatchMetadataEnricher } from './BatchMetadataEnricher';
 import { SambaStorageSummaryDashboard } from './SambaStorageSummaryDashboard';
 import { D3MediaSpacePieChart, MediaSpaceTypeItem } from './D3MediaSpacePieChart';
 import { StatsHeaderAndKpis, type GenreSortOption } from './stats/StatsHeaderAndKpis';
-import { StatsSecondaryChartsAndTable } from './stats/StatsSecondaryChartsAndTable';
+import { StatsSecondaryChartsAndTable, TopGenreChartDatum } from './stats/StatsSecondaryChartsAndTable';
+import { StatsCodecHdrPanel } from './stats/StatsCodecHdrPanel';
+import { StatsPrintableReportModal } from './stats/StatsPrintableReportModal';
+import { buildLibraryStatsCsv, buildLibraryStatsReportJson } from '../utils/libraryStatsExport';
 
 interface LibraryStatsTabProps {
   onNavigateToVault: () => void;
@@ -52,6 +55,7 @@ export const LibraryStatsTab: React.FC<LibraryStatsTabProps> = React.memo(({
   const [selectedMediaType, setSelectedMediaType] = useState<'all' | MediaType>('all');
   const [storageUnit, setStorageUnit] = useState<'GB' | 'MB'>('GB');
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
+  const [showPrintableReport, setShowPrintableReport] = useState<boolean>(false);
 
   const fetchStats = async () => {
     setIsRefreshing(true);
@@ -63,9 +67,9 @@ export const LibraryStatsTab: React.FC<LibraryStatsTabProps> = React.memo(({
       const data: LibraryDistributionStatsResponse = await res.json();
       setStatsData(data);
       setError(null);
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('Failed to load library distribution stats:', err);
-      setError(err?.message || 'Failed to load SQLite vault distribution statistics');
+      setError(err instanceof Error ? err.message : 'Failed to load SQLite vault distribution statistics');
     } finally {
       setIsLoading(false);
       setIsRefreshing(false);
@@ -222,17 +226,40 @@ export const LibraryStatsTab: React.FC<LibraryStatsTabProps> = React.memo(({
 
   const exportSummaryJson = () => {
     if (!statsData) return;
-    const blob = new Blob([JSON.stringify(statsData, null, 2)], { type: 'application/json' });
+    const report = buildLibraryStatsReportJson(statsData, mediaLibrary);
+    const blob = new Blob([JSON.stringify(report, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
     a.download = `samba-vault-library-stats-${new Date().toISOString().split('T')[0]}.json`;
     a.click();
     URL.revokeObjectURL(url);
+    showToast('Exported library stats report as JSON');
+  };
+
+  const exportSummaryCsv = () => {
+    if (!statsData) return;
+    const csv = buildLibraryStatsCsv(statsData);
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `samba-vault-library-stats-${new Date().toISOString().split('T')[0]}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast('Exported library stats as CSV');
   };
 
   // Custom tooltips for Recharts
-  const CustomGenreTooltip = ({ active, payload, label }: any) => {
+  const CustomGenreTooltip = ({
+    active,
+    payload,
+    label,
+  }: {
+    active?: boolean;
+    payload?: Array<{ payload: TopGenreChartDatum }>;
+    label?: string | number;
+  }) => {
     if (active && payload && payload.length) {
       const data = payload[0].payload;
       return (
@@ -258,7 +285,7 @@ export const LibraryStatsTab: React.FC<LibraryStatsTabProps> = React.memo(({
                 {data.movieCount} Movies • {data.seriesCount} Series • {data.albumCount} Music
               </span>
             </div>
-            {data.avgRating > 0 && (
+            {Number(data.avgRating) > 0 && (
               <div className="flex justify-between items-center text-[11px]">
                 <span className="text-slate-400">Avg Rating:</span>
                 <span className="text-amber-400 font-semibold flex items-center gap-1">
@@ -294,6 +321,8 @@ export const LibraryStatsTab: React.FC<LibraryStatsTabProps> = React.memo(({
         onChangeStorageUnit={setStorageUnit}
         onRefreshStats={fetchStats}
         onExportJson={exportSummaryJson}
+        onExportCsv={exportSummaryCsv}
+        onOpenPrintableSummary={() => setShowPrintableReport(true)}
         onNavigateToVault={onNavigateToVault}
         onChangeMediaType={setSelectedMediaType}
         onChangeGenreSort={setGenreSort}
@@ -473,7 +502,7 @@ export const LibraryStatsTab: React.FC<LibraryStatsTabProps> = React.memo(({
           totalItemsCount={statsData?.summary.totalMediaItems}
           selectedType={selectedMediaType}
           onSelectType={(typeKey) => {
-            setSelectedMediaType(typeKey as any);
+            setSelectedMediaType(typeKey as 'all' | MediaType);
             showToast(
               typeKey === 'all'
                 ? 'Showing all media formats'
@@ -483,6 +512,8 @@ export const LibraryStatsTab: React.FC<LibraryStatsTabProps> = React.memo(({
         />
       </div>
 
+      <StatsCodecHdrPanel mediaLibrary={mediaLibrary} />
+
       <StatsSecondaryChartsAndTable
         isLoading={isLoading}
         statsData={statsData}
@@ -491,6 +522,13 @@ export const LibraryStatsTab: React.FC<LibraryStatsTabProps> = React.memo(({
         processedGenres={processedGenres}
         storageUnit={storageUnit}
         renderGenreTooltip={(props) => <CustomGenreTooltip {...props} />}
+      />
+
+      <StatsPrintableReportModal
+        isOpen={showPrintableReport}
+        statsData={statsData}
+        mediaLibrary={mediaLibrary}
+        onClose={() => setShowPrintableReport(false)}
       />
     </div>
   );

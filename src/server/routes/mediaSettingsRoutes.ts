@@ -2,6 +2,7 @@ import { Router, Request, Response } from 'express';
 import {
   getMediaPlaybackSettings,
   saveMediaPlaybackSettings,
+  getAllMediaCuration,
   getMediaChapterBookmarks,
   addMediaChapterBookmark,
   deleteMediaChapterBookmark,
@@ -9,6 +10,15 @@ import {
 import { getErrorMessage } from '../errorUtils';
 
 export const mediaSettingsRouter = Router();
+
+mediaSettingsRouter.get('/api/media/curation/all', async (_req: Request, res: Response) => {
+  try {
+    const curation = await getAllMediaCuration();
+    res.json({ success: true, curation });
+  } catch (err: unknown) {
+    res.status(500).json({ error: 'Failed to load personal curation map', details: getErrorMessage(err) });
+  }
+});
 
 mediaSettingsRouter.get('/api/media/settings/:id', async (req: Request, res: Response) => {
   try {
@@ -29,17 +39,35 @@ mediaSettingsRouter.post('/api/media/settings/:id', async (req: Request, res: Re
     if (!id || !id.trim()) {
       return res.status(400).json({ error: 'Media id is required' });
     }
-    const { subtitleOffsetMs, lastWatchedSeconds } = req.body || {};
+    const { subtitleOffsetMs, lastWatchedSeconds, playbackSpeed, userRating, customTags, personalNotes } =
+      req.body || {};
     const safeOffset =
       subtitleOffsetMs !== undefined && Number.isFinite(Number(subtitleOffsetMs))
         ? Math.max(-600000, Math.min(600000, Number(subtitleOffsetMs)))
-        : subtitleOffsetMs;
+        : undefined;
     const safeSeconds =
       lastWatchedSeconds !== undefined && Number.isFinite(Number(lastWatchedSeconds))
         ? Math.max(0, Number(lastWatchedSeconds))
-        : lastWatchedSeconds;
-    await saveMediaPlaybackSettings(id, safeOffset, safeSeconds);
-    res.json({ success: true });
+        : undefined;
+    const safeSpeed =
+      playbackSpeed !== undefined && Number.isFinite(Number(playbackSpeed))
+        ? Math.max(0.25, Math.min(4, Number(playbackSpeed)))
+        : undefined;
+    const safeRating =
+      userRating !== undefined && Number.isFinite(Number(userRating))
+        ? Math.max(0, Math.min(10, Math.round(Number(userRating))))
+        : undefined;
+    const safeTags = Array.isArray(customTags)
+      ? customTags.filter((t): t is string => typeof t === 'string').slice(0, 20)
+      : undefined;
+    const safeNotes = typeof personalNotes === 'string' ? personalNotes.slice(0, 2000) : undefined;
+    await saveMediaPlaybackSettings(id, safeOffset, safeSeconds, safeSpeed, {
+      userRating: safeRating,
+      customTags: safeTags,
+      personalNotes: safeNotes,
+    });
+    const settings = await getMediaPlaybackSettings(id);
+    res.json({ success: true, settings });
   } catch (err: unknown) {
     res.status(500).json({ error: 'Failed to save settings', details: getErrorMessage(err) });
   }

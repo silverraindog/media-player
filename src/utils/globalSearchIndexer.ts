@@ -159,7 +159,7 @@ class GlobalSearchIndexerService {
   };
 
   private listeners: Set<() => void> = new Set();
-  private backgroundTaskTimer: any = null;
+  private backgroundTaskTimer: ReturnType<typeof setTimeout> | null = null;
   private indexingGeneration = 0;
   private indexingAbortController: AbortController | null = null;
   private lastIndexedLibraryRef: MediaMetadata[] | null = null;
@@ -218,9 +218,16 @@ class GlobalSearchIndexerService {
       void this.runIndexingPass(mediaLibrary, sambaTree, generation);
     };
 
-    if (typeof window !== 'undefined' && 'requestIdleCallback' in window) {
+    const winIdle =
+      typeof window !== 'undefined'
+        ? (window as unknown as {
+            requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+          })
+        : null;
+    if (winIdle && typeof winIdle.requestIdleCallback === 'function') {
+      const idleFn = winIdle.requestIdleCallback;
       this.backgroundTaskTimer = setTimeout(() => {
-        (window as any).requestIdleCallback(runIdle, { timeout: 2000 });
+        idleFn.call(window, runIdle, { timeout: 2000 });
       }, 600);
     } else {
       this.backgroundTaskTimer = setTimeout(runIdle, 600);
@@ -560,8 +567,8 @@ class GlobalSearchIndexerService {
             }
           }
         }
-      } catch (err: any) {
-        if (err?.name !== 'AbortError') {
+      } catch (err: unknown) {
+        if (!(err instanceof Error && err.name === 'AbortError')) {
           console.warn('[GlobalSearchIndexer] TVMaze query non-fatal failure:', err);
         }
       } finally {

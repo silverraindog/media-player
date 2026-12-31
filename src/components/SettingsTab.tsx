@@ -45,6 +45,7 @@ interface SettingsTabProps {
   onUpdateSambaConfig?: (config: SambaConfig | ((prev: SambaConfig) => SambaConfig)) => void;
   onClearThumbnailCache: () => void;
   onExportLibraryBackup: () => void;
+  onOpenBackupRestore?: () => void;
   onManualTriggerSync?: () => Promise<void>;
   scanDepthLimit?: number;
   onUpdateScanDepthLimit?: (depth: number) => void;
@@ -81,6 +82,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = React.memo(({
   onUpdateSambaConfig,
   onClearThumbnailCache,
   onExportLibraryBackup,
+  onOpenBackupRestore,
   onManualTriggerSync,
   scanDepthLimit = 30,
   onUpdateScanDepthLimit,
@@ -701,6 +703,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = React.memo(({
           onClearMountMappings={handleClearMountMappings}
           onClearThumbnailCache={onClearThumbnailCache}
           onExportLibraryBackup={onExportLibraryBackup}
+          onOpenBackupRestore={onOpenBackupRestore}
           isConfirmingReset={isConfirmingReset}
           confirmDeleteText={confirmDeleteText}
           isResetting={isResetting}

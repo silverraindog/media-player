@@ -162,13 +162,21 @@ export async function runLibraryIntegrityCheck(params: {
 
   // 2. Fallback: Tauri native SQLite + filesystem probe or client-only check
   if (!baseReport) {
-    let sqliteRows: any[] = [];
+    interface TauriMediaRow {
+      id?: string;
+      title?: string;
+      media_type?: string;
+      file_path?: string;
+      recommended_folder?: string;
+      raw_data?: string;
+    }
+    let sqliteRows: TauriMediaRow[] = [];
     let backendSource: 'tauri-sqlite' | 'client-fallback' = 'client-fallback';
 
     if (isTauri) {
       try {
         const { invoke } = await import('@tauri-apps/api/tauri');
-        const rows = await invoke<any[]>('get_all_media');
+        const rows = await invoke<TauriMediaRow[]>('get_all_media');
         if (Array.isArray(rows)) {
           sqliteRows = rows;
           backendSource = 'tauri-sqlite';
@@ -192,11 +200,18 @@ export async function runLibraryIntegrityCheck(params: {
     const recordsToInspect =
       sqliteRows.length > 0
         ? sqliteRows.map((r) => {
-            let parsedRaw: any = null;
+            type ParsedRawMeta = {
+              path?: string;
+              folderPath?: string;
+              localBlobUrl?: string;
+              playbackUrl?: string;
+              source?: string;
+            };
+            let parsedRaw: ParsedRawMeta | null = null;
             let rawInvalid = false;
             if (typeof r.raw_data === 'string' && r.raw_data.trim()) {
               try {
-                parsedRaw = JSON.parse(r.raw_data);
+                parsedRaw = JSON.parse(r.raw_data) as ParsedRawMeta;
               } catch {
                 rawInvalid = true;
               }
@@ -456,14 +471,14 @@ export async function cleanLibraryIntegrityIssues(
     }
     const errBody = await res.json().catch(() => ({}));
     throw new Error(errBody?.message || errBody?.error || `HTTP ${res.status}`);
-  } catch (err: any) {
+  } catch (err: unknown) {
     return {
       success: false,
       removedMediaCount: 0,
       removedOrphanedRows: 0,
       prunedCollectionRefs: 0,
       clearedBlobUrls: 0,
-      message: err?.message || 'Could not reach SQLite vault cleanup endpoint.',
+      message: err instanceof Error ? err.message : 'Could not reach SQLite vault cleanup endpoint.',
     };
   }
 }
